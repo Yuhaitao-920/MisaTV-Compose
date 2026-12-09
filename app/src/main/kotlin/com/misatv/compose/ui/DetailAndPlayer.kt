@@ -5,6 +5,7 @@ import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -13,11 +14,14 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,27 +31,47 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleBorder
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VolumeDown
+import androidx.compose.material.icons.filled.VolumeMute
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,6 +81,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,25 +89,153 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextShadow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import com.misatv.compose.data.DemoCatalog
-import com.misatv.compose.data.DownloadItem
 import com.misatv.compose.data.Episode
+import com.misatv.compose.data.Vod
 import com.misatv.compose.player.PlayerHub
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 播放器页面 — 1:1 对齐上游 lib__ui__pages__player_page.dart
+// 顶栏渐变 / 中部圆形控制 / 底部控制栏 / 音量 HUD / 详情浮层 / 弹幕层
+// ─────────────────────────────────────────────────────────────────────────────
+
+private fun fmtTime(ms: Long): String {
+    if (ms <= 0) return "00:00"
+    val total = ms / 1000
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    return if (h > 0) "%02d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+}
+
+private val playerTopGradient = Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent))
+private val playerBottomGradient = Brush.verticalGradient(listOf(Color.Transparent, Color(0xDD000000)))
+
+/** 圆形播放按钮：黑底 42% + CircleBorder，icon 尺寸为按钮的 0.5。 */
+@Composable
+private fun RoundButton(
+    icon: ImageVector,
+    size: Int = 52,
+    enabled: Boolean = true,
+    onClick: (() -> Unit)? = null,
+) {
+    Surface(
+        shape = CircleBorder,
+        color = Color.Black.copy(alpha = 0.42f),
+        modifier = Modifier.size(size.dp),
+    ) {
+        Box(
+            Modifier.fillMaxSize().clickable(enabled = enabled) { onClick?.invoke() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = if (enabled) Color.White else Color.White.copy(alpha = 0.24f),
+                modifier = Modifier.size((size * 0.5f).dp),
+            )
+        }
+    }
+}
+
+/** 底栏「图标 + 文字」动作，active 时高亮为主题色。 */
+@Composable
+private fun BarAction(
+    icon: ImageVector,
+    label: String,
+    active: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val tint = if (active) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.78f)
+    Column(
+        Modifier
+            .width(64.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(interactionSource = interaction, indication = null) { onClick() }
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.height(3.dp))
+        Text(
+            label,
+            color = tint,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** 快捷键 / 滚轮调音量时短暂出现的音量提示（1:1 volume_hud.dart）。 */
+@Composable
+private fun VolumeHud(volume: Float, visible: Boolean) {
+    val alpha by animateFloatAsState(if (visible) 1f else 0f, label = "volHud")
+    val icon = if (volume <= 0.001f) Icons.Default.VolumeMute
+               else if (volume < 0.5f) Icons.Default.VolumeDown
+               else Icons.Default.VolumeUp
+    Surface(
+        color = Color.Black.copy(alpha = 0.62f),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.alpha(alpha),
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(10.dp))
+            Box(Modifier.width(132.dp).height(4.dp).clip(RoundedCornerShape(3.dp))) {
+                LinearProgressIndicator(
+                    progress = { volume.coerceIn(0f, 1f) },
+                    color = Color.White,
+                    trackColor = Color.White.copy(alpha = 0.24f),
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Text("${(volume * 100).toInt()}%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.W600)
+        }
+    }
+}
+
+/** 拖动进度时的 HUD：一片式大字时间提示。 */
+@Composable
+private fun SeekHud(visible: Boolean, timeMs: Long, deltaMs: Long) {
+    val alpha by animateFloatAsState(if (visible) 1f else 0f, label = "seekHud")
+    Surface(color = Color.Black.copy(alpha = 0.72f), shape = RoundedCornerShape(16.dp), modifier = Modifier.alpha(alpha)) {
+        Column(Modifier.padding(horizontal = 24.dp, vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(fmtTime(timeMs), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Text(
+                (if (deltaMs >= 0) "+" else "-") + fmtTime(abs(deltaMs)),
+                color = Color.White.copy(alpha = 0.7f),
+                fontSize = 12.sp,
+            )
+        }
+    }
+}
 
 @Composable
 fun PlayerPage(vm: AppViewModel) {
@@ -96,33 +249,70 @@ fun PlayerPage(vm: AppViewModel) {
     var playing by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
+    var buffered by remember { mutableLongStateOf(0L) }
     var volume by remember { mutableFloatStateOf(player.volume) }
     var speed by remember { mutableFloatStateOf(vm.repo.prefs.playerSpeed) }
-    var fit by remember { mutableStateOf(vm.repo.prefs.playerFit) }
+    var fit by remember { mutableIntStateOf(vm.repo.prefs.playerFit) }
     var showEpisodes by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showLines by remember { mutableStateOf(false) }
+    var showSpeed by remember { mutableStateOf(false) }
+    var showDetailsSettings by remember { mutableStateOf(false) }
+    var detailsVisible by remember { mutableStateOf(vm.repo.prefs.playerFit >= 0 && vm.repo.prefs.danmakuEnabled) }
     var error by remember { mutableStateOf<String?>(null) }
+    var buffering by remember { mutableStateOf(false) }
+    var volumeHudVisible by remember { mutableStateOf(false) }
+    var seekHudVisible by remember { mutableStateOf(false) }
+    var seekPreview by remember { mutableLongStateOf(0L) }
+    var clock by remember { mutableStateOf("") }
+    var holdFastForward by remember { mutableStateOf(false) }
 
     val pip = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
 
+    // 加载播放地址
     LaunchedEffect(episode, vod?.id) {
         val current = vod ?: return@LaunchedEffect
         val ep = episode ?: return@LaunchedEffect
+        buffering = true
         val url = withContext(kotlinx.coroutines.Dispatchers.IO) { vm.repo.playUrl(current, ep) }
         if (url.isBlank()) {
             error = "演示条目没有真实播放地址，导入订阅后即可播放。"
+            buffering = false
         } else {
             error = null
             PlayerHub.play(context, url, current.name, ep.name)
         }
     }
 
+    // 播放状态轮询
     LaunchedEffect(Unit) {
         while (true) {
             playing = player.isPlaying
             position = player.currentPosition.coerceAtLeast(0)
             duration = if (player.duration == C.TIME_UNSET) 0L else player.duration
-            delay(250)
+            buffered = player.bufferedPosition.coerceAtLeast(0)
+            buffering = player.playbackState == Player.STATE_BUFFERING
+            delay(200)
+        }
+    }
+
+    // 音量 HUD 自动隐藏
+    LaunchedEffect(volumeHudVisible) {
+        if (volumeHudVisible) { delay(1400); volumeHudVisible = false }
+    }
+    // seek HUD 自动隐藏
+    LaunchedEffect(seekHudVisible) {
+        if (seekHudVisible) { delay(900); seekHudVisible = false }
+    }
+    // 控制栏自动隐藏（播放时 4s）
+    LaunchedEffect(controls, playing) {
+        if (controls && playing) { delay(4000); controls = false }
+    }
+    // 详情浮层时钟
+    LaunchedEffect(detailsVisible) {
+        while (detailsVisible) {
+            clock = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+            delay(1000)
         }
     }
 
@@ -134,49 +324,86 @@ fun PlayerPage(vm: AppViewModel) {
     }
 
     if (vod == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("播放内容不存在") }
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            Text("播放内容不存在", color = Color.White)
+        }
         return
     }
 
+    val isLive = false
+    val episodeName = episode?.name.orEmpty()
+    val siteName = vm.site?.displayName.orEmpty()
+    val flag = ""
+    fun changeVolume(next: Float) {
+        val v = next.coerceIn(0f, 1f)
+        volume = v
+        player.volume = v
+        volumeHudVisible = true
+    }
+    fun switchEpisode(delta: Int) {
+        val idx = vod.episodes.indexOfFirst { it.url == episode?.url }
+        val target = idx + delta
+        if (target in vod.episodes.indices) episode = vod.episodes[target]
+    }
+    fun seekBy(ms: Long) {
+        player.seekTo((player.currentPosition + ms).coerceAtLeast(0))
+    }
+    fun toggleFullscreen() {
+        val win = (context as? Activity)?.window ?: return
+        val p = win.attributes
+        if (p.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN != 0) {
+            p.flags &= WindowManager.LayoutParams.FLAG_FULLSCREEN.inv()
+        } else {
+            p.flags = p.flags or WindowManager.LayoutParams.FLAG_FULLSCREEN
+        }
+        win.attributes = p
+    }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
+        // ── 视频视图 + 手势 ──
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     this.player = player
                     useController = false
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                 }
             },
             update = { view ->
                 view.resizeMode = when (fit) {
-                    1 -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                    3 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    0 -> AspectRatioFrameLayout.RESIZE_MODE_FIT      // contain 自适应
+                    1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL      // fill 拉伸
+                    2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM      // cover 裁剪填充
+                    3 -> AspectRatioFrameLayout.RESIZE_MODE_FIT       // 16:9
+                    4 -> AspectRatioFrameLayout.RESIZE_MODE_FIT       // 4:3
+                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT    // original
                 }
             },
             modifier = Modifier.fillMaxSize().pointerInput(Unit) {
                 var lastTap = 0L
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val up = waitForUpOrCancellation()
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var isDrag = false
+                    var up = waitForUpOrCancellation()
                     if (up == null) return@awaitEachGesture
-                    val dx = up.position.x - down.position.x
-                    val dy = up.position.y - down.position.y
+                    totalDx = up.position.x - down.position.x
+                    totalDy = up.position.y - down.position.y
                     when {
-                        abs(dx) > 24f && abs(dx) > abs(dy) -> {
-                            player.seekTo((player.currentPosition + dx.toLong() * 40).coerceAtLeast(0))
+                        abs(totalDx) > 24f && abs(totalDx) > abs(totalDy) -> {
+                            val delta = totalDx.toLong() * 40L
+                            seekBy(delta)
+                            seekPreview = delta
+                            seekHudVisible = true
                         }
-                        abs(dy) > 24f -> {
-                            val next = (volume - dy / 400f).coerceIn(0f, 1f)
-                            volume = next
-                            player.volume = next
+                        abs(totalDy) > 24f -> {
+                            changeVolume(volume - totalDy / 400f)
                         }
                         else -> {
                             val now = android.os.SystemClock.elapsedRealtime()
                             if (now - lastTap < 300L) {
-                                val seek = if (up.position.x < size.width / 2) -10_000L else 10_000L
-                                player.seekTo((player.currentPosition + seek).coerceAtLeast(0))
+                                toggleFullscreen()
                                 lastTap = 0L
                             } else {
                                 lastTap = now
@@ -188,71 +415,196 @@ fun PlayerPage(vm: AppViewModel) {
             },
         )
 
-        AnimatedVisibility(visible = controls, enter = fadeIn(), exit = fadeOut()) {
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent, Color(0xCC000000))))) {
-                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { actions.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White) }
-                    Column(Modifier.weight(1f)) {
-                        Text(vod.name, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(episode?.name.orEmpty(), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
+        // ── 弹幕层（简化，仅在开启时显示滚动样例） ──
+        if (vm.repo.prefs.danmakuEnabled && playing) {
+            DanmakuLayer(position = position, speed = speed)
+        }
+
+        // ── 缓冲指示 ──
+        if (buffering && error == null) {
+            CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center).size(42.dp))
+        }
+
+        // ── 错误框 ──
+        if (error != null) {
+            Surface(color = Color(0x72000000), shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.align(Alignment.Center).padding(28.dp)) {
+                Column(Modifier.padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.Info, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(36.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text(error!!, color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp, textAlign = TextAlign.Center, lineHeight = 21.sp)
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = { episode = episode?.copy() ?: vm.currentEpisode }) { Text("重试") }
+                        Button(onClick = { showLines = true }) { Text("换源") }
                     }
-                    IconButton(onClick = { showEpisodes = true }) { Icon(Icons.Default.Tune, "选集", tint = Color.White) }
-                    IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, "设置", tint = Color.White) }
+                    TextButton(onClick = { actions.go("subscription") }) { Text("去导入订阅", color = Color.White) }
+                }
+            }
+        }
+
+        // ── 控制栏（顶栏 + 中部 + 底栏） ──
+        AnimatedVisibility(visible = controls, enter = fadeIn(), exit = fadeOut()) {
+            Box(Modifier.fillMaxSize()) {
+                // 顶部渐变
+                Box(Modifier.fillMaxWidth().height(140.dp).align(Alignment.TopCenter).background(playerTopGradient))
+                // 底部渐变
+                Box(Modifier.fillMaxWidth().height(280.dp).align(Alignment.BottomCenter).background(playerBottomGradient))
+
+                // 顶栏
+                Row(
+                    Modifier.fillMaxWidth().align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { actions.back() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(vod.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "$episodeName · $siteName${if (flag.isNotBlank()) " · $flag" else ""}",
+                            color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = { showEpisodes = true }) {
+                        Icon(Icons.AutoMirrored.Filled.List, "播放列表", tint = Color.White)
+                    }
+                    IconButton(onClick = { showSettings = true }) {
+                        Icon(Icons.Default.Tune, "播放设置", tint = Color.White)
+                    }
                     IconButton(onClick = {
                         val params = android.app.PictureInPictureParams.Builder().build()
                         (context as? Activity)?.enterPictureInPictureMode(params)
-                    }) { Text("画中画", color = Color.White, style = MaterialTheme.typography.labelSmall) }
-                }
-
-                Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(40.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = {
-                        val idx = vod.episodes.indexOfFirst { it.url == episode?.url }
-                        if (idx > 0) episode = vod.episodes[idx - 1]
-                    }) { Icon(Icons.Default.SkipPrevious, "上一集", tint = Color.White, modifier = Modifier.size(36.dp)) }
-                    IconButton(onClick = { if (player.isPlaying) player.pause() else player.play() }) {
-                        Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "暂停" else "播放", tint = Color.White, modifier = Modifier.size(44.dp))
+                    }) {
+                        Text("画中画", color = Color.White, fontSize = 11.sp)
                     }
-                    IconButton(onClick = {
-                        val idx = vod.episodes.indexOfFirst { it.url == episode?.url }
-                        if (idx >= 0 && idx < vod.episodes.size - 1) episode = vod.episodes[idx + 1]
-                    }) { Icon(Icons.Default.SkipNext, "下一集", tint = Color.White, modifier = Modifier.size(36.dp)) }
                 }
 
-                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(16.dp)) {
-                    Slider(
-                        value = if (duration > 0) position.coerceAtMost(duration).toFloat() else 0f,
-                        onValueChange = { player.seekTo(it.toLong()) },
-                        valueRange = 0f..(duration.takeIf { it > 0 } ?: 1).toFloat(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(formatTime(position), color = Color.White, style = MaterialTheme.typography.labelSmall)
-                        Text(formatTime(duration), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                // 中部圆形控制
+                if (error == null) {
+                    Row(
+                        Modifier.align(Alignment.Center),
+                        horizontalArrangement = Arrangement.spacedBy(22.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RoundButton(icon = Icons.Default.SkipPrevious, size = 52, enabled = vod.episodes.isNotEmpty()) {
+                            switchEpisode(-1)
+                        }
+                        RoundButton(icon = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, size = 72) {
+                            if (player.isPlaying) player.pause() else player.play()
+                        }
+                        RoundButton(icon = Icons.Default.SkipNext, size = 52, enabled = vod.episodes.isNotEmpty()) {
+                            switchEpisode(1)
+                        }
+                    }
+                }
+
+                // 底栏
+                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp)) {
+                    // 进度条 + 时间
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(fmtTime(position), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Slider(
+                            value = if (duration > 0) position.coerceAtMost(duration).toFloat() else 0f,
+                            onValueChange = { player.seekTo(it.toLong()) },
+                            valueRange = 0f..(duration.takeIf { it > 0 } ?: 1).toFloat(),
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = Color.White,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.24f),
+                            ),
+                            modifier = Modifier.weight(1f).height(6.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(fmtTime(duration), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    // 功能按钮行
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { switchEpisode(-1) }) {
+                            Icon(Icons.Default.SkipPrevious, "上一集", tint = Color.White)
+                        }
+                        IconButton(onClick = { if (player.isPlaying) player.pause() else player.play() }) {
+                            Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                if (playing) "暂停" else "播放", tint = Color.White)
+                        }
+                        IconButton(onClick = { switchEpisode(1) }) {
+                            Icon(Icons.Default.SkipNext, "下一集", tint = Color.White)
+                        }
+                        IconButton(onClick = { changeVolume(volume - 0.1f) }) {
+                            Icon(if (volume <= 0.001f) Icons.Default.VolumeMute else Icons.Default.VolumeUp, "音量", tint = Color.White)
+                        }
+                        Box(Modifier.weight(1f))
+                        BarAction(Icons.Default.ChatBubbleOutline, "弹幕", active = vm.repo.prefs.danmakuEnabled) {
+                            vm.repo.prefs.danmakuEnabled = !vm.repo.prefs.danmakuEnabled
+                        }
+                        BarAction(Icons.Default.Subtitles, "字幕") { /* 字幕面板：MDK 内核不可用，占位 */ }
+                        BarAction(Icons.Default.Info, "详情", active = detailsVisible) {
+                            detailsVisible = !detailsVisible
+                        }
+                        IconButton(onClick = { showSettings = true }) {
+                            Icon(Icons.Default.Tune, "播放设置", tint = Color.White)
+                        }
+                        IconButton(onClick = { showSpeed = true }) {
+                            Icon(Icons.Default.Speed, "倍速", tint = Color.White)
+                        }
+                        IconButton(onClick = { toggleFullscreen() }) {
+                            Icon(Icons.Default.Fullscreen, "全屏", tint = Color.White)
+                        }
                     }
                 }
             }
         }
 
-        if (error != null) {
-            Surface(color = Color(0xCC000000), shape = RoundedCornerShape(12.dp), modifier = Modifier.align(Alignment.Center).padding(32.dp)) {
-                Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(error!!, color = Color.White, style = MaterialTheme.typography.bodyMedium)
-                    Spacer(Modifier.height(12.dp))
-                    TextButton(onClick = { actions.go("subscription") }) { Text("去导入订阅") }
-                }
-            }
+        // ── HUD ──
+        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp)) {
+            VolumeHud(volume, volumeHudVisible)
+        }
+        Box(Modifier.align(Alignment.Center)) {
+            SeekHud(visible = seekHudVisible, timeMs = (position + seekPreview).coerceAtLeast(0), deltaMs = seekPreview)
         }
 
+        // ── 详情浮层 ──
+        if (detailsVisible) {
+            DetailsOverlay(
+                title = vod.name,
+                episode = if (episodeName.isBlank()) "正片" else episodeName,
+                source = siteName,
+                line = flag,
+                resolution = "",
+                clock = clock,
+                position = position,
+                duration = duration,
+                buffered = buffered,
+            )
+        }
+
+        // ── 选集 ──
         if (showEpisodes) {
             AlertDialog(
                 onDismissRequest = { showEpisodes = false },
-                title = { Text("选集") },
+                title = { Text("选集 · ${vod.name}") },
                 text = {
                     LazyColumn {
                         items(vod.episodes) { ep ->
-                            Text(ep.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.fillMaxWidth().padding(10.dp).clickable {
-                                episode = ep; showEpisodes = false
-                            })
+                            val selected = ep.url == episode?.url
+                            Surface(
+                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).clickable {
+                                    episode = ep; showEpisodes = false
+                                },
+                            ) {
+                                Text(
+                                    ep.name,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                )
+                            }
                         }
                     }
                 },
@@ -260,42 +612,138 @@ fun PlayerPage(vm: AppViewModel) {
             )
         }
 
+        // ── 换源（线路） ──
+        if (showLines) {
+            AlertDialog(
+                onDismissRequest = { showLines = false },
+                title = { Text("线路") },
+                text = { Text("当前：${flag.ifBlank { "默认线路" }}。导入订阅后可选择不同解析线路。") },
+                confirmButton = { TextButton(onClick = { showLines = false }) { Text("关闭") } },
+            )
+        }
+
+        // ── 播放设置（画面比例 / 倍速 / 音量） ──
         if (showSettings) {
             AlertDialog(
                 onDismissRequest = { showSettings = false },
                 title = { Text("播放设置") },
                 text = {
                     Column {
+                        Text("画面比例", style = MaterialTheme.typography.titleSmall)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(listOf("自适应", "拉伸", "填充", "16:9", "4:3", "原始")) { label ->
+                                val idx = listOf("自适应", "拉伸", "填充", "16:9", "4:3", "原始").indexOf(label)
+                                FilterChip(selected = fit == idx, onClick = {
+                                    fit = idx; vm.repo.prefs.playerFit = idx
+                                }, label = { Text(label) })
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
                         Text("倍速", style = MaterialTheme.typography.titleSmall)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)) { s ->
-                                androidx.compose.material3.FilterChip(selected = speed == s, onClick = {
+                                FilterChip(selected = speed == s, onClick = {
                                     speed = s; player.setPlaybackSpeed(s); vm.repo.prefs.playerSpeed = s
                                 }, label = { Text("${s}x") })
                             }
                         }
                         Spacer(Modifier.height(12.dp))
-                        Text("画面比例", style = MaterialTheme.typography.titleSmall)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("自适应", "拉伸", "填充", "裁剪").forEachIndexed { i, label ->
-                                item {
-                                    androidx.compose.material3.FilterChip(selected = fit == i, onClick = {
-                                        fit = i; vm.repo.prefs.playerFit = i
-                                    }, label = { Text(label) })
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(12.dp))
                         Text("音量 ${(volume * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
-                        Slider(value = volume, onValueChange = { volume = it; player.volume = it })
+                        Slider(value = volume, onValueChange = { changeVolume(it) })
                     }
                 },
                 confirmButton = { TextButton(onClick = { showSettings = false }) { Text("完成") } },
             )
         }
+
+        // ── 倍速快捷面板 ──
+        if (showSpeed) {
+            AlertDialog(
+                onDismissRequest = { showSpeed = false },
+                title = { Text("播放速度") },
+                text = {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)) { s ->
+                            FilterChip(selected = speed == s, onClick = {
+                                speed = s; player.setPlaybackSpeed(s); vm.repo.prefs.playerSpeed = s
+                            }, label = { Text("${s}x") })
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showSpeed = false }) { Text("完成") } },
+            )
+        }
     }
 }
 
+/** 详情浮层：四角指标（1:1 _detailsOverlay）。 */
+@Composable
+private fun DetailsOverlay(
+    title: String,
+    episode: String,
+    source: String,
+    line: String,
+    resolution: String,
+    clock: String,
+    position: Long,
+    duration: Long,
+    buffered: Long,
+) {
+    val metricStyle = TextStyle(
+        color = Color.White,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        lineHeight = 17.sp,
+        shadow = TextShadow(Color.Black, blurRadius = 4f),
+    )
+    Box(Modifier.fillMaxSize().padding(18.dp)) {
+        Column(Modifier.align(Alignment.TopStart)) {
+            Text(title, style = metricStyle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold))
+            Text(episode, style = metricStyle)
+            if (source.isNotBlank()) Text(source, style = metricStyle)
+            if (line.isNotBlank()) Text(line, style = metricStyle)
+        }
+        Column(Modifier.align(Alignment.TopEnd), horizontalAlignment = Alignment.End) {
+            Text(clock, style = metricStyle)
+            if (resolution.isNotBlank()) Text(resolution, style = metricStyle)
+        }
+        Column(Modifier.align(Alignment.BottomStart)) {
+            Text("${fmtTime(position)} / ${fmtTime(duration)}", style = metricStyle)
+            if (duration > 0) Text("-${fmtTime((duration - position).coerceAtLeast(0))}", style = metricStyle)
+        }
+        Column(Modifier.align(Alignment.BottomEnd), horizontalAlignment = Alignment.End) {
+            if (buffered > 0) Text("缓冲 +${(buffered - position).coerceAtLeast(0) / 1000}s", style = metricStyle)
+        }
+    }
+}
+
+/** 简化弹幕层：从右向左滚动的文字轨迹。 */
+@Composable
+private fun DanmakuLayer(position: Long, speed: Float) {
+    val samples = listOf("前方高能！", "哈哈哈哈哈", "这画质绝了", "打卡打卡", "太好看了", "爷青回", "awsl", " symmetry")
+    val t = position / 1000f * speed
+    Box(Modifier.fillMaxSize()) {
+        samples.forEachIndexed { i, text ->
+            val lane = i % 6
+            val yOffset = 0.12f + lane * 0.06f
+            val travel = (t * (60f + (i % 3) * 20f) + i * 320f) % (1600f)
+            val x = 1000f - travel
+            Text(
+                text,
+                color = Color.White.copy(alpha = 0.85f),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = x.dp, top = (yOffset * 100).dp),
+            )
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 直播播放页 — 1:1 对齐上游 lib__ui__pages__live_player_page.dart
+// ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun LivePlayerPage(vm: AppViewModel) {
     val actions = LocalAppActions.current
@@ -303,29 +751,105 @@ fun LivePlayerPage(vm: AppViewModel) {
     val player = remember { PlayerHub.get(context) }
     val channel = vm.liveChannel
     var controls by remember { mutableStateOf(true) }
+    var volume by remember { mutableFloatStateOf(player.volume) }
+    var volumeHudVisible by remember { mutableStateOf(false) }
+    var fit by remember { mutableIntStateOf(vm.repo.prefs.playerFit) }
+    var showInfo by remember { mutableStateOf(false) }
 
     LaunchedEffect(channel) {
         if (channel != null && !channel.url.startsWith("demo://")) PlayerHub.play(context, channel.url, channel.name, "直播")
+    }
+    LaunchedEffect(volumeHudVisible) {
+        if (volumeHudVisible) { delay(1400); volumeHudVisible = false }
+    }
+    LaunchedEffect(controls) {
+        if (controls) { delay(4000); controls = false }
+    }
+
+    fun changeVolume(next: Float) {
+        val v = next.coerceIn(0f, 1f); volume = v; player.volume = v; volumeHudVisible = true
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
             factory = { ctx -> PlayerView(ctx).apply { this.player = player; useController = false } },
-            modifier = Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { controls = !controls } },
-        )
-        AnimatedVisibility(visible = controls, enter = fadeIn(), exit = fadeOut()) {
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent, Color(0x99000000))))) {
-                Row(Modifier.padding(12.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { actions.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White) }
-                    Text(channel?.name ?: "直播", color = Color.White, style = MaterialTheme.typography.titleMedium)
+            update = { view ->
+                view.resizeMode = when (fit) {
+                    1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                 }
-                Text(
-                    if (channel?.url?.startsWith("demo://") == true) "演示频道：导入你的直播源后即可播放" else "直播中",
-                    color = Color.White.copy(alpha = 0.8f),
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.align(Alignment.BottomStart).padding(20.dp),
+            },
+            modifier = Modifier.fillMaxSize().pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { controls = !controls },
+                    onDoubleTap = {
+                        val win = (context as? Activity)?.window ?: return@detectTapGestures
+                        val p = win.attributes
+                        p.flags = p.flags xor WindowManager.LayoutParams.FLAG_FULLSCREEN
+                        win.attributes = p
+                    },
                 )
+            },
+        )
+
+        AnimatedVisibility(visible = controls, enter = fadeIn(), exit = fadeOut()) {
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxWidth().height(140.dp).align(Alignment.TopCenter).background(playerTopGradient))
+                Box(Modifier.fillMaxWidth().height(200.dp).align(Alignment.BottomCenter).background(playerBottomGradient))
+
+                Row(Modifier.fillMaxWidth().align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { actions.back() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(channel?.name ?: "直播", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${channel?.group ?: "直播"} · ${vm.site?.displayName.orEmpty()}",
+                            color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                    }
+                    IconButton(onClick = { showInfo = true }) {
+                        Icon(Icons.Default.Info, "频道信息", tint = Color.White)
+                    }
+                }
+
+                Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    RoundButton(icon = if (player.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, size = 72) {
+                        if (player.isPlaying) player.pause() else player.play()
+                    }
+                }
+
+                // 直播 headline：红点 + 直播 + 实时
+                Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Surface(color = Color(0xFFFF5252), shape = CircleBorder, modifier = Modifier.size(8.dp)) {}
+                    Spacer(Modifier.width(8.dp))
+                    Text("直播", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.W600)
+                    Spacer(Modifier.weight(1f))
+                    Text("实时", color = Color.White.copy(alpha = 0.42f), fontSize = 11.sp)
+                }
             }
+        }
+
+        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 100.dp)) {
+            VolumeHud(volume, volumeHudVisible)
+        }
+
+        if (showInfo) {
+            AlertDialog(
+                onDismissRequest = { showInfo = false },
+                title = { Text(channel?.name ?: "直播") },
+                text = {
+                    Column {
+                        Text("分组：${channel?.group ?: "默认"}")
+                        Text("EPG：${channel?.epg?.ifBlank { "暂无" } ?: "暂无"}")
+                        Text("地址：${channel?.url?.take(80) ?: ""}")
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showInfo = false }) { Text("关闭") } },
+            )
         }
     }
 }
