@@ -107,8 +107,10 @@ class Repository private constructor(context: Context) {
             val topJar = root["jar"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
             val artifact = parsed.asSequence().map { it.spiderToken }.firstOrNull { it.isNotBlank() }
                 ?: topSpider ?: topJar
-            if (artifact != null && prefs.remoteSpider) {
-                runCatching { prepareSpider(artifact) }
+            if (artifact != null) {
+                // 持久化，供应用冷启动后自动恢复（Spider 状态是内存态，重启必为 idle）。
+                prefs.spiderArtifact = artifact
+                if (prefs.remoteSpider) runCatching { prepareSpider(artifact) }
             }
             parsed.size
         }
@@ -117,19 +119,53 @@ class Repository private constructor(context: Context) {
     suspend fun prepareSpider(token: String): SpiderStateInfo = withContext(Dispatchers.IO) {
         val info = SpiderArtifactInfo(
             url = token.substringBefore(';'),
-            md5 = token.split(';').getOrNull(2)?.takeIf { it.length == 32 },
-            name = token.split(';').getOrNull(1)?.takeIf { !it.equals("md5", true) },
+            md5 = token.split(';').getOrNull(1)?.takeIf { it.length == 32 }
+                ?: token.split(';').getOrNull(2)?.takeIf { it.length == 32 },
+            name = token.split(';').getOrNull(1)?.takeIf { !it.equals("md5", true) && it.length != 32 },
             token = token,
         )
         spider.prepare(info).also { _spiderState.value = it }
     }
 
+    /** Spider 是否已加载完成（与站点自身 token 无关 —— 加固壳站点 token 为空但走全局 JAR）。 */
+    fun spiderReady(): Boolean = spider.getState().status == SpiderManager.STATUS_READY
+
+    /**
+     * 冷启动自动恢复：Spider 状态是内存态，重启后必为 idle。
+     * 用持久化的 artifact（缓存命中则无需重新下载）自动 prepare，
+     * 让加固壳站点无需用户每次手动点"加载 JAR"。
+     */
+    suspend fun ensureSpider(): SpiderStateInfo? = withContext(Dispatchers.IO) {
+        if (!prefs.remoteSpider || spiderReady()) return@withContext null
+        var token = prefs.spiderArtifact
+        // 旧版本导入时未持久化 artifact：用已保存的订阅 URL 重新解析一次顶层 JAR。
+        if (token.isBlank() && prefs.subscriptionUrl.isNotBlank()) {
+            runCatching {
+                val root = AppJson.parseToJsonElement(Net.get(prefs.subscriptionUrl)).jsonObject
+                val topSpider = root["spider"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                val topJar = root["jar"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                val fromSite = root["sites"]?.jsonArray?.asSequence()
+                    ?.mapNotNull { runCatching { it.jsonObject["spider"]?.jsonPrimitive?.content }.getOrNull() }
+                    ?.firstOrNull { it.isNotBlank() }
+                token = fromSite ?: topSpider ?: topJar ?: ""
+                if (token.isNotBlank()) prefs.spiderArtifact = token
+            }
+        }
+        if (token.isBlank()) return@withContext null
+        runCatching { prepareSpider(token) }.getOrNull()
+    }
+
     suspend fun home(site: SiteConfig?, category: String, page: Int): HomeResult = withContext(Dispatchers.IO) {
         // 只有在完全没有站点时才用演示数据；导入订阅后绝不回退到假数据，避免"首页不显示真实内容"。
         if (site == null) return@withContext DemoCatalog.home(category, page)
+        // 加固壳站点的 api 是 csp_类名、spiderToken 为空，JAR 地址在订阅顶层。
+        // 因此是否走 Spider 取决于全局 JAR 是否就绪，而不是站点自身 token。
+        if (site.api.startsWith("csp_") && !spiderReady() && prefs.remoteSpider) {
+            ensureSpider() // 冷启动/未加载时尝试自动恢复 JAR
+        }
         val token = site.spiderToken
         var spiderError: String? = null
-        if (token.isNotBlank() && prefs.remoteSpider) {
+        if (prefs.remoteSpider && (spiderReady() || token.isNotBlank())) {
             val ctx = SpiderContext(site.api, site.ext, site.type, site.canSearch, site.quickSearch != 0, site.filterable != 0)
             val extra = buildMap { put("tid", category); put("page", page.toString()) }
             val result = spider.call("category", ctx, extra)
@@ -159,11 +195,16 @@ class Repository private constructor(context: Context) {
             }
         }
         // 没有可用数据：抛出带诊断信息的错误，让 UI 显示"加载失败/重试"，而不是假装成功显示演示数据。
+        val st = spider.getState()
         throw IllegalStateException(
             buildString {
                 append("站点「${site.name}」没有返回内容")
                 if (!spiderError.isNullOrBlank()) append(" · Spider: $spiderError")
-                else if (token.isBlank()) append(" · 该站点未配置 spider/JAR 且 api 不是 http 地址")
+                else if (site.api.startsWith("csp_")) {
+                    append(" · 加固壳 JAR 状态：${st.status}")
+                    if (!st.errorMessage.isNullOrBlank()) append("（${st.errorMessage}）")
+                    else append(" · 请到 设置→Spider 状态 点『加载 JAR』")
+                } else if (token.isBlank()) append(" · 该站点未配置 spider/JAR 且 api 不是 http 地址")
                 else if (!prefs.remoteSpider) append(" · 远程 Spider 未开启")
             }
         )

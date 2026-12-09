@@ -62,6 +62,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         site = repo.sites.value.firstOrNull()
+        // 冷启动自动恢复加固壳 JAR（内存态丢失），恢复完成后再加载首页。
+        viewModelScope.launch {
+            repo.ensureSpider()
+            loadHome()
+        }
     }
 
     fun switchSite(next: SiteConfig?) {

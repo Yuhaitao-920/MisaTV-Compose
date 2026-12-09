@@ -253,6 +253,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("remote_spider", true)
         set(value) = sp.edit().putBoolean("remote_spider", value).apply()
 
+    /** 订阅顶层的全局 spider/JAR 地址（加固壳站点的 api 只是 csp_ 类名，token 为空）。 */
+    var spiderArtifact: String
+        get() = sp.getString("spider_artifact", "").orEmpty()
+        set(value) = sp.edit().putString("spider_artifact", value).apply()
+
     var blockedWords: String
         get() = sp.getString("blocked_words", "").orEmpty()
         set(value) = sp.edit().putString("blocked_words", value).apply()
