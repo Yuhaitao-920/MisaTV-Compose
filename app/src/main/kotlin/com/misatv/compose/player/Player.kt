@@ -65,7 +65,7 @@ object PlayerHub {
             .also { udpPlayer = it }
         val item = MediaItem.Builder()
             .setUri(url)
-            .setMimeType(MimeTypes.APPLICATION_MPEGTS)
+            .setMimeType("application/mp2t")
             .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(subtitle).build())
             .build()
         player.setMediaItem(item)

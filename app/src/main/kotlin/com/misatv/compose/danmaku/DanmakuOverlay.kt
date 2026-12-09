@@ -12,9 +12,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.drawText
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
@@ -101,14 +102,17 @@ private fun DrawScope.drawDanmakuFrame(
     val kept = items.filter { keepForDensity(it, settings.density) && !DanmakuUtil.isBlocked(it.text, settings.blockWords) }
     if (kept.isEmpty()) return
 
-    // 预排版测宽
-    val style = TextStyle(
-        color = Color.White,
-        fontSize = settings.fontSize.sp,
-        fontWeight = FontWeight.Bold,
-        shadow = Shadow(color = Color.Black, blurRadius = 3f, offset = Offset(0f, 1f)),
-    )
-    val widths = kept.map { measurer.measure(it.text, style).size.width.toFloat() }
+    // 预排版：每条弹幕带自身颜色测一次，绘制时直接用 TextLayoutResult（避免逐帧重测）。
+    val layouts: List<TextLayoutResult> = kept.map { item ->
+        val itemStyle = TextStyle(
+            color = colorOf(item.color).copy(alpha = settings.opacity),
+            fontSize = settings.fontSize.sp,
+            fontWeight = FontWeight.Bold,
+            shadow = Shadow(color = Color.Black, blurRadius = 3f, offset = Offset(0f, 1f)),
+        )
+        measurer.measure(item.text, itemStyle)
+    }
+    val widths = layouts.map { it.size.width.toFloat() }
 
     val slots = scheduleDanmaku(
         items = kept,
@@ -140,12 +144,6 @@ private fun DrawScope.drawDanmakuFrame(
                 if (x > width || x + tw < 0f) continue
             }
         }
-        val itemStyle = style.copy(color = colorOf(item.color).copy(alpha = settings.opacity))
-        drawText(
-            textMeasurer = measurer,
-            text = item.text,
-            topLeft = Offset(x, y + settings.offset),
-            style = itemStyle,
-        )
+        drawText(layouts[slot.index], topLeft = Offset(x, y + settings.offset))
     }
 }

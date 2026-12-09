@@ -1,5 +1,7 @@
 package com.misatv.compose.danmaku
 
+import com.misatv.compose.danmaku.DanmakuUtil.endpointLabel
+import com.misatv.compose.danmaku.DanmakuUtil.normalizeEndpointBase
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json

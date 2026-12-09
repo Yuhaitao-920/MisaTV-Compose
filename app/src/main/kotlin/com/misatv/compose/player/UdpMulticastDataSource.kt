@@ -5,7 +5,6 @@ import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
-import androidx.media3.datasource.DataReader
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import com.misatv.compose.RuntimeLog
@@ -64,33 +63,28 @@ internal class UdpMulticastDataSource : BaseDataSource(true) {
             bufPos = 0
             opened = true
             RuntimeLog.log("UdpLive", "加入组播 ${addr.hostAddress}:$port")
-            return C_LENGTH_UNDEFINED
+            return androidx.media3.common.C.LENGTH_UNSET
         } catch (e: Throwable) {
             runCatching { socket?.close() }
             socket = null
             opened = false
-            throw androidx.media3.datasource.DataSourceException("加入 UDP 组播失败：${e.message}", e)
+            throw androidx.media3.datasource.DataSourceException(e)
         }
     }
 
     private fun joinGroupBestInterface(s: MulticastSocket, addr: InetAddress) {
-        // 优先用已连接且支持组播的接口；失败则回退默认接口。
+        // API 24+：joinGroup 只接受 SocketAddress（InetAddress 重载已移除）。
+        val groupAddr = InetSocketAddress(addr, s.localPort)
         val candidates = Collections.list(NetworkInterface.getNetworkInterfaces())
             .filter { runCatching { it.isUp && !it.isLoopback && it.supportsMulticast() }.getOrDefault(false) }
         for (nic in candidates) {
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) s.joinGroup(InetSocketAddress(addr, s.localPort), nic)
-                else @Suppress("DEPRECATION") s.joinGroup(addr, nic)
+                s.joinGroup(groupAddr, nic)
                 RuntimeLog.log("UdpLive", "组播接口 ${nic.name}")
                 return
             } catch (_: Throwable) { /* 换下一个接口 */ }
         }
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) s.joinGroup(InetSocketAddress(addr, s.localPort))
-            else @Suppress("DEPRECATION") s.joinGroup(addr)
-        } catch (e: Throwable) {
-            throw e
-        }
+        s.joinGroup(groupAddr, null)
     }
 
     private fun parseAddress(host: String): InetAddress {
@@ -134,11 +128,7 @@ internal class UdpMulticastDataSource : BaseDataSource(true) {
             try {
                 val addr = group
                 if (addr != null) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        s.leaveGroup(InetSocketAddress(addr, s.localPort))
-                    } else @Suppress("DEPRECATION") {
-                        s.leaveGroup(addr)
-                    }
+                    s.leaveGroup(InetSocketAddress(addr, s.localPort), null)
                 }
             } catch (_: Throwable) {}
             runCatching { s.close() }
@@ -148,8 +138,6 @@ internal class UdpMulticastDataSource : BaseDataSource(true) {
     }
 
     companion object {
-        const val C_LENGTH_UNDEFINED: Long = androidx.media3.common.C.LENGTH_UNSET
-
         /** 识别 udp:// 组播地址。 */
         fun isUdpUrl(url: String): Boolean = url.trim().startsWith("udp://", ignoreCase = true)
 
@@ -162,11 +150,7 @@ internal class UdpMulticastDataSource : BaseDataSource(true) {
     }
 
     /** DataSource.Factory（udp:// 专用）。 */
-    @OptIn(UnstableApi::class)
     class Factory : androidx.media3.datasource.DataSource.Factory {
-        private var listener: TransferListener? = null
-        override fun createDataSource(): androidx.media3.datasource.DataSource =
-            UdpMulticastDataSource().apply { listener?.let { addTransferListener(it) } }
-        override fun setTransferListener(listener: TransferListener?) { this.listener = listener }
+        override fun createDataSource(): androidx.media3.datasource.DataSource = UdpMulticastDataSource()
     }
 }

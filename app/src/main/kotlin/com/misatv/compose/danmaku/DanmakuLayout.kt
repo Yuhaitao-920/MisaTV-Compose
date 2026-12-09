@@ -25,7 +25,7 @@ fun danmakuLaneCount(height: Float, fontSize: Float, regionRatio: Float): Int {
  * 按时间轴给弹幕排轨：无空轨丢弃（不重叠）。滚动弹幕占轨时间 = 文字宽/速度 + 间距；
  * 顶部/底部固定 4 秒。对齐上游 scheduleDanmaku。
  */
-fun scheduleDanmaku(
+internal fun scheduleDanmaku(
     items: List<DanmakuItem>,
     widths: List<Float>,
     width: Float,
@@ -49,27 +49,28 @@ fun scheduleDanmaku(
         if (item.text.isBlank()) continue
         val textWidth = widths[index]
         if (textWidth <= 0) continue
+        val t = item.time.toFloat()
         if (item.type == "top" || item.type == "bottom") {
             val free = if (item.type == "top") topFree else bottomFree
             var lane = -1
             var best = Float.NEGATIVE_INFINITY
             for (i in 0 until maxFixed) {
-                if (free[i] <= item.time && (lane < 0 || free[i] > best)) { best = free[i]; lane = i }
+                if (free[i] <= t && (lane < 0 || free[i] > best)) { best = free[i]; lane = i }
             }
             if (lane < 0) continue
-            free[lane] = item.time + fixedLife
-            out.add(DanmakuSlot(index, lane, item.time.toFloat(), fixedLife, 0f, item.type))
+            free[lane] = t + fixedLife
+            out.add(DanmakuSlot(index, lane, t, fixedLife, 0f, item.type))
             continue
         }
         var lane = -1
         var best = Float.NEGATIVE_INFINITY
         for (i in 0 until lanes) {
-            if (scrollFree[i] <= item.time && (lane < 0 || scrollFree[i] > best)) { best = scrollFree[i]; lane = i }
+            if (scrollFree[i] <= t && (lane < 0 || scrollFree[i] > best)) { best = scrollFree[i]; lane = i }
         }
         if (lane < 0) continue
         val life = (width + textWidth) / pxPerSecond
-        scrollFree[lane] = item.time + (textWidth + gap) / pxPerSecond
-        out.add(DanmakuSlot(index, lane, item.time.toFloat(), life, pxPerSecond, "scroll"))
+        scrollFree[lane] = t + (textWidth + gap) / pxPerSecond
+        out.add(DanmakuSlot(index, lane, t, life, pxPerSecond, "scroll"))
     }
     return out
 }
