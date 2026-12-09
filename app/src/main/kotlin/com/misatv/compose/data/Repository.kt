@@ -308,7 +308,10 @@ class Repository private constructor(context: Context) {
     }
 
     suspend fun playUrl(vod: Vod, episode: Episode): PlayOutcome = withContext(Dispatchers.IO) {
-        if (episode.url.startsWith("http")) return@withContext PlayOutcome(url = episode.url)
+        if (episode.url.startsWith("http")) {
+            com.misatv.compose.RuntimeLog.log("Play", "剧集为直链，跳过 Spider: ${episode.url.take(160)}")
+            return@withContext PlayOutcome(url = episode.url)
+        }
         val site = _sites.value.firstOrNull { it.key == vod.siteKey } ?: run {
             com.misatv.compose.RuntimeLog.warn("Play", "播放失败：找不到站点 siteKey=${vod.siteKey}")
             return@withContext PlayOutcome(message = "找不到站点，请检查订阅")

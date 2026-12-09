@@ -42,7 +42,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.LocalColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -264,7 +267,11 @@ fun SettingsPage(vm: AppViewModel) {
 @Composable
 private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
     GlassPanel(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(start = 18.dp, top = 4.dp, end = 18.dp, bottom = 4.dp), radius = 24) {
-        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), content = content)
+        // 局部把 surface 容器色设为透明，避免卡片内部出现不透明白色长方形（透出底层玻璃渐变）。
+        val scheme = MaterialTheme.colorScheme
+        CompositionLocalProvider(LocalColorScheme provides scheme.copy(surface = Color.Transparent)) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), content = content)
+        }
     }
 }
 

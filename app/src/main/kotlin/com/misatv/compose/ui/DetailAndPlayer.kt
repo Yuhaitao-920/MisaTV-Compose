@@ -269,10 +269,32 @@ fun PlayerPage(vm: AppViewModel) {
 
     val pip = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
 
+    // 进入播放器即自动横屏全屏（对齐上游 TV 观影体验，不再需要手动点全屏按钮）。
+    // configChanges 已声明 orientation|screenSize，旋转不会重建 Activity；离开时由 onDispose 恢复竖屏。
+    LaunchedEffect(Unit) {
+        runCatching {
+            (context as? Activity)?.let { act ->
+                act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                val w = act.window
+                val p = w.attributes
+                p.flags = p.flags or WindowManager.LayoutParams.FLAG_FULLSCREEN
+                w.attributes = p
+            }
+            fullscreen = true
+        }.onFailure { com.misatv.compose.RuntimeLog.warn("Player", "自动横屏失败: ${it.message}") }
+    }
+
     // 加载播放地址
     LaunchedEffect(episode, vod?.id) {
         val current = vod ?: return@LaunchedEffect
-        val ep = episode ?: return@LaunchedEffect
+        // 兜底：某些入口（历史/追片/收藏）传入的 episode 可能为空，自动取第一集，避免静默黑屏。
+        val ep: Episode = episode ?: current.episodes.firstOrNull() ?: run {
+            com.misatv.compose.RuntimeLog.warn("Play", "播放页无可播剧集: name=${current.name} episodes=${current.episodes.size} siteKey=${current.siteKey}")
+            error = "该条目没有可播放的剧集，请换一个站点或重新导入订阅。"
+            return@LaunchedEffect
+        }
+        if (episode == null) episode = ep
+        com.misatv.compose.RuntimeLog.log("Play", "播放页开始加载: name=${ep.name} urlHead=${ep.url.take(60)} siteKey=${current.siteKey}")
         buffering = true
         val outcome = withContext(kotlinx.coroutines.Dispatchers.IO) { vm.repo.playUrl(current, ep) }
         if (outcome.url.isNotBlank()) {
