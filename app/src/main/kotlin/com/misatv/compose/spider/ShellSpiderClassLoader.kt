@@ -85,7 +85,13 @@ internal fun extractShellAssets(jar: File, outDir: File, makeReadOnly: (File) ->
                 if (entry.isDirectory || !name.startsWith("assets/")) continue
                 val target = File(outDir, name.removePrefix("assets/"))
                 if (!target.canonicalPath.startsWith(outDir.canonicalPath + File.separator)) continue
-                if (target.exists() && target.length() == entry.size) continue
+                // 崩溃后残留的 so/payload 可能是半写的；仅按 length 判断会复用损坏文件，
+                // 导致 native System.load 随机 SIGSEGV。这里每次 prepare 都强制重新解压，
+                // 保证交给 dlopen 的字节流与 jar 内完全一致。1MB 级别重解压开销可忽略。
+                if (target.exists()) {
+                    target.setWritable(true)
+                    target.delete()
+                }
                 target.parentFile?.mkdirs()
                 zip.getInputStream(entry).use { input ->
                     FileOutputStream(target).use { out -> input.copyTo(out) }
@@ -95,10 +101,12 @@ internal fun extractShellAssets(jar: File, outDir: File, makeReadOnly: (File) ->
                     val leaf = target.name
                     if (!leaf.startsWith("lib")) {
                         val alias = File(target.parentFile, "lib$leaf")
-                        if (!alias.exists()) {
-                            target.copyTo(alias, overwrite = true)
-                            makeReadOnly(alias)
+                        if (alias.exists()) {
+                            alias.setWritable(true)
+                            alias.delete()
                         }
+                        target.copyTo(alias, overwrite = true)
+                        makeReadOnly(alias)
                     }
                 }
             }

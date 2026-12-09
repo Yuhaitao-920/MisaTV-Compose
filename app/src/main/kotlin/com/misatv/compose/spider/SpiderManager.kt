@@ -91,11 +91,27 @@ class SpiderManager(
             runCatching { marker.delete() }
             false
         } else {
-            // 首次发现 native 崩溃残留：本次跳过自动解包，记下已屏蔽。
+            // 首次发现 native 崩溃残留：清掉上次崩溃时可能半写的 so/dexopt 缓存，
+            // 本次跳过自动解包并记下已屏蔽；下次启动会是全新解压而不是复用脏文件。
+            clearNativeCache()
             runCatching { marker.writeText("blocked\n") }
             true
         }
         return shellBlockedThisLaunch
+    }
+
+    /** 删除 native 解包衍生的缓存目录（保留 jar 本体，避免重新下载）。 */
+    private fun clearNativeCache() {
+        for (name in arrayOf("guard_assets", "spider_dex")) {
+            runCatching {
+                val dir = File(context.applicationContext.cacheDir, name)
+                if (dir.exists()) dir.deleteRecursively()
+            }
+        }
+        runCatching {
+            val dir = File(context.applicationContext.codeCacheDir, "spider_dex")
+            if (dir.exists()) dir.deleteRecursively()
+        }
     }
 
     /** 用户在设置里手动点「加载 JAR」时解除屏蔽，允许再试一次。 */
@@ -186,7 +202,9 @@ class SpiderManager(
                 val jars = listOf(file)
                 val assetsDir = File(context.applicationContext.cacheDir, "guard_assets/${file.absolutePath.hashCode()}").apply { mkdirs() }
                 extractShellAssets(file, assetsDir, ::makeReadOnly)
-                val optimizedDir = File(context.applicationContext.cacheDir, "spider_dex").apply { mkdirs() }
+                // 对齐上游用 codeCacheDir 放 dexopt 产物：cacheDir 在低存储设备上
+                // 可能被系统清理导致 odex 与 so 版本错配，诱发 native 加载失败。
+                val optimizedDir = File(context.applicationContext.codeCacheDir, "spider_dex").apply { mkdirs() }
 
                 val isShell = runCatching { ZipFileProbe.hasClass(file, SHELL_INIT_CLASS) }.getOrDefault(false)
                 RuntimeLog.log("Spider", "JAR 就绪 file=${file.name} size=${file.length()} isShell=$isShell md5actual=${cache.md5(file)}")
