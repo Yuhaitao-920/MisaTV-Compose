@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -84,9 +85,15 @@ fun HomePage(vm: AppViewModel) {
             }
             vm.homeError != null -> item {
                 Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("加载失败：${vm.homeError}", style = MaterialTheme.typography.bodySmall)
+                    Text("加载失败：${vm.homeError}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    Spacer(Modifier.height(6.dp))
+                    Text("若使用加固壳站点，请先在「设置 → Spider 状态」点按加载 JAR；或换用普通 http api 的站点。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f))
                     Spacer(Modifier.height(10.dp))
-                    Button(onClick = { vm.loadHome() }) { Text("重试") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = { vm.loadHome() }) { Text("重试") }
+                        OutlinedButton(onClick = { actions.go("settings") }) { Text("去设置") }
+                    }
                 }
             }
             vm.home.items.isEmpty() -> item {
@@ -181,11 +188,11 @@ private fun HomeHeader(
         }
         Spacer(Modifier.height(14.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                    modifier = Modifier.clickable { /* 站点选择：设置页站点管理 */ },
+                    modifier = Modifier.clickable { /* 站点选择：设置页站点管理 */ }.widthIn(min = 120.dp),
                 ) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Dns, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
@@ -202,7 +209,7 @@ private fun HomeHeader(
             OutlinedTextField(
                 value = siteSearch,
                 onValueChange = onSiteSearch,
-                modifier = Modifier.width(280.dp),
+                modifier = Modifier.widthIn(max = 280.dp).weight(1f),
                 singleLine = true,
                 placeholder = { Text(if (site?.canSearch == true) "搜索「${site.displayName}」" else "当前站点不支持搜索", fontSize = 12.sp) },
                 leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)) },

@@ -101,8 +101,15 @@ class Repository private constructor(context: Context) {
             }
             saveSites(parsed)
             prefs.subscriptionUrl = url
+            // TVBox 订阅常在顶层放全局 spider/jar（加固壳 JAR 地址），站点自身 api 只是 csp_ 类名。
+            // 优先用站点自己的 token；否则回退到订阅顶层的 spider/jar，否则从 api 里的 csp_ 类名推断。
+            val topSpider = root["spider"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            val topJar = root["jar"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
             val artifact = parsed.asSequence().map { it.spiderToken }.firstOrNull { it.isNotBlank() }
-            if (artifact != null && prefs.remoteSpider) prepareSpider(artifact)
+                ?: topSpider ?: topJar
+            if (artifact != null && prefs.remoteSpider) {
+                runCatching { prepareSpider(artifact) }
+            }
             parsed.size
         }
     }
@@ -118,18 +125,23 @@ class Repository private constructor(context: Context) {
     }
 
     suspend fun home(site: SiteConfig?, category: String, page: Int): HomeResult = withContext(Dispatchers.IO) {
+        // 只有在完全没有站点时才用演示数据；导入订阅后绝不回退到假数据，避免"首页不显示真实内容"。
         if (site == null) return@withContext DemoCatalog.home(category, page)
         val token = site.spiderToken
+        var spiderError: String? = null
         if (token.isNotBlank() && prefs.remoteSpider) {
             val ctx = SpiderContext(site.api, site.ext, site.type, site.canSearch, site.quickSearch != 0, site.filterable != 0)
             val extra = buildMap { put("tid", category); put("page", page.toString()) }
             val result = spider.call("category", ctx, extra)
-            if (!result.errorMessage.isNullOrBlank()) return@withContext DemoCatalog.home(category, page)
-            val data = result.data
-            if (!data.isNullOrBlank()) {
-                val parsed = VodParser.parseHome(data, site.key)
-                val filtered = applyBlocked(parsed.items)
-                return@withContext parsed.copy(items = filtered)
+            if (!result.errorMessage.isNullOrBlank()) {
+                spiderError = result.errorMessage
+            } else {
+                val data = result.data
+                if (!data.isNullOrBlank()) {
+                    val parsed = VodParser.parseHome(data, site.key)
+                    val filtered = applyBlocked(parsed.items)
+                    if (filtered.isNotEmpty()) return@withContext parsed.copy(items = filtered)
+                }
             }
         }
         if (site.api.startsWith("http")) {
@@ -139,11 +151,22 @@ class Repository private constructor(context: Context) {
                 append("ac=list&at=26&pg=").append(page)
                 if (category.isNotBlank()) append("&t=").append(category)
             }
-            val data = Net.get(url)
-            val parsed = VodParser.parseHome(data, site.key)
-            return@withContext parsed.copy(items = applyBlocked(parsed.items))
+            val data = runCatching { Net.get(url) }.getOrNull()
+            if (!data.isNullOrBlank()) {
+                val parsed = VodParser.parseHome(data, site.key)
+                val filtered = applyBlocked(parsed.items)
+                if (filtered.isNotEmpty()) return@withContext parsed.copy(items = filtered)
+            }
         }
-        DemoCatalog.home(category, page)
+        // 没有可用数据：抛出带诊断信息的错误，让 UI 显示"加载失败/重试"，而不是假装成功显示演示数据。
+        throw IllegalStateException(
+            buildString {
+                append("站点「${site.name}」没有返回内容")
+                if (!spiderError.isNullOrBlank()) append(" · Spider: $spiderError")
+                else if (token.isBlank()) append(" · 该站点未配置 spider/JAR 且 api 不是 http 地址")
+                else if (!prefs.remoteSpider) append(" · 远程 Spider 未开启")
+            }
+        )
     }
 
     suspend fun search(keyword: String, site: SiteConfig? = null): List<Vod> = withContext(Dispatchers.IO) {

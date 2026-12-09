@@ -81,7 +81,7 @@ fun SettingsPage(vm: AppViewModel) {
                 Column(Modifier.weight(1f)) {
                     Text("设置", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
                     Spacer(Modifier.height(3.dp))
-                    Text("所有数据都只保存在这台设备上", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                    Text("所有数据都只保存在这台设备上", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f))
                 }
                 if (page == 0) {
                     FilledTonalButton(onClick = { actions.go("subscription") }) {
@@ -117,7 +117,7 @@ fun SettingsPage(vm: AppViewModel) {
             item {
                 SettingsCard {
                     SectionHead(Icons.Default.PlaylistAddCheck, "订阅配置", "${vm.repo.sites.value.size} 个")
-                    Text("导入 TVBox JSON 订阅开始使用", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    Text("导入 TVBox JSON 订阅开始使用", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(value = url, onValueChange = { url = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
                         placeholder = { Text("https://example.com/subscription.json", fontSize = 13.sp) }, shape = RoundedCornerShape(18.dp))
@@ -156,7 +156,7 @@ fun SettingsPage(vm: AppViewModel) {
             item {
                 SettingsCard {
                     SectionHead(Icons.Default.Refresh, "导入诊断")
-                    Text("查看订阅导入过程中的错误与诊断信息", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    Text("查看订阅导入过程中的错误与诊断信息", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                     Spacer(Modifier.height(8.dp))
                     TextButton(onClick = { actions.go("logs") }) { Text("查看运行日志") }
                 }
@@ -193,7 +193,7 @@ fun SettingsPage(vm: AppViewModel) {
             item {
                 SettingsCard {
                     SectionHead(Icons.Default.Shield, "字幕与弹幕")
-                    Text("字幕字号、弹幕样式与接口设置", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    Text("字幕字号、弹幕样式与接口设置", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                 }
             }
         }
@@ -231,7 +231,7 @@ private fun ColumnScope.SectionHead(icon: ImageVector, title: String, trailing: 
         Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(10.dp))
         Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), modifier = Modifier.weight(1f))
-        if (!trailing.isNullOrBlank()) Text(trailing, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+        if (!trailing.isNullOrBlank()) Text(trailing, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
     }
 }
 
@@ -242,7 +242,7 @@ private fun SettingItem(icon: ImageVector, title: String, subtitle: String, onCl
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
         }
     }
 }
@@ -253,7 +253,7 @@ private fun SwitchItem(title: String, subtitle: String, checked: Boolean, onChan
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
         }
         Switch(checked = value, onCheckedChange = { value = it; onChange(it) })
     }

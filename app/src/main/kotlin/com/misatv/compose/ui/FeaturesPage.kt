@@ -62,7 +62,7 @@ fun FeaturesPage() {
         item {
             Text("功能", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
             Spacer(Modifier.height(3.dp))
-            Text("这里的功能一次设置、长期生效，状态一眼可见", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+            Text("这里的功能一次设置、长期生效，状态一眼可见", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f))
             Spacer(Modifier.height(18.dp))
         }
         item {
@@ -146,7 +146,7 @@ private fun FeatureToggleRow(title: String, subtitle: String, checked: Boolean, 
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
         }
         Switch(checked = checked, onCheckedChange = onChange)
     }
@@ -157,7 +157,7 @@ private fun FeatureSwitchRow(title: String, subtitle: String, checked: Boolean, 
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
         }
         Switch(checked = checked, onCheckedChange = onChange)
     }
@@ -168,8 +168,8 @@ private fun FeatureClickRow(title: String, subtitle: String, onClick: () -> Unit
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
         }
-        Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+        Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f))
     }
 }

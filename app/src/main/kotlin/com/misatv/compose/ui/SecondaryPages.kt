@@ -255,7 +255,7 @@ fun MediaLibraryPage() {
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                            Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                         }
                     }
                 }
@@ -338,7 +338,7 @@ fun DownloadsPage() {
                         Column(Modifier.weight(1f)) {
                             Text("已缓存 0 B", style = MaterialTheme.typography.bodyMedium)
                             Text("播放时顺手缓存的分片，用于重看 / 拖动时不再回源。", style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                         }
                         OutlinedButton(onClick = {}) { Text("清空") }
                     }
@@ -353,7 +353,7 @@ fun DownloadsPage() {
                         Column(Modifier.weight(1f)) {
                             Text("下载目录", style = MaterialTheme.typography.bodyMedium)
                             Text("未启用（需要先开启边播边缓存）", style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                         }
                     }
                 }
@@ -373,7 +373,7 @@ private fun DownloadMetric(label: String, value: String, modifier: Modifier) {
 
 @Composable
 private fun CardDownloadItem(title: String, state: String, progress: Float, onDelete: () -> Unit) {
-    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), shape = RoundedCornerShape(14.dp),
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f), shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -388,7 +388,7 @@ private fun CardDownloadItem(title: String, state: String, progress: Float, onDe
                 color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(4.dp))
             Text("$state · ${(progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
         }
     }
 }
@@ -440,7 +440,7 @@ fun SyncPage() {
                         Column(Modifier.weight(1f)) {
                             Text("开启局域网同步服务", style = MaterialTheme.typography.bodyMedium)
                             Text(if (lanEnabled) "端口 7890 · 其他设备可用配对码连接" else "开启后其他设备可在同一 Wi-Fi 下同步",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                         }
                         Switch(checked = lanEnabled, onCheckedChange = { lanEnabled = it })
                     }
@@ -792,7 +792,7 @@ fun HistoryPage(vm: AppViewModel) {
         } else {
             LazyColumn {
                 items(history) { h ->
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), shape = RoundedCornerShape(14.dp),
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f), shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp).clickable {
                             actions.openDetail(h.vod)
                         }) {
@@ -800,7 +800,7 @@ fun HistoryPage(vm: AppViewModel) {
                             Text(h.vod.name, style = MaterialTheme.typography.titleSmall)
                             val pct = if (h.duration > 0) (h.position * 100 / h.duration) else 0
                             Text("${h.vod.episodes.getOrNull(h.episodeIndex)?.name ?: "正片"} · 已观看 $pct%",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                             Spacer(Modifier.height(6.dp))
                             LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth())
                         }
@@ -821,7 +821,7 @@ fun FavoritesPage(vm: AppViewModel) {
         } else {
             LazyColumn {
                 items(favorites) { fav ->
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), shape = RoundedCornerShape(14.dp),
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f), shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp).clickable {
                             actions.openDetail(fav)
                         }) {
@@ -831,9 +831,9 @@ fun FavoritesPage(vm: AppViewModel) {
                             Column(Modifier.weight(1f)) {
                                 Text(fav.name, style = MaterialTheme.typography.titleSmall)
                                 Text(fav.type.ifBlank { fav.year }, style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                             }
-                            Icon(Icons.Filled.OpenInNew, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                            Icon(Icons.Filled.OpenInNew, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
                                 modifier = Modifier.size(18.dp))
                         }
                     }
