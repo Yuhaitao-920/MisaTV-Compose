@@ -115,10 +115,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         site = repo.sites.value.firstOrNull()
         // 秒显上次缓存的首页内容，不等加固壳 native 解包（约 16 秒）。
         repo.cachedHome(site?.key)?.let { home = it }
+        val shellBlocked = repo.shellAutoLoadBlocked()
+        if (shellBlocked && site?.api?.startsWith("csp_") == true) {
+            homeError = "上次加固壳解包导致闪退，已暂停自动加载。请到 设置 → Spider 手动重试。"
+        }
         // 冷启动：加固壳 native 解包放到后台，就绪后再静默刷新成最新内容。
-        // 这样首屏是缓存内容「秒开」，用户不再对着进度圈干等 16 秒。
+        // 若上次解包把进程打挂，这次只显示缓存，不再自动解包造成闪退循环。
         viewModelScope.launch {
-            if (site?.api?.startsWith("csp_") == true && repo.prefs.remoteSpider && !repo.spiderReady()) {
+            if (!shellBlocked && site?.api?.startsWith("csp_") == true &&
+                repo.prefs.remoteSpider && !repo.spiderReady()
+            ) {
                 spiderBusy = true
                 runCatching { repo.ensureSpider() }
                 spiderBusy = false
@@ -137,7 +143,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun afterImport() = viewModelScope.launch {
         site = repo.sites.value.firstOrNull()
         repo.cachedHome(site?.key)?.let { home = it }
-        if (site?.api?.startsWith("csp_") == true && repo.prefs.remoteSpider && !repo.spiderReady()) {
+        if (!repo.shellAutoLoadBlocked() && site?.api?.startsWith("csp_") == true &&
+            repo.prefs.remoteSpider && !repo.spiderReady()
+        ) {
             spiderBusy = true
             runCatching { repo.ensureSpider() }
             spiderBusy = false
@@ -147,6 +155,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 设置页手动加载 JAR：统一在这里管理忙碌状态与刷新，避免 UI 直接调 repo。 */
     fun loadSpider(token: String) = viewModelScope.launch {
+        // 用户手动点击加载 = 明确授权重试，解除上次的闪退保护。
+        repo.allowShellAutoLoad()
+        homeError = null
         spiderBusy = true
         runCatching { repo.prepareSpider(token) }
         spiderBusy = false
@@ -181,7 +192,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val cached = repo.cachedHome(site?.key)
         if (!force && shellPending && cached != null) {
             home = cached
-            homeError = null
+            homeError = if (repo.shellAutoLoadBlocked()) {
+                "上次加固壳解包导致闪退，已暂停自动加载。请到 设置 → Spider 手动重试。"
+            } else null
             return@launch
         }
         homeLoading = true

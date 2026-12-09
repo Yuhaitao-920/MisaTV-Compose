@@ -30,6 +30,11 @@ class SpiderManager(
     private val cache = SpiderCache(context)
     private val downloader = SpiderDownloader()
     private val lock = Any()
+    /**
+     * 加固壳 native 解包一旦崩溃（SIGSEGV / SIGABRT），Java 层来不及写日志进程就没了。
+     * 加载前落盘标记、成功后清除；下次启动看到标记就跳过自动加载，避免闪退循环。
+     */
+    private val shellPendingMarker = File(context.applicationContext.filesDir, "spider_shell_pending")
 
     @Volatile
     private var state: SpiderStateInfo = idleState()
@@ -56,6 +61,22 @@ class SpiderManager(
     private class GuardHolder(val instance: Any, val clazz: Class<*>)
 
     fun getState(): SpiderStateInfo = synchronized(lock) { state }
+
+    /** 上次冷启动加载加固壳是否留下了未清除的崩溃标记。 */
+    fun shellAutoLoadBlocked(): Boolean = runCatching { shellPendingMarker.exists() }.getOrDefault(false)
+
+    /** 用户在设置里手动点「加载 JAR」时解除屏蔽，允许再试一次。 */
+    fun clearShellAutoLoadBlock() {
+        runCatching { if (shellPendingMarker.exists()) shellPendingMarker.delete() }
+    }
+
+    private fun markShellLoading() {
+        runCatching {
+            shellPendingMarker.writeText(
+                "spider shell init at ${System.currentTimeMillis()}\n",
+            )
+        }
+    }
 
     /**
      * 网盘凭据变更后调用：把 Cookie 写进加固壳读取的 SharedPreferences/文件，
@@ -159,6 +180,8 @@ class SpiderManager(
                 // Initialize the hardened shell (Init.init(Application)) while the
                 // thread context classloader points at the jar, so DexNative can
                 // read assets/wexguard_v8.so and System.load the ARM lib.
+                // 先落崩溃标记：native 解包若把进程打死，下次启动据此跳过自动加载。
+                markShellLoading()
                 val prevTccl = Thread.currentThread().contextClassLoader
                 Thread.currentThread().contextClassLoader = newLoader
                 try {
@@ -173,6 +196,8 @@ class SpiderManager(
                 currentMd5 = artifact.md5
                 // Non-shell jars resolved eagerly; shell guards are created per site.
                 instance = if (!isShell) instantiate(newLoader, artifact, file) else null
+                // 走到这里说明 native 解包与实例化都活着，解除闪退保护。
+                clearShellAutoLoadBlock()
                 // 加固壳 playerContent 可能返回 127.0.0.1/.../proxy 回放地址，必须先有
                 // 进程内宿主代理承接它，否则播放器拿到的是壳已退出的旧端口 -> Source error。
                 LocalSpiderProxy.start { params -> proxyRequest(params) }
@@ -184,6 +209,8 @@ class SpiderManager(
                 )
                 return state
             } catch (e: Throwable) {
+                // Java/Kotlin 异常是可恢复的，不能让它变成永久屏蔽。
+                clearShellAutoLoadBlock()
                 releaseLoader()
                 val message = errorChain(e)
                 RuntimeLog.error("Spider", "prepare 失败", e)

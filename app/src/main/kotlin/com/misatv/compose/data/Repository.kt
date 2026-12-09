@@ -210,6 +210,12 @@ class Repository private constructor(context: Context) {
     /** Spider 是否已加载完成（与站点自身 token 无关 —— 加固壳站点 token 为空但走全局 JAR）。 */
     fun spiderReady(): Boolean = spider.getState().status == SpiderManager.STATUS_READY
 
+    /** 上次自动加载加固壳是否导致闪退；为真时冷启动不再自动解包。 */
+    fun shellAutoLoadBlocked(): Boolean = spider.shellAutoLoadBlocked()
+
+    /** 用户在设置里手动重试时解除屏蔽。 */
+    fun allowShellAutoLoad() = spider.clearShellAutoLoadBlock()
+
     /**
      * 冷启动自动恢复：Spider 状态是内存态，重启后必为 idle。
      * 用持久化的 artifact（缓存命中则无需重新下载）自动 prepare，
@@ -217,6 +223,10 @@ class Repository private constructor(context: Context) {
      */
     suspend fun ensureSpider(): SpiderStateInfo? = withContext(Dispatchers.IO) {
         if (!prefs.remoteSpider || spiderReady()) return@withContext null
+        if (spider.shellAutoLoadBlocked()) {
+            RuntimeLog.warn("Spider", "上次加固壳 native 解包导致闪退，已暂停自动恢复；请在设置 → Spider 手动重试")
+            return@withContext null
+        }
         var token = prefs.spiderArtifact
         // 旧版本导入时未持久化 artifact：用已保存的订阅 URL 重新解析一次顶层 JAR。
         if (token.isBlank() && prefs.subscriptionUrl.isNotBlank()) {
@@ -258,7 +268,9 @@ class Repository private constructor(context: Context) {
         if (site == null) return@withContext DemoCatalog.home(category, page)
         // 加固壳站点的 api 是 csp_类名、spiderToken 为空，JAR 地址在订阅顶层。
         // 因此是否走 Spider 取决于全局 JAR 是否就绪，而不是站点自身 token。
-        if (site.api.startsWith("csp_") && !spiderReady() && prefs.remoteSpider) {
+        if (site.api.startsWith("csp_") && !spiderReady() && prefs.remoteSpider &&
+            !spider.shellAutoLoadBlocked()
+        ) {
             ensureSpider() // 冷启动/未加载时尝试自动恢复 JAR
         }
         val token = site.spiderToken
