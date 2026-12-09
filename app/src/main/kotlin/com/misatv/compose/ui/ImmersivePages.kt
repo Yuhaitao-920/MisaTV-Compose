@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -57,8 +58,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -333,7 +334,7 @@ private fun ImmersiveHero(vod: Vod, height: androidx.compose.ui.unit.Dp, subtitl
                     Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.clickable { onOpen() }) {
                         Row(Modifier.padding(horizontal = 24.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(androidx.compose.material.icons.Icons.Filled.PlayArrow, null, tint = Color.Black, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Filled.PlayArrow, null, tint = Color.Black, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("立即播放", color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         }
@@ -546,6 +547,8 @@ fun ImmersiveLivePage(vm: AppViewModel) {
 fun ImmersiveLibraryPage(vm: AppViewModel) {
     val actions = LocalAppActions.current
     var tab by remember { mutableIntStateOf(0) }
+    val history by vm.repo.history.collectAsState()
+    val favorites by vm.repo.favorites.collectAsState()
     Column(Modifier.fillMaxSize().background(Color(0xFF0B0F0A)).padding(horizontal = gutter, vertical = 24.dp)) {
         Text("追片", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
         Spacer(Modifier.height(16.dp))
@@ -562,7 +565,6 @@ fun ImmersiveLibraryPage(vm: AppViewModel) {
         Spacer(Modifier.height(20.dp))
         LazyColumn(Modifier.fillMaxSize()) {
             if (tab == 0) {
-                val history by vm.repo.history.collectAsState()
                 if (history.isEmpty()) {
                     item { Text("还没有观看历史", color = Color.White.copy(alpha = 0.6f), fontSize = 16.sp) }
                 } else {
@@ -573,7 +575,6 @@ fun ImmersiveLibraryPage(vm: AppViewModel) {
                     }
                 }
             } else {
-                val favorites by vm.repo.favorites.collectAsState()
                 if (favorites.isEmpty()) {
                     item { Text("还没有收藏", color = Color.White.copy(alpha = 0.6f), fontSize = 16.sp) }
                 } else {
