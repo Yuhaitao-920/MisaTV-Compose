@@ -80,6 +80,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * 导航重建或输入法弹出都不会丢失已输入内容（修复"要输两遍"）。
      */
     var subscriptionInput: String by mutableStateOf(repo.prefs.subscriptionUrl)
+    /**
+     * 从首页站点弹窗的搜索框直接粘贴订阅地址并点「导入订阅」时置位，
+     * 订阅页首次进入即自动提交，彻底避免"输一次跳过去还要再输一次"。
+     */
+    var subscriptionAutoImport: Boolean by mutableStateOf(false)
 
     init {
         // 一次性迁移：v11 起默认浅色绿主题以对齐上游首页视觉，只应用一次。

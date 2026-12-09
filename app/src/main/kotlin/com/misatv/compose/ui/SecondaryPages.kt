@@ -560,6 +560,14 @@ fun SubscriptionPage(vm: AppViewModel) {
         }
     }
 
+    // 首页站点弹窗里粘贴的订阅地址已经写入 VM，进入本页后自动提交一次。
+    LaunchedEffect(vm.subscriptionAutoImport) {
+        if (vm.subscriptionAutoImport && vm.subscriptionInput.isNotBlank()) {
+            vm.subscriptionAutoImport = false
+            doImport()
+        }
+    }
+
     SubPage("订阅与站点") {
         LazyColumn(Modifier.fillMaxSize()) {
             item { PageTitle("导入订阅", "MisaTV 不内置任何影视源", showTitle = false) }
@@ -569,7 +577,12 @@ fun SubscriptionPage(vm: AppViewModel) {
                         OutlinedTextField(url, { setUrl(it) }, label = { Text("订阅地址") },
                             placeholder = { Text("http://.../sub.json") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { doImport() }))
+                            keyboardActions = KeyboardActions(onDone = { doImport() }),
+                            colors = androidx.compose.material3.TextFieldDefaults.colors(
+                                unfocusedContainerColor = Color.Transparent,
+                                focusedContainerColor = Color.Transparent,
+                                disabledContainerColor = Color.Transparent,
+                            ))
                         Spacer(Modifier.height(12.dp))
                         Button(onClick = { doImport() }, enabled = !importing && url.isNotBlank()) {
                             if (importing) {

@@ -203,7 +203,16 @@ fun HomePage(vm: AppViewModel) {
             vm = vm,
             sites = sites,
             onDismiss = { showSitePicker = false },
-            onImport = { showSitePicker = false; actions.go("subscription") },
+            onImport = { typed ->
+                // 用户在搜索框里填的订阅地址直接带过去并自动提交，不再要求二次输入。
+                val target = typed.trim()
+                showSitePicker = false
+                if (target.isNotBlank()) {
+                    vm.subscriptionInput = target
+                    vm.subscriptionAutoImport = true
+                }
+                actions.go("subscription")
+            },
         )
     }
 }
@@ -214,7 +223,7 @@ private fun SitePickerDialog(
     vm: AppViewModel,
     sites: List<SiteConfig>,
     onDismiss: () -> Unit,
-    onImport: () -> Unit,
+    onImport: (String) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     val filtered = sites.filter {
@@ -286,7 +295,7 @@ private fun SitePickerDialog(
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-        dismissButton = { TextButton(onClick = onImport) { Text("导入订阅") } },
+        dismissButton = { TextButton(onClick = { onImport(query) }) { Text("导入订阅") } },
     )
 }
 

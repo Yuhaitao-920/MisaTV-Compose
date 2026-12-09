@@ -30,7 +30,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -150,17 +149,30 @@ fun DetailPage(vm: AppViewModel) {
                     }
                     // 操作按钮（对齐上游：播放按钮宽一些，含网盘登录入口）
                     Row(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(onClick = {
-                            // 详情可能仍在异步加载，剧集为空时先补详情再进播放，避免"无可播剧集"卡死。
-                            if (vod.episodes.isEmpty()) {
-                                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                                    val fresh = withContext(kotlinx.coroutines.Dispatchers.IO) { vm.repo.detail(vod) }
-                                    if (fresh.episodes.isNotEmpty()) vm.detail = fresh
-                                    actions.openPlayer(if (fresh.episodes.isNotEmpty()) fresh else vod, fresh.episodes.firstOrNull())
-                                }
-                            } else actions.openPlayer(vod, vod.episodes.firstOrNull())
-                        }, modifier = Modifier.weight(1.2f)) {
-                            Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("播放")
+                        // 用显式胶囊 Surface：保证始终是带文字的宽按钮，不会被压成一个纯绿圆块。
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1.2f).height(48.dp).clickable {
+                                // 详情可能仍在异步加载，剧集为空时先补详情再进播放，避免"无可播剧集"卡死。
+                                if (vod.episodes.isEmpty()) {
+                                    kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                                        val fresh = withContext(kotlinx.coroutines.Dispatchers.IO) { vm.repo.detail(vod) }
+                                        if (fresh.episodes.isNotEmpty()) vm.detail = fresh
+                                        actions.openPlayer(if (fresh.episodes.isNotEmpty()) fresh else vod, fresh.episodes.firstOrNull())
+                                    }
+                                } else actions.openPlayer(vod, vod.episodes.firstOrNull())
+                            },
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("播放", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                         FilledTonalButton(onClick = {
                             // 按当前线路推断需要登录的网盘，直达登录页（对齐上游"配置中心登录"）。

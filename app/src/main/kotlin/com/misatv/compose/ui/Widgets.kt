@@ -86,16 +86,16 @@ fun GlassPanel(
     content: @Composable () -> Unit,
 ) {
     val dark = !MaterialTheme.colorScheme.isLight
-    // 半透明玻璃质感：透出底层浅绿渐变背景，去掉不透明白底。
-    // 注意：不能用 Offset.Infinite 作渐变终点——那会让卡片内几乎只显示 top 近白色，
-    // 形成截图里刺眼的白色长方形。改用 verticalGradient 在卡片自身高度内正常过渡。
-    val bg = color ?: if (dark) Color(0xB01B2218) else Color(0x4DF7FAF4)
-    val top = if (dark) Color(0xC0292F26) else Color(0x70FDFEFB)
-    val border = if (dark) Color(0x33FFFFFF) else Color(0x8CFFFFFF)
+    // 玻璃卡片：用有明确色相的淡墨绿半透明填充（而不是近白色），避免与浅色背景叠加后
+    // 看起来像"白色长方形"；阴影压到很轻，去掉卡片外圈那道灰色边框感。
+    // 注意：不能用 Offset.Infinite 作渐变终点——那会让卡片内几乎只显示 top 近白色。
+    val bg = color ?: if (dark) Color(0xD61B2218) else Color(0x2E667A4E)
+    val top = if (dark) Color(0xE0292F26) else Color(0x245F7247)
+    val border = if (dark) Color(0x33FFFFFF) else Color(0x3C667A4E)
     val shape = RoundedCornerShape(radius.dp)
     Box(
         modifier
-            .shadow(22.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
+            .shadow(8.dp, shape, ambientColor = Color(0x12000000), spotColor = Color(0x12000000))
             .background(Brush.verticalGradient(listOf(top, bg)), shape)
             .border(1.dp, border, shape)
             .padding(padding),
@@ -385,8 +385,10 @@ fun SettingRow(
     onClick: () -> Unit = {},
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        // 透明底 + 细边框：避免玻璃卡片内部再出现一块不透明白/灰长方形。
+        color = Color.Transparent,
         shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp).clickable { onClick() },
     ) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
