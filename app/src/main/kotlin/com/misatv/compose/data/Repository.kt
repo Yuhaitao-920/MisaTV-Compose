@@ -167,21 +167,30 @@ class Repository private constructor(context: Context) {
         var spiderError: String? = null
         if (prefs.remoteSpider && (spiderReady() || token.isNotBlank())) {
             val ctx = SpiderContext(site.api, site.ext, site.type, site.canSearch, site.quickSearch != 0, site.filterable != 0)
-            val extra = buildMap { put("tid", category); put("page", page.toString()) }
-            // "推荐" 是 UI 展示名，不是站点的分类 ID：必须走 homeContent。
-            // 之前把它当 tid 传给 categoryContent，加固壳会抛异常/返回空。
-            val method = if (category == "推荐" || category.isBlank()) "home" else "category"
-            val result = runCatching { spider.call(method, ctx, extra) }.getOrElse {
-                SpiderCallResult(data = null, errorMessage = it.javaClass.name + ": " + it.message)
+            // "推荐" 是 UI 展示名，不是站点分类 ID：先走 homeContent；
+            // 部分加固壳站点的 homeContent 只返回分类列表，此时再用首个分类 ID 取内容。
+            val recommend = category == "推荐" || category.isBlank()
+            val attempts = buildList {
+                if (recommend) add("home" to mapOf("tid" to "1", "page" to page.toString()))
+                add("category" to mapOf("tid" to category, "page" to page.toString()))
+                if (recommend) add("category" to mapOf("tid" to "1", "page" to page.toString()))
             }
-            if (!result.errorMessage.isNullOrBlank()) {
-                spiderError = result.errorMessage
-            } else {
+            var cachedCategories: List<Category> = emptyList()
+            for ((method, extra) in attempts) {
+                val result = runCatching { spider.call(method, ctx, extra) }.getOrElse {
+                    SpiderCallResult(data = null, errorMessage = it.javaClass.name + ": " + it.message)
+                }
+                if (!result.errorMessage.isNullOrBlank()) {
+                    spiderError = result.errorMessage
+                    continue
+                }
                 val data = result.data
-                if (!data.isNullOrBlank()) {
-                    val parsed = VodParser.parseHome(data, site.key)
-                    val filtered = applyBlocked(parsed.items)
-                    if (filtered.isNotEmpty()) return@withContext parsed.copy(items = filtered)
+                if (data.isNullOrBlank()) continue
+                val parsed = VodParser.parseHome(data, site.key)
+                if (parsed.categories.isNotEmpty()) cachedCategories = parsed.categories
+                val filtered = applyBlocked(parsed.items)
+                if (filtered.isNotEmpty()) {
+                    return@withContext parsed.copy(items = filtered, categories = parsed.categories.ifEmpty { cachedCategories })
                 }
             }
         }
