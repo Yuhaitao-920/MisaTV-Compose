@@ -350,7 +350,7 @@ fun AppearancePage(vm: AppViewModel) {
                                 shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier
                                     .padding(2.dp)
-                                    .clickable { seed = c; prefs.seedColor = c; (LocalAppActions.current.vm).let { /* theme recomposes via state read */ } },
+                                    .clickable { seed = c; prefs.seedColor = c },
                             ) {
                                 Spacer(modifier = Modifier.padding(16.dp))
                             }
