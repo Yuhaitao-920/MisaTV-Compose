@@ -229,8 +229,8 @@ class Repository private constructor(context: Context) {
         val found = mutableListOf<Vod>()
         for (s in targets) {
             runCatching {
-                val token = s.spiderToken
-                if (token.isNotBlank() && prefs.remoteSpider) {
+                // 加固壳站点的 token 为空、api 是 csp_ 类名：只要全局 JAR 就绪就要走 Spider。
+                if (prefs.remoteSpider && (spiderReady() || s.spiderToken.isNotBlank())) {
                     val ctx = SpiderContext(s.api, s.ext, s.type, true, s.quickSearch != 0, s.filterable != 0)
                     val res = spider.call("search", ctx, mapOf("keyword" to keyword, "page" to "1"))
                     res.data?.let { found += VodParser.parseHome(it, s.key).items }
@@ -247,8 +247,7 @@ class Repository private constructor(context: Context) {
     suspend fun detail(vod: Vod): Vod = withContext(Dispatchers.IO) {
         val site = _sites.value.firstOrNull { it.key == vod.siteKey }
         if (site == null) return@withContext DemoCatalog.detail(vod.id) ?: vod
-        val token = site.spiderToken
-        if (token.isNotBlank() && prefs.remoteSpider) {
+        if (prefs.remoteSpider && (spiderReady() || site.spiderToken.isNotBlank())) {
             val ctx = SpiderContext(site.api, site.ext, site.type, site.canSearch, site.quickSearch != 0, site.filterable != 0)
             val res = spider.call("detail", ctx, mapOf("id" to vod.id))
             res.data?.let { VodParser.parseDetail(it, site.key).firstOrNull() }?.let { return@withContext it }
