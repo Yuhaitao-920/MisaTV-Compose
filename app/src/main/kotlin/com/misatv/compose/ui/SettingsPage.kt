@@ -42,9 +42,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.LocalColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -126,8 +124,12 @@ fun SettingsPage(vm: AppViewModel) {
                     SectionHead(Icons.Default.PlaylistAddCheck, "订阅配置", "${vm.repo.sites.value.size} 个")
                     Text("导入 TVBox JSON 订阅开始使用", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                     Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(value = url, onValueChange = { url = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        placeholder = { Text("https://example.com/subscription.json", fontSize = 13.sp) }, shape = RoundedCornerShape(18.dp))
+                    OutlinedTextField(value = url, onValueChange = { url = it.trim() }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        placeholder = { Text("https://example.com/subscription.json", fontSize = 13.sp) }, shape = RoundedCornerShape(18.dp),
+                        colors = androidx.compose.material3.TextFieldDefaults.colors(
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedContainerColor = Color.Transparent,
+                        ))
                     Spacer(Modifier.height(12.dp))
                     Row {
                         FilledTonalButton(onClick = {
@@ -267,9 +269,8 @@ fun SettingsPage(vm: AppViewModel) {
 @Composable
 private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
     GlassPanel(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(start = 18.dp, top = 4.dp, end = 18.dp, bottom = 4.dp), radius = 24) {
-        // 局部把 surface 容器色设为透明，避免卡片内部出现不透明白色长方形（透出底层玻璃渐变）。
-        val scheme = MaterialTheme.colorScheme
-        CompositionLocalProvider(LocalColorScheme provides scheme.copy(surface = Color.Transparent)) {
+        // 局部把 surface 设为透明，避免 Material3 组件默认填充出不透明白色长方形（透出底层玻璃渐变）。
+        MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(surface = Color.Transparent)) {
             Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), content = content)
         }
     }
