@@ -85,7 +85,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         site = next
         category = "推荐"
         page = 1
-        loadHome()
+        // 不在这里调 loadHome()：HomePage 的 LaunchedEffect 监听 site/category/page 变化，
+        // 会统一触发一次加载，避免双重并发导致 homeLoading 状态竞态。
     }
 
     fun switchCategory(next: String) {
