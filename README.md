@@ -67,3 +67,31 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 ## 说明
 
 这是按上游页面逐页 1:1 布局还原的 Kotlin 版本，并非对 Dart 源码的逐行翻译；核心页面布局已对齐，深度交互仍在持续补齐。软件仅供个人学习与技术研究使用。
+
+## 接续开发须知（换电脑 / 新会话请先读这一节）
+
+本文件随代码保存在仓库里，任何电脑拉下代码后都能读到。新会话接手时请按此节恢复上下文，不必依赖旧对话记录。
+
+### 目标与工作方式
+- 用户要求：后续所有问题修复都以 https://github.com/yagami-hue/MisaTV 上游实现为准，对照上游修复，最终交付一个"能用的 APP"。
+- 用户偏好：发截图 + 简短中文描述反馈 UI/加载问题；期望定位根因并直接交付修好的 APK；构建全程走 GitHub Actions 云端，零本地工具链。
+- 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
+
+### 当前交付状态
+- 最新版本 v21，commit 91832ea，云端构建 run 48279526736 成功；APK 产物为 release/MisaTV-Compose-v21.apk（构建产物在 Actions 工件里，本地 APK 不入库）。
+- 版本演进：v8–v18 逐页还原与首页/详情修复；v19 订阅一次导入 + 去白块 + 详情播放按钮；v20 直播页改用订阅 lives/live 真实频道 + 自动横屏；v21 直播 Source error 修复 + 首页加载提速。
+
+### 已踩过的坑（改动前务必确认，避免重复踩）
+- 加固壳：订阅顶层 spider 是全局 JAR；站点 api 形如 csp_AiNewHuaJuanGuard，实际类名要补全前缀 com.github.catvod.spider.* 再 loadClass，否则 ClassNotFoundException。
+- 加固壳 playerContent 可能返回 127.0.0.1 本地代理地址，上游有 startProxy/handleProxy/toProxyJson；本版尚未移植，若"首页能显示但点播失败"按上游补。
+- 直播 Source error：live.php?id=xxx 这类无扩展名地址会 302 到真实 .m3u8，ExoPlayer 按原后缀误判为渐进式文件。解决：播放前跟随最多 3 跳 302 拿最终地址 + 对 HLS 显式指定 MIME；失败自动切同名频道另一条线路。
+- Media3 1.5.1：MediaItem.Builder 没有 setRequestHeaders；要传请求头只能走 DataSource.Factory.setDefaultRequestHeaders 或重建 MediaSourceFactory。UA 用上游同款 okhttp/3.12.0。
+- 首页加载：加固壳 native 解包约 16 秒、home() 约 6 秒。已做首页结果缓存（缓存秒显、后台解包、静默刷新、失败回退缓存）；导入订阅不再同步等解包。
+- 网盘 Cookie：夸克/UC/百度等线路需要先在「网盘扫码登录」保存 Cookie 才能取地址；日志出现 [quark](auth) 还没有配置夸克 Cookie 属点播凭据问题，与直播无关。Cookie 写入 NewWexFnw_preferences / 裸 Cookie 文件 / Pizazz JSON，变更后重建 Guard 实例。
+- 布局：GlassPanel 渐变不能用 Offset.Infinite（会形成白色长方形）；用卡片自身高度的竖向渐变 + 淡墨绿半透明底 + 轻阴影。系统栏 padding 不要重复叠加。
+
+### 换电脑继续的步骤
+1. 回家电脑安装 WorkBuddy，登录同一账号；找不到旧任务就新建一个任务。
+2. 新任务第一句话直接说："继续 MisaTV-Compose 项目，仓库 https://github.com/Yuhaitao-920/MisaTV-Compose ，先读 README 的『接续开发须知』"。
+3. 我会从仓库拉代码并据此恢复上下文；用户照常发截图 + 日志 + 简短描述即可。
+4. 首次需要配置 GitHub 凭据以便推送触发云端构建（不要在聊天里明文发 token）。
