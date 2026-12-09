@@ -9,8 +9,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.misatv.compose.data.DemoCatalog
 import com.misatv.compose.data.DownloadItem
@@ -251,13 +253,18 @@ fun PlayerPage(vm: AppViewModel) {
                 }
             },
             update = { view ->
-                view.resizeMode = when (fit) { 1 -> PlayerView.RESIZE_MODE_FIT; 2 -> PlayerView.RESIZE_MODE_FILL; 3 -> PlayerView.RESIZE_MODE_CENTER_CROP; else -> PlayerView.RESIZE_MODE_FIT }
+                view.resizeMode = when (fit) {
+                    1 -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    3 -> AspectRatioFrameLayout.RESIZE_MODE_CENTER_CROP
+                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
             },
             modifier = Modifier.fillMaxSize().pointerInput(Unit) {
                 var lastTap = 0L
-                androidx.compose.foundation.gestures.awaitEachGesture {
-                    val down = androidx.compose.foundation.gestures.awaitFirstDown(requireUnconsumed = false)
-                    val up = androidx.compose.foundation.gestures.waitForUpOrCancellation()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val up = waitForUpOrCancellation()
                     if (up == null) return@awaitEachGesture
                     val dx = up.position.x - down.position.x
                     val dy = up.position.y - down.position.y
