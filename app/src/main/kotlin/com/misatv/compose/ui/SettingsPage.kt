@@ -180,7 +180,7 @@ fun SettingsPage(vm: AppViewModel) {
                 SettingsCard {
                     SectionHead(Icons.Default.PlayArrow, "播放行为")
                     SettingItem(Icons.Default.Tune, "播放器设置", "倍速、画面比例、字幕、手势") { actions.go("playerSettings") }
-                    SwitchItem("沉浸观影模式", "切换到 TV 大屏布局", vm.immersiveMode) { vm.setImmersiveMode(it) }
+                    SwitchItem("沉浸观影模式", "切换到 TV 大屏布局", vm.immersiveMode) { vm.updateImmersiveMode(it) }
                     var danmaku by remember { mutableStateOf(prefs.danmakuEnabled) }
                     SwitchItem("弹幕", "播放页显示弹幕层", danmaku) { danmaku = it; prefs.danmakuEnabled = it }
                 }
