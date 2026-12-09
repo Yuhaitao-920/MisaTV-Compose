@@ -398,7 +398,7 @@ class SpiderManager(
      * 否则先查蜘蛛实例的 proxy/proxyLocal；返回 Object[]{status, contentType, body, headers}。
      */
     private fun proxyRequest(params: Map<String, String>): SpiderProxyResponse {
-        val active = activeLoader
+        val active = loader
         val holder = activeHolder
         val spider = holder?.instance ?: instance
         val clazz = holder?.clazz ?: spider?.javaClass
