@@ -747,6 +747,8 @@ private fun scanLoginJs(key: String, allowClick: Boolean = true): String {
     val needOpenLogin = key in listOf("quark", "uc", "115")
     return """
         (function(){
+          if (window.__misatv_login_init) return;
+          window.__misatv_login_key = '$key';
           function clickByText(words, exact){
             var nodes = document.querySelectorAll('div,span,a,button,li,label,p');
             for (var i=0;i<nodes.length;i++){
@@ -760,34 +762,70 @@ private fun scanLoginJs(key: String, allowClick: Boolean = true): String {
             }
             return false;
           }
-          // 1) 点击「登录/扫码登录」只做一次：重复点击会刷新二维码，导致正在扫的码失效。
+          // 放大二维码：在「扫码登录」面板里找最大的近正方形可见元素（img/canvas/svg/div），
+          // 不依赖固定 class，兼容各网盘改版。只改尺寸不改 src，避免刷新二维码。
+          function enlargQr(){
+            var all = document.querySelectorAll('img,canvas,svg');
+            var best = null, bestArea = 0;
+            for (var i=0;i<all.length;i++){
+              var el = all[i];
+              var r = el.getBoundingClientRect();
+              if (r.width < 80 || r.height < 80) continue;
+              var ratio = r.width / r.height;
+              if (ratio < 0.8 || ratio > 1.25) continue; // 近似正方形
+              // 二维码通常是页面里最大的正方形图；跳过占满整屏的背景图。
+              if (r.width > window.innerWidth * 0.95) continue;
+              var area = r.width * r.height;
+              if (area > bestArea) { bestArea = area; best = el; }
+            }
+            if (!best) return false;
+            var target = best;
+            // 若命中外层容器，优先取其内部真正的 img/canvas。
+            var inner = best.querySelector && best.querySelector('img,canvas');
+            if (inner) target = inner;
+            var box = Math.min(window.innerWidth * 0.8, 480);
+            try {
+              target.style.width = box + 'px';
+              target.style.height = box + 'px';
+              target.style.maxWidth = 'none';
+              var tag = (target.tagName || '').toLowerCase();
+              if (tag === 'img') target.style.objectFit = 'contain';
+              target.style.display = 'block';
+              target.style.margin = '14px auto';
+              target.style.background = '#fff';
+              var p = target.parentElement;
+              if (p) { p.style.textAlign = 'center'; p.style.background = '#fff'; }
+              target.scrollIntoView({block:'center'});
+            } catch(e) {}
+            return true;
+          }
+          function applyCss(){
+            var css = ''
+              + 'header,.header,#header,.top-banner,.banner,.promo,.advert,.ad-banner,.guide-banner{display:none!important;}'
+              + '.download-app,.app-download,[class*="download"][class*="banner"]{display:none!important;}'
+              + 'body{background:#fff!important;}';
+            var st = document.getElementById('_misatv_login_style');
+            if (!st) { st = document.createElement('style'); st.id='_misatv_login_style'; document.head.appendChild(st); }
+            st.innerHTML = css;
+          }
+          // 1) 只点一次登录/扫码登录，避免刷新二维码
           if ($allowClick && !window.__misatv_qr_clicked) {
             ${if (needOpenLogin) "clickByText(['登录','立即登录','登陆'], true);" else ""}
             if (clickByText([$wordsJson], false)) window.__misatv_qr_clicked = true;
           }
-          // 2) 注入样式：隐藏宣传/广告 banner，主体留白
-          var css = ''
-            + 'header,.header,#header,.top-banner,.banner,.promo,.advert,.ad-banner,.guide-banner{display:none!important;}'
-            + 'body{background:#fff!important;}';
-          var st = document.getElementById('_misatv_login_style');
-          if (!st) { st = document.createElement('style'); st.id='_misatv_login_style'; document.head.appendChild(st); }
-          st.innerHTML = css;
-          // 3) 二维码放大居中：保持正方形（宽高等比）+ 白色留白，确保扫码器可识别。
-          var qr = document.querySelector('canvas,img[src*="qrcode"],img[src*="qr"],img[src*="qr_code"],.qrcode img,.qr-code img,img[alt*="二维码"]');
-          if (qr) {
-            var box = Math.min(window.innerWidth * 0.82, 460);
-            qr.style.width = box + 'px';
-            qr.style.height = box + 'px';
-            qr.style.maxWidth = 'none';
-            qr.style.objectFit = 'contain';
-            qr.style.background = '#fff';
-            qr.style.padding = '10px';
-            qr.style.boxSizing = 'border-box';
-            qr.style.margin = '16px auto';
-            qr.style.display = 'block';
-            var p = qr.parentElement;
-            if (p) { p.style.background = '#fff'; p.style.textAlign = 'center'; }
-            qr.scrollIntoView({block:'center'});
+          applyCss();
+          var ok = enlargQr();
+          // 2) DOM 异步渲染：监听变化，持续尝试放大二维码（最多 20 次，约 10 秒）
+          if (!ok && !window.__misatv_qr_observer) {
+            window.__misatv_qr_tries = 0;
+            window.__misatv_qr_observer = new MutationObserver(function(){
+              window.__misatv_qr_tries++;
+              applyCss();
+              if (enlargQr() || window.__misatv_qr_tries > 20) {
+                try { window.__misatv_qr_observer.disconnect(); } catch(e) {}
+              }
+            });
+            try { window.__misatv_qr_observer.observe(document.body, {childList:true, subtree:true}); } catch(e) {}
           }
         })();
     """.trimIndent()
@@ -825,6 +863,7 @@ fun DriveLoginPage() {
             if (logged) {
                 vm.repo.saveDriveCookie(selected, raw)
                 vm.pendingLoginProvider = ""
+                vm.autoLoginJumpKey = "" // 登录成功后清标记，下次换线路可再自动跳转
                 vm.playRetryTick++ // 触发播放器重新解析播放地址，实现登录后自动续播
                 message = "✅ ${cfg.name}登录成功，正在返回继续播放…"
                 polling = false
@@ -858,7 +897,8 @@ fun DriveLoginPage() {
                         android.webkit.WebView(ctx).apply {
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
-                            settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                            // 用手机 UA：夸克按窄屏布局渲染，二维码按移动版尺寸显示，避免桌面版被整体缩小。
+                            settings.userAgentString = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
                             webViewClient = object : android.webkit.WebViewClient() {
                                 override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
                                     polling = true
@@ -883,6 +923,7 @@ fun DriveLoginPage() {
                     if (manualCookie.isBlank()) { message = "请先粘贴 Cookie"; return@Button }
                     vm.repo.saveDriveCookie(selected, manualCookie)
                     vm.pendingLoginProvider = ""
+                    vm.autoLoginJumpKey = ""
                     vm.playRetryTick++
                     polling = false
                     message = "✅ ${cfg.name} Cookie 已保存并注入，正在返回继续播放…"
