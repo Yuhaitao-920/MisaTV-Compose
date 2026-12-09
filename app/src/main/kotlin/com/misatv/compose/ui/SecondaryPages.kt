@@ -1,7 +1,14 @@
 package com.misatv.compose.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,25 +16,46 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,79 +68,280 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 二级页面通用骨架
+// ─────────────────────────────────────────────────────────────────────────────
 @Composable
-private fun SubPage(title: String, content: @Composable () -> Unit) {
-    val actions = LocalAppActions.current
+private fun SubPage(
+    title: String,
+    actions: @Composable () -> Unit = {},
+    content: @Composable () -> Unit,
+) {
+    val nav = LocalAppActions.current
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(8.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { actions.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
-            Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 8.dp))
+        Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)) {
+            Row(Modifier.fillMaxWidth().padding(8.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
+                Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 8.dp))
+                Spacer(Modifier.weight(1f))
+                actions()
+            }
         }
         content()
     }
 }
 
+/** 分组卡片：对应上游 _SectionCard。 */
 @Composable
-fun MediaLibraryPage() {
-    SubPage("媒体库") {
-        LazyColumn(Modifier.fillMaxSize()) {
-            item { PageTitle("本地媒体", "扫描本机视频，加入媒体库") }
-            item {
-                GlassPanel(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                    Column(Modifier.padding(20.dp)) {
-                        Text("本地文件不会上传", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(6.dp))
-                        Text("媒体库只读取你主动选择的目录，索引和播放记录均保存在本机。", style = MaterialTheme.typography.bodySmall)
-                        Spacer(Modifier.height(14.dp))
-                        Button(onClick = {}) { Text("选择目录") }
-                    }
-                }
+private fun SectionCard(
+    title: String,
+    icon: ImageVector,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    GlassPanel(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             }
-            item { SectionHeader("媒体类型") }
-            items(listOf("视频", "音频", "图片", "收藏夹")) { label ->
-                SettingRow(Icons.Default.Download, label, "0 个项目") {}
-            }
+            Spacer(Modifier.height(12.dp))
+            Column(content = content)
         }
     }
 }
 
+@Composable
+private fun InfoLine(text: String, color: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = color, lineHeight = 19.sp)
+}
+
+private data class DemoMediaServer(val name: String, val kind: String, val url: String, val user: String)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 媒体库：媒体服务器 / 本地视频 分段（1:1 media_library_page.dart）
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+fun MediaLibraryPage() {
+    var localTab by remember { mutableStateOf(false) }
+    var servers by remember {
+        mutableStateOf(listOf(DemoMediaServer("客厅 NAS", "Jellyfin", "http://192.168.1.20:8096", "admin")))
+    }
+    var showEditor by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<DemoMediaServer?>(null) }
+    var dirs by remember { mutableStateOf(listOf("/storage/emulated/0/Movies")) }
+    var scanning by remember { mutableStateOf(false) }
+    val localFiles = listOf(
+        "星际漫游 S01E01.mkv" to ("MKV · 2.4 GB"),
+        "山海寻梦 1080P.mp4" to ("MP4 · 1.8 GB"),
+        "霓虹街区 全集.ts" to ("TS · 4.1 GB"),
+    )
+
+    SubPage(
+        title = if (localTab) "本地视频" else (selected?.name ?: "媒体库"),
+        actions = {
+            if (!localTab && selected != null) {
+                IconButton(onClick = { selected = null }) { Icon(Icons.Filled.Dns, "服务器列表") }
+            }
+            IconButton(onClick = {
+                if (localTab) {
+                    dirs = dirs + "/storage/emulated/0/Download/Video"
+                } else {
+                    showEditor = true
+                }
+            }) { Icon(if (localTab) Icons.Filled.Add else Icons.Filled.Add, if (localTab) "添加文件夹" else "添加服务器") }
+        },
+    ) {
+        // 分段按钮
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+            FilterChip(selected = !localTab, onClick = { localTab = false }, label = { Text("媒体服务器") },
+                leadingIcon = { Icon(Icons.Filled.Dns, null, modifier = Modifier.size(18.dp)) })
+            Spacer(Modifier.width(8.dp))
+            FilterChip(selected = localTab, onClick = { localTab = true }, label = { Text("本地视频") },
+                leadingIcon = { Icon(Icons.Filled.Folder, null, modifier = Modifier.size(18.dp)) })
+        }
+
+        LazyColumn(Modifier.fillMaxSize()) {
+            if (!localTab) {
+                if (selected == null) {
+                    if (servers.isEmpty()) {
+                        item {
+                            EmptyState(Icons.Filled.Dns, "还没有媒体服务器",
+                                "支持 Emby 与 Jellyfin：填写服务器地址与 API Key 后即可浏览、搜索并原画直通播放。")
+                        }
+                    } else {
+                        items(servers) { srv ->
+                            Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 5.dp).clickable { selected = srv }) {
+                                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Filled.Dns, null, tint = MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.width(14.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(srv.name, style = MaterialTheme.typography.titleSmall)
+                                        Text("${srv.kind} · ${srv.url}${if (srv.user.isNotBlank()) " · ${srv.user}" else ""}",
+                                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    IconButton(onClick = { servers = servers.filterNot { it == srv } }) {
+                                        Icon(Icons.Filled.Delete, "删除")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    item { PageTitle("媒体库", "服务器：${selected!!.url}") }
+                    item { SectionHeader("最近添加") }
+                    item { EmptyState(Icons.Filled.VideoLibrary, "媒体库为空", "服务器连接配置已保存，浏览功能需服务端可访问。") }
+                }
+            } else {
+                item {
+                    InfoLine("扫描本机文件夹里的视频，用内置播放器或外部播放器打开。文件不会被移动或转码。")
+                }
+                item { SectionHeader("已添加的文件夹") }
+                items(dirs) { dir ->
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Folder, null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Text(dir, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { dirs = dirs.filterNot { it == dir } }) {
+                                Icon(Icons.Filled.Delete, "移除", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+                item {
+                    Row(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(onClick = { scanning = !scanning }) {
+                            if (scanning) CircularProgressIndicator(MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
+                            else Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (scanning) "扫描中…" else "扫描文件夹")
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Text("${localFiles.size} 个视频", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                item { SectionHeader("视频") }
+                items(localFiles) { (name, meta) ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp).clickable { },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Movie, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEditor) {
+        var name by remember { mutableStateOf("") }
+        var url by remember { mutableStateOf("") }
+        var key by remember { mutableStateOf("") }
+        var kind by remember { mutableStateOf("Jellyfin") }
+        AlertDialog(
+            onDismissRequest = { showEditor = false },
+            title = { Text("添加媒体服务器") },
+            text = {
+                Column {
+                    Row { listOf("Jellyfin", "Emby").forEach { k ->
+                        FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k) })
+                        Spacer(Modifier.width(8.dp))
+                    } }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(name, { name = it }, label = { Text("名称（可留空）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(url, { url = it }, label = { Text("服务器地址") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(key, { key = it }, label = { Text("API Key") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (url.isNotBlank()) servers = servers + DemoMediaServer(name.ifBlank { kind }, kind, url, "")
+                    showEditor = false
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showEditor = false }) { Text("取消") } },
+        )
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 下载管理：汇总卡片 + 手动下载 + 边播缓存（1:1 downloads_page.dart / video_downloads_page.dart）
+// ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun DownloadsPage() {
     val vm = LocalAppActions.current.vm
     val downloads by vm.repo.downloads.collectAsState()
-    SubPage("下载管理") {
-        if (downloads.isEmpty()) {
-            EmptyState(Icons.Default.Download, "暂无下载任务", "在详情页点击下载，任务会显示在这里。")
-        } else {
-            LazyColumn {
-                items(downloads) { item ->
-                    SettingRow(Icons.Default.Download, item.title, "${item.state} · ${(item.progress * 100).toInt()}%",
-                        trailing = {
-                            IconButton(onClick = { vm.repo.removeDownload(item.title) }) { Icon(Icons.Default.Delete, "删除") }
-                        })
+    val done = downloads.count { it.state == "已完成" }
+    val active = downloads.count { it.state == "下载中" }
+    SubPage(
+        title = "下载管理",
+        actions = {
+            IconButton(onClick = { }) { Icon(Icons.Filled.MoreVert, "批量操作") }
+        },
+    ) {
+        LazyColumn(Modifier.fillMaxSize()) {
+            item {
+                GlassPanel(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(16.dp)) {
+                        DownloadMetric("全部", downloads.size.toString(), Modifier.weight(1f))
+                        DownloadMetric("已完成", done.toString(), Modifier.weight(1f))
+                        DownloadMetric("下载中", active.toString(), Modifier.weight(1f))
+                    }
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun VideoDownloadsPage() {
-    val vm = LocalAppActions.current.vm
-    val downloads by vm.repo.downloads.collectAsState()
-    SubPage("视频下载") {
-        LazyColumn(Modifier.fillMaxSize()) {
-            item { PageTitle("视频下载", "离线缓存与清晰度选择") }
+            item { SectionHeader("手动下载", "${downloads.size} 个") }
             if (downloads.isEmpty()) {
-                item { EmptyState(Icons.Default.Download, "暂无缓存视频", "播放页可以发起离线缓存。") }
+                item { EmptyState(Icons.Filled.Download, "还没有下载记录", "在播放器底栏点下载按钮，即可把当前视频保存到下载目录。") }
             } else {
                 items(downloads) { item ->
-                    SettingRow(Icons.Default.Download, item.title, item.state,
-                        trailing = { IconButton(onClick = { vm.repo.removeDownload(item.title) }) { Icon(Icons.Default.Delete, "删除") } })
+                    CardDownloadItem(item.title, item.state, item.progress,
+                        onDelete = { vm.repo.removeDownload(item.title) })
+                }
+            }
+            item { SectionHeader("边播缓存") }
+            item {
+                Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f), shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
+                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Speed, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("已缓存 0 B", style = MaterialTheme.typography.bodyMedium)
+                            Text("播放时顺手缓存的分片，用于重看 / 拖动时不再回源。", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                        }
+                        OutlinedButton(onClick = {}) { Text("清空") }
+                    }
+                }
+            }
+            item {
+                Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f), shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
+                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.FolderOpen, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("下载目录", style = MaterialTheme.typography.bodyMedium)
+                            Text("未启用（需要先开启边播边缓存）", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                        }
+                    }
                 }
             }
         }
@@ -120,52 +349,149 @@ fun VideoDownloadsPage() {
 }
 
 @Composable
-fun SyncPage() {
-    var endpoint by remember { mutableStateOf("") }
-    var token by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
-    SubPage("数据同步") {
-        LazyColumn(Modifier.fillMaxSize()) {
-            item { PageTitle("同步", "可选：把收藏与历史同步到你自己的服务") }
-            item {
-                OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, label = { Text("WebDAV / 自建服务地址") }, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), singleLine = true)
+private fun DownloadMetric(label: String, value: String, modifier: Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+    }
+}
+
+@Composable
+private fun CardDownloadItem(title: String, state: String, progress: Float, onDelete: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Movie, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(12.dp))
+                Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDelete) { Icon(Icons.Filled.Delete, "删除", modifier = Modifier.size(18.dp)) }
             }
-            item {
-                OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text("令牌") }, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), singleLine = true)
-            }
-            item {
-                Row(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                    Button(onClick = { scope.launch { /* 同步操作由用户服务决定 */ } }) { Text("上传") }
-                    Spacer(Modifier.padding(8.dp))
-                    TextButton(onClick = {}) { Text("下载") }
-                }
-            }
-            item { SettingRow(Icons.Default.Sync, "自动同步", "当前：关闭") {} }
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(4.dp))
+            Text("$state · ${(progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
         }
     }
 }
 
+@Composable
+fun VideoDownloadsPage() = DownloadsPage()
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 多端同步（1:1 sync_page.dart）
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+fun SyncPage() {
+    var device by remember { mutableStateOf("") }
+    var path by remember { mutableStateOf("/MisaTV/sync.json") }
+    var lanEnabled by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    SubPage(title = "多端同步", actions = {
+        if (busy) CircularProgressIndicator(MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+    }) {
+        LazyColumn(Modifier.fillMaxSize()) {
+            item {
+                InfoLine("同步观看历史、收藏与片头片尾设置。历史使用版本号 + 墓碑合并，删除与清空不会被另一台设备的旧数据复活；收藏与片头片尾按更新时间取新。")
+            }
+            item {
+                SectionCard("本机", Icons.Filled.Movie) {
+                    OutlinedTextField(device, { device = it }, label = { Text("设备名") },
+                        placeholder = { Text("留空则使用系统主机名") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Spacer(Modifier.height(10.dp))
+                    InfoLine("局域网配对码：${"A1B2-C3D4-E5F6"}")
+                }
+            }
+            item {
+                SectionCard("WebDAV 同步", Icons.Filled.Cloud) {
+                    InfoLine("还没有 WebDAV 服务器。请到「DAV 浏览」添加并配置。")
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(path, { path = it }, label = { Text("远端文件路径") },
+                        placeholder = { Text("/MisaTV/sync.json") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Spacer(Modifier.height(8.dp))
+                    InfoLine("还没有同步过")
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Button(onClick = { busy = true }) { Icon(Icons.Filled.Sync, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("立即同步") }
+                    }
+                }
+            }
+            item {
+                SectionCard("局域网同步", Icons.Filled.Lan) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("开启局域网同步服务", style = MaterialTheme.typography.bodyMedium)
+                            Text(if (lanEnabled) "端口 7890 · 其他设备可用配对码连接" else "开启后其他设备可在同一 Wi-Fi 下同步",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                        }
+                        Switch(checked = lanEnabled, onCheckedChange = { lanEnabled = it })
+                    }
+                    AnimatedVisibility(lanEnabled) {
+                        Column {
+                            Spacer(Modifier.height(4.dp))
+                            InfoLine("本机地址：192.168.1.20:7890")
+                            Spacer(Modifier.height(12.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                OutlinedButton(onClick = {}) { Text("从其他设备同步") }
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                SectionCard("设备流转", Icons.Filled.Link) {
+                    InfoLine("在播放器里点「流转」，选择同一局域网的另一台 MisaTV，就能把正在看的这一集推过去接着播。")
+                    Spacer(Modifier.height(8.dp))
+                    InfoLine("· 像投屏一样是一次性操作：点一次用一次，不常驻后台广播。\n· 推送方会自动退出播放器。\n· 只传「播放地址 + 片名/集数」，不传订阅与账号凭据。")
+                }
+            }
+            item { InfoLine("提示：「一起看」复用这里的局域网服务。") }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DAV 浏览（1:1 dav_browse_page.dart）
+// ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun DavBrowsePage() {
     var url by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
     SubPage("DAV 浏览") {
         LazyColumn(Modifier.fillMaxSize()) {
             item { PageTitle("WebDAV", "连接你自己的网盘服务") }
-            item { OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("服务地址") }, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), singleLine = true) }
-            item { OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("用户名") }, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), singleLine = true) }
-            item { OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("密码") }, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), singleLine = true) }
             item {
-                Button(onClick = { message = if (url.isBlank()) "请输入服务地址" else "连接需在设备侧完成，请确认地址可访问。" }, modifier = Modifier.padding(20.dp)) { Text("连接") }
+                GlassPanel(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        OutlinedTextField(url, { url = it }, label = { Text("服务地址") },
+                            placeholder = { Text("https://dav.example.com") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(user, { user = it }, label = { Text("用户名") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(password, { password = it }, label = { Text("密码") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        Spacer(Modifier.height(14.dp))
+                        Row {
+                            Button(onClick = { message = if (url.isBlank()) "请输入服务地址" else "连接需在设备侧完成，请确认地址可访问。" }) {
+                                Text("连接")
+                            }
+                        }
+                    }
+                }
             }
-            if (message.isNotBlank()) item { Text(message, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 20.dp)) }
+            if (message.isNotBlank()) item { InfoLine(message) }
         }
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 订阅与站点
+// ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun SubscriptionPage(vm: AppViewModel) {
     var url by remember { mutableStateOf(vm.repo.prefs.subscriptionUrl) }
@@ -175,33 +501,35 @@ fun SubscriptionPage(vm: AppViewModel) {
     SubPage("订阅与站点") {
         LazyColumn(Modifier.fillMaxSize()) {
             item { PageTitle("导入订阅", "MisaTV 不内置任何影视源") }
-            item { OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("订阅地址") }, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), singleLine = true) }
             item {
-                Button(onClick = {
-                    scope.launch {
-                        message = vm.repo.importSubscription(url).fold(
-                            onSuccess = { "已导入 $it 个站点" },
-                            onFailure = { "导入失败：${it.message}" },
-                        )
-                        vm.site = vm.repo.sites.value.firstOrNull()
-                        vm.loadHome()
+                GlassPanel(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        OutlinedTextField(url, { url = it }, label = { Text("订阅地址") },
+                            placeholder = { Text("http://.../sub.json") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = {
+                            scope.launch {
+                                message = vm.repo.importSubscription(url).fold(
+                                    onSuccess = { "已导入 $it 个站点" },
+                                    onFailure = { "导入失败：${it.message}" },
+                                )
+                                vm.site = vm.repo.sites.value.firstOrNull()
+                                vm.loadHome()
+                            }
+                        }) { Icon(Icons.Filled.Download, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("导入") }
                     }
-                }, modifier = Modifier.padding(20.dp)) { Text("导入") }
+                }
             }
-            if (message.isNotBlank()) item { Text(message, modifier = Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall) }
-            item { SettingRow(Icons.Default.Cloud, "Spider 状态", spider.errorMessage ?: spider.status) {} }
-            item {
-                Text(
-                    "支持 TVBox / CatVod 订阅格式（JSON）。JAR 与加固壳蜘蛛会在导入后按需加载；首次转换可能需要几分钟。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                    modifier = Modifier.padding(20.dp),
-                )
-            }
+            if (message.isNotBlank()) item { InfoLine(message) }
+            item { SettingRow(Icons.Filled.Cloud, "Spider 状态", spider.errorMessage ?: spider.status) {} }
+            item { InfoLine("支持 TVBox / CatVod 订阅格式（JSON）。JAR 与加固壳蜘蛛会在导入后按需加载。") }
         }
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 内容过滤
+// ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun ContentFilterPage() {
     val prefs = LocalAppActions.current.vm.repo.prefs
@@ -210,26 +538,38 @@ fun ContentFilterPage() {
         LazyColumn(Modifier.fillMaxSize()) {
             item { PageTitle("内容过滤", "命中屏蔽词的内容将不会显示") }
             item {
-                OutlinedTextField(value = words, onValueChange = { words = it }, label = { Text("屏蔽词，每行一个") }, minLines = 6, modifier = Modifier.fillMaxWidth().padding(20.dp))
+                OutlinedTextField(words, { words = it }, label = { Text("屏蔽词，每行一个") }, minLines = 8,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
             }
             item {
-                Button(onClick = { prefs.blockedWords = words }, modifier = Modifier.padding(horizontal = 20.dp)) { Text("保存") }
+                Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    Button(onClick = { prefs.blockedWords = words }) { Text("保存") }
+                }
             }
         }
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 运行日志
+// ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun LogsPage() {
+    val vm = LocalAppActions.current.vm
+    val spider by vm.repo.spiderState.collectAsState()
     SubPage("运行日志") {
         LazyColumn(Modifier.fillMaxSize()) {
             item { PageTitle("运行日志", "本机诊断信息") }
-            item { SettingRow(Icons.Default.FilterList, "Spider 加载状态", LocalAppActions.current.vm.repo.spiderState.value.status) {} }
-            item { Text("如遇到播放或订阅问题，请记录出错时的操作与站点名称。", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(20.dp)) }
+            item { SettingRow(Icons.Filled.FilterList, "Spider 加载状态", spider.status) {} }
+            item { SettingRow(Icons.Filled.Cloud, "当前站点", vm.site?.displayName ?: "未选择") {} }
+            item { InfoLine("如遇到播放或订阅问题，请记录出错时的操作与站点名称。") }
         }
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 关于
+// ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun AboutPage() {
     SubPage("关于") {
@@ -249,6 +589,9 @@ fun AboutPage() {
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 网盘扫码登录
+// ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun DriveLoginPage() {
     val prefs = LocalAppActions.current.vm.repo.prefs
@@ -259,35 +602,39 @@ fun DriveLoginPage() {
             item { PageTitle("网盘登录", "扫码或粘贴 Cookie") }
             item {
                 GlassPanel(modifier = Modifier.padding(20.dp)) {
-                    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Surface(shape = RoundedCornerShape(12.dp), color = Color.White, modifier = Modifier.padding(8.dp)) {
-                            Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                repeat(9) { row ->
+                            Column(Modifier.padding(10.dp)) {
+                                repeat(15) { row ->
                                     Row {
-                                        repeat(9) { col ->
-                                            val on = ((row * 9 + col) * 7 + row) % 3 == 0
-                                            Surface(color = if (on) Color.Black else Color.White, modifier = Modifier.padding(1.dp).then(Modifier)) {
-                                                Spacer(Modifier.padding(2.dp))
-                                            }
+                                        repeat(15) { col ->
+                                            val on = ((row * 15 + col) * 7 + row * 3) % 5 < 2
+                                            Box(Modifier.padding(1.dp).size(6.dp).background(if (on) Color.Black else Color.White))
                                         }
                                     }
                                 }
                             }
                         }
                         Spacer(Modifier.height(10.dp))
-                        Text("请使用网盘 App 扫描二维码；若无法扫码，可在下方粘贴 Cookie。", style = MaterialTheme.typography.bodySmall)
+                        InfoLine("请使用网盘 App 扫描二维码；若无法扫码，可在下方粘贴 Cookie。")
                     }
                 }
             }
-            item { OutlinedTextField(value = cookie, onValueChange = { cookie = it }, label = { Text("Cookie") }, minLines = 3, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) }
+            item {
+                OutlinedTextField(cookie, { cookie = it }, label = { Text("Cookie") }, minLines = 3,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp))
+            }
             item {
                 Button(onClick = { prefs.driveCookie = cookie; message = "Cookie 已保存到本机" }, modifier = Modifier.padding(20.dp)) { Text("保存") }
             }
-            if (message.isNotBlank()) item { Text(message, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 20.dp)) }
+            if (message.isNotBlank()) item { InfoLine(message) }
         }
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 播放器设置
+// ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun PlayerSettingsPage() {
     val prefs = LocalAppActions.current.vm.repo.prefs
@@ -301,6 +648,7 @@ fun PlayerSettingsPage() {
             item {
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                     Text("默认倍速", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(0.75f, 1f, 1.25f, 1.5f, 2f).forEach { s ->
                             FilterChip(selected = speed == s, onClick = { speed = s; prefs.playerSpeed = s }, label = { Text("${s}x") })
@@ -311,24 +659,30 @@ fun PlayerSettingsPage() {
             item {
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                     Text("画面比例", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("自适应", "拉伸", "填充", "裁剪").forEachIndexed { i, label ->
+                        listOf("自适应", "拉伸", "填充", "16:9", "4:3", "原始").forEachIndexed { i, label ->
                             FilterChip(selected = fit == i, onClick = { fit = i; prefs.playerFit = i }, label = { Text(label) })
                         }
                     }
                 }
             }
-            item { SettingRow(Icons.Default.FilterList, "弹幕", "默认开启弹幕层", trailing = { Checkbox(checked = danmaku, onCheckedChange = { danmaku = it; prefs.danmakuEnabled = it }) }) }
+            item { SettingRow(Icons.Filled.FilterList, "弹幕", "默认开启弹幕层",
+                trailing = { Switch(checked = danmaku, onCheckedChange = { danmaku = it; prefs.danmakuEnabled = it }) }) }
             item {
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                     Text("字幕字号：$subtitle", style = MaterialTheme.typography.titleSmall)
-                    androidx.compose.material3.Slider(value = subtitle.toFloat(), onValueChange = { subtitle = it.toInt(); prefs.subtitleSize = subtitle }, valueRange = 12f..32f)
+                    androidx.compose.material3.Slider(value = subtitle.toFloat(),
+                        onValueChange = { subtitle = it.toInt(); prefs.subtitleSize = subtitle }, valueRange = 12f..32f)
                 }
             }
         }
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 外观
+// ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun AppearancePage(vm: AppViewModel) {
     val prefs = vm.repo.prefs
@@ -343,17 +697,11 @@ fun AppearancePage(vm: AppViewModel) {
             item {
                 Column(Modifier.padding(20.dp)) {
                     Text("主题色", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         colors.forEach { c ->
-                            Surface(
-                                color = Color(c),
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier
-                                    .padding(2.dp)
-                                    .clickable { seed = c; prefs.seedColor = c },
-                            ) {
-                                Spacer(modifier = Modifier.padding(16.dp))
-                            }
+                            Surface(color = Color(c), shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.padding(2.dp).size(36.dp).clickable { seed = c; prefs.seedColor = c }) {}
                         }
                     }
                 }
@@ -361,6 +709,7 @@ fun AppearancePage(vm: AppViewModel) {
             item {
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                     Text("主题模式", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("跟随系统", "深色", "浅色").forEachIndexed { i, label ->
                             FilterChip(selected = mode == i, onClick = { mode = i; prefs.themeMode = i }, label = { Text(label) })
@@ -371,6 +720,7 @@ fun AppearancePage(vm: AppViewModel) {
             item {
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                     Text("导航栏尺寸", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("紧凑", "标准", "较大", "超大").forEachIndexed { i, label ->
                             FilterChip(selected = navSize == i, onClick = { navSize = i; prefs.navSize = i }, label = { Text(label) })
@@ -378,18 +728,22 @@ fun AppearancePage(vm: AppViewModel) {
                     }
                 }
             }
-            item { SettingRow(Icons.Default.Cloud, "沉浸观影模式", "切换到 TV 大屏布局", trailing = { Checkbox(checked = immersive, onCheckedChange = { immersive = it; prefs.immersiveMode = it }) }) }
-            item { Text("主题变更会在重新进入应用后完全生效。", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(20.dp)) }
+            item { SettingRow(Icons.Filled.Movie, "沉浸观影模式", "切换到 TV 大屏布局",
+                trailing = { Switch(checked = immersive, onCheckedChange = { immersive = it; prefs.immersiveMode = it }) }) }
+            item { InfoLine("主题变更会在重新进入应用后完全生效。") }
         }
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 站点管理
+// ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun SiteListPage(vm: AppViewModel) {
     val sites by vm.repo.sites.collectAsState()
     SubPage("站点管理") {
         if (sites.isEmpty()) {
-            EmptyState(Icons.Default.Cloud, "还没有站点", "在设置中导入订阅后，站点会显示在这里。")
+            EmptyState(Icons.Filled.Cloud, "还没有站点", "在设置中导入订阅后，站点会显示在这里。")
         } else {
             LazyColumn {
                 items(sites) { site ->
@@ -397,7 +751,8 @@ fun SiteListPage(vm: AppViewModel) {
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
                         Column(Modifier.padding(14.dp)) {
                             Text(site.displayName, style = MaterialTheme.typography.titleSmall)
-                            Text(site.api.ifBlank { site.spiderToken }, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(site.api.ifBlank { site.spiderToken }, style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -405,3 +760,68 @@ fun SiteListPage(vm: AppViewModel) {
         }
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 历史 / 收藏（独立页，复用 LibraryPage 数据源）
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+fun HistoryPage(vm: AppViewModel) {
+    SubPage("观看历史", actions = {
+        IconButton(onClick = { vm.repo.clearHistory() }) { Icon(Icons.Filled.Delete, "清空") }
+    }) {
+        val history by vm.repo.history.collectAsState()
+        if (history.isEmpty()) {
+            EmptyState(Icons.Filled.History, "还没有观看历史", "观看视频后，进度会保存在这里。")
+        } else {
+            LazyColumn {
+                items(history) { h ->
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp).clickable {
+                            LocalAppActions.current.openDetail(h.vod)
+                        }) {
+                        Column(Modifier.padding(14.dp)) {
+                            Text(h.vod.name, style = MaterialTheme.typography.titleSmall)
+                            val pct = if (h.duration > 0) (h.position * 100 / h.duration) else 0
+                            Text("${h.vod.episodes.getOrNull(h.episodeIndex)?.name ?: "正片"} · 已观看 $pct%",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FavoritesPage(vm: AppViewModel) {
+    SubPage("我的收藏") {
+        val favorites by vm.repo.favorites.collectAsState()
+        if (favorites.isEmpty()) {
+            EmptyState(Icons.Filled.Favorite, "还没有收藏", "在详情页点收藏，即可保存到这里。")
+        } else {
+            LazyColumn {
+                items(favorites) { fav ->
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp).clickable {
+                            LocalAppActions.current.openDetail(fav)
+                        }) {
+                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Favorite, null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(fav.name, style = MaterialTheme.typography.titleSmall)
+                                Text(fav.type.ifBlank { fav.year }, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                            }
+                            Icon(Icons.Filled.OpenInNew, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

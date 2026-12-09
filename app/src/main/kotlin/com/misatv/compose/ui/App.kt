@@ -74,6 +74,8 @@ fun AppRoot() {
                 composable("playerSettings") { PlayerSettingsPage() }
                 composable("appearance") { AppearancePage(vm) }
                 composable("siteList") { SiteListPage(vm) }
+                composable("history") { HistoryPage(vm) }
+                composable("favorites") { FavoritesPage(vm) }
             }
         }
     }

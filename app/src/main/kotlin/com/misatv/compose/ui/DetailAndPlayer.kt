@@ -31,7 +31,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleBorder
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -100,7 +100,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.style.TextShadow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -133,7 +132,7 @@ private fun fmtTime(ms: Long): String {
 private val playerTopGradient = Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent))
 private val playerBottomGradient = Brush.verticalGradient(listOf(Color.Transparent, Color(0xDD000000)))
 
-/** 圆形播放按钮：黑底 42% + CircleBorder，icon 尺寸为按钮的 0.5。 */
+/** 圆形播放按钮：黑底 42% + CircleShape，icon 尺寸为按钮的 0.5。 */
 @Composable
 private fun RoundButton(
     icon: ImageVector,
@@ -142,7 +141,7 @@ private fun RoundButton(
     onClick: (() -> Unit)? = null,
 ) {
     Surface(
-        shape = CircleBorder,
+        shape = CircleShape,
         color = Color.Black.copy(alpha = 0.42f),
         modifier = Modifier.size(size.dp),
     ) {
@@ -352,7 +351,7 @@ fun PlayerPage(vm: AppViewModel) {
         val win = (context as? Activity)?.window ?: return
         val p = win.attributes
         if (p.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN != 0) {
-            p.flags &= WindowManager.LayoutParams.FLAG_FULLSCREEN.inv()
+            p.flags = p.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN.inv()
         } else {
             p.flags = p.flags or WindowManager.LayoutParams.FLAG_FULLSCREEN
         }
@@ -538,13 +537,11 @@ fun PlayerPage(vm: AppViewModel) {
                             Icon(if (volume <= 0.001f) Icons.Default.VolumeMute else Icons.Default.VolumeUp, "音量", tint = Color.White)
                         }
                         Box(Modifier.weight(1f))
-                        BarAction(Icons.Default.ChatBubbleOutline, "弹幕", active = vm.repo.prefs.danmakuEnabled) {
-                            vm.repo.prefs.danmakuEnabled = !vm.repo.prefs.danmakuEnabled
-                        }
-                        BarAction(Icons.Default.Subtitles, "字幕") { /* 字幕面板：MDK 内核不可用，占位 */ }
-                        BarAction(Icons.Default.Info, "详情", active = detailsVisible) {
-                            detailsVisible = !detailsVisible
-                        }
+                        BarAction(icon = Icons.Default.ChatBubbleOutline, label = "弹幕", active = vm.repo.prefs.danmakuEnabled,
+                            onClick = { vm.repo.prefs.danmakuEnabled = !vm.repo.prefs.danmakuEnabled })
+                        BarAction(icon = Icons.Default.Subtitles, label = "字幕", onClick = { /* 字幕面板：MDK 内核不可用，占位 */ })
+                        BarAction(icon = Icons.Default.Info, label = "详情", active = detailsVisible,
+                            onClick = { detailsVisible = !detailsVisible })
                         IconButton(onClick = { showSettings = true }) {
                             Icon(Icons.Default.Tune, "播放设置", tint = Color.White)
                         }
@@ -694,7 +691,6 @@ private fun DetailsOverlay(
         fontSize = 13.sp,
         fontWeight = FontWeight.Medium,
         lineHeight = 17.sp,
-        shadow = TextShadow(Color.Black, blurRadius = 4f),
     )
     Box(Modifier.fillMaxSize().padding(18.dp)) {
         Column(Modifier.align(Alignment.TopStart)) {
@@ -824,7 +820,7 @@ fun LivePlayerPage(vm: AppViewModel) {
                 // 直播 headline：红点 + 直播 + 实时
                 Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Surface(color = Color(0xFFFF5252), shape = CircleBorder, modifier = Modifier.size(8.dp)) {}
+                    Surface(color = Color(0xFFFF5252), shape = CircleShape, modifier = Modifier.size(8.dp)) {}
                     Spacer(Modifier.width(8.dp))
                     Text("直播", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.W600)
                     Spacer(Modifier.weight(1f))
