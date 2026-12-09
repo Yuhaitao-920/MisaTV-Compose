@@ -6,6 +6,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -24,7 +25,13 @@ object PlayerHub {
 
     fun get(context: Context): ExoPlayer = instance ?: synchronized(this) {
         instance ?: run {
-            val dataSource = DefaultDataSource.Factory(context.applicationContext)
+            // 对齐上游直播 UA（okhttp/3.12.0），部分 CDN 只对常见 UA 返回流。
+            val http = DefaultHttpDataSource.Factory()
+                .setUserAgent("okhttp/3.12.0")
+                .setConnectTimeoutMs(10_000)
+                .setReadTimeoutMs(15_000)
+                .setAllowCrossProtocolRedirects(true)
+            val dataSource = DefaultDataSource.Factory(context.applicationContext, http)
             val sourceFactory = DefaultMediaSourceFactory(context.applicationContext)
                 .setDataSourceFactory(dataSource)
             ExoPlayer.Builder(context.applicationContext)
@@ -111,8 +118,6 @@ object PlayerHub {
         if (lower.endsWith(".m3u8") || lower.endsWith(".m3u") || STREAM_EXTS.none { lower.endsWith(it) }) {
             itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
-        // 自定义请求头（UA/Referer）随 MediaItem 下发，HLS 各分片请求都会带上。
-        if (headers.isNotEmpty()) itemBuilder.setRequestHeaders(headers)
         player.setMediaItem(itemBuilder.build())
         player.prepare()
         player.playWhenReady = true
