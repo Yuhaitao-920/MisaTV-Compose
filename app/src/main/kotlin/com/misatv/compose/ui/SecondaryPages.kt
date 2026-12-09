@@ -736,6 +736,55 @@ private val driveConfigs = mapOf(
     "guangya" to DriveCfg("光鸭", "https://www.guangyapan.com/home/", "https://www.guangyapan.com", listOf("token", "access_token")),
 )
 
+/**
+ * 注入官方登录页的 JS：切到扫码登录 tab、隐藏宣传 banner/广告，把二维码放大居中。
+ * 兼容夸克/UC/百度/115/B站等常见登录页 DOM；找不到对应元素时无害跳过。
+ */
+private fun scanLoginJs(key: String): String {
+    // 各站点「扫码登录」入口文案；夸克/UC 首页需先点「登录」打开面板。
+    val scanWords = listOf("扫码登录", "二维码登录", "扫码")
+    val wordsJson = scanWords.joinToString(",") { "\"$it\"" }
+    val needOpenLogin = key in listOf("quark", "uc", "115")
+    return """
+        (function(){
+          function clickByText(words, exact){
+            var nodes = document.querySelectorAll('div,span,a,button,li,label,p');
+            for (var i=0;i<nodes.length;i++){
+              var el = nodes[i];
+              var txt = (el.innerText || el.textContent || '').trim();
+              var r = el.getBoundingClientRect();
+              if (r.width <= 0 || r.height <= 0) continue;
+              var hit = exact ? words.indexOf(txt) >= 0
+                              : words.some(function(w){ return txt.indexOf(w) >= 0 && txt.length <= w.length + 4; });
+              if (hit) { try { el.click(); return true; } catch(e) {} }
+            }
+            return false;
+          }
+          // 1) 夸克/UC/115 首页需先点「登录」打开登录面板
+          ${if (needOpenLogin) "clickByText(['登录','立即登录','登陆'], true);" else ""}
+          // 2) 再点「扫码登录」tab（异步面板，可能需二次触发）
+          clickByText([$wordsJson], false);
+          // 3) 注入样式：隐藏宣传/广告/头部 banner，主体留白，二维码放大居中
+          var css = ''
+            + 'header,.header,#header,.top-banner,.banner,.promo,.advert,.ad-banner,.guide-banner{display:none!important;}'
+            + 'body{background:#fff!important;}';
+          var st = document.getElementById('_misatv_login_style');
+          if (!st) { st = document.createElement('style'); st.id='_misatv_login_style'; document.head.appendChild(st); }
+          st.innerHTML = css;
+          // 4) 找到二维码图片/canvas，放大并居中显示
+          var qr = document.querySelector('canvas,img[src*="qrcode"],img[src*="qr"],img[src*="qr_code"],.qrcode img,.qr-code img,img[alt*="二维码"]');
+          if (qr) {
+            qr.style.maxWidth='min(78vw,440px)';
+            qr.style.width='min(78vw,440px)';
+            qr.style.height='auto';
+            qr.style.margin='20px auto';
+            qr.style.display='block';
+            qr.scrollIntoView({block:'center'});
+          }
+        })();
+    """.trimIndent()
+}
+
 @Composable
 fun DriveLoginPage() {
     val actions = LocalAppActions.current
@@ -799,7 +848,13 @@ fun DriveLoginPage() {
                             settings.domStorageEnabled = true
                             settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
                             webViewClient = object : android.webkit.WebViewClient() {
-                                override fun onPageFinished(view: android.webkit.WebView?, url: String?) { polling = true }
+                                override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                                    polling = true
+                                    // 自动切到「扫码登录」，并隐藏官方页头部宣传 banner，让二维码居中显示。
+                                    view?.evaluateJavascript(scanLoginJs(key = selected), null)
+                                    // 页面可能有异步渲染，延迟再执行一次以捕获后加载的二维码。
+                                    view?.postDelayed({ view.evaluateJavascript(scanLoginJs(key = selected), null) }, 1200)
+                                }
                             }
                             loadUrl(cfg.url)
                             webView = this
