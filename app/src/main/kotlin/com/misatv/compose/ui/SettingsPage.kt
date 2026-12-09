@@ -140,8 +140,13 @@ fun SettingsPage(vm: AppViewModel) {
                 SettingsCard {
                     SectionHead(Icons.Default.Dns, "站点", "${vm.repo.sites.value.size} 个")
                     SettingItem(Icons.Default.Dns, "管理站点", "查看与切换所有可用站点") { actions.go("siteList") }
-                    SettingItem(Icons.Default.Refresh, "Spider 状态", spider.errorMessage ?: spider.status) {
-                        scope.launch { vm.repo.sites.value.firstOrNull()?.spiderToken?.takeIf { it.isNotBlank() }?.let { vm.repo.prepareSpider(it) } }
+                    SettingItem(Icons.Default.Refresh, "Spider 状态 / 点按加载 JAR", spider.errorMessage ?: spider.status) {
+                        scope.launch {
+                            // 优先用已保存的订阅顶层 JAR；否则用站点自身 token；都没有则尝试从订阅恢复。
+                            val token = vm.repo.prefs.spiderArtifact.takeIf { it.isNotBlank() }
+                                ?: vm.repo.sites.value.firstOrNull()?.spiderToken?.takeIf { it.isNotBlank() }
+                            if (token != null) vm.repo.prepareSpider(token) else vm.repo.ensureSpider()
+                        }
                     }
                 }
             }
@@ -175,8 +180,7 @@ fun SettingsPage(vm: AppViewModel) {
                 SettingsCard {
                     SectionHead(Icons.Default.PlayArrow, "播放行为")
                     SettingItem(Icons.Default.Tune, "播放器设置", "倍速、画面比例、字幕、手势") { actions.go("playerSettings") }
-                    var immersive by remember { mutableStateOf(prefs.immersiveMode) }
-                    SwitchItem("沉浸观影模式", "切换到 TV 大屏布局", immersive) { immersive = it; prefs.immersiveMode = it }
+                    SwitchItem("沉浸观影模式", "切换到 TV 大屏布局", vm.immersiveMode) { vm.setImmersiveMode(it) }
                     var danmaku by remember { mutableStateOf(prefs.danmakuEnabled) }
                     SwitchItem("弹幕", "播放页显示弹幕层", danmaku) { danmaku = it; prefs.danmakuEnabled = it }
                 }
