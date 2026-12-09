@@ -214,8 +214,13 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putInt("seed_color", value).apply()
 
     var themeMode: Int // 0=system, 1=dark, 2=light
-        get() = sp.getInt("theme_mode", 1)
+        get() = sp.getInt("theme_mode", 2)
         set(value) = sp.edit().putInt("theme_mode", value).apply()
+
+    /** 一次性迁移标记：v11 起默认浅色主题，仅首次应用，不覆盖用户之后手动的选择。 */
+    var lightThemeMigrated: Boolean
+        get() = sp.getBoolean("light_theme_migrated_v11", false)
+        set(value) = sp.edit().putBoolean("light_theme_migrated_v11", value).apply()
 
     var immersiveMode: Boolean
         get() = sp.getBoolean("immersive_mode", false)

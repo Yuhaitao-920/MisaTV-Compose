@@ -193,6 +193,7 @@ private fun GlassNavBar(nav: NavHostController, size: Int) {
     val barMaxWidth = when (size) { 0 -> 560; 2 -> 720; 3 -> 820; else -> 640 }
     val navRadius = if (size >= 3) 26 else 22
     val itemRadius = if (size >= 3) 20 else 17
+    val light = MaterialTheme.colorScheme.isLightCompat
 
     val indicator by animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
@@ -211,11 +212,12 @@ private fun GlassNavBar(nav: NavHostController, size: Int) {
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(navRadius.dp))
                 .background(brush = androidx.compose.ui.graphics.Brush.linearGradient(
-                    listOf(Color(0xFF2C3529), Color(0xFF1A2118)),
+                    if (light) listOf(Color(0xFFFFFFFF), Color(0xFFF2F6EE))
+                    else listOf(Color(0xFF2C3529), Color(0xFF1A2118)),
                     start = androidx.compose.ui.geometry.Offset.Zero,
                     end = androidx.compose.ui.geometry.Offset.Infinite,
                 ))
-                .border(1.5.dp, Color(0x66FFFFFF), RoundedCornerShape(navRadius.dp))
+                .border(1.5.dp, if (light) Color(0x33000000) else Color(0x66FFFFFF), RoundedCornerShape(navRadius.dp))
                 .padding(6.dp)
         ) {
             // 指示条必须与实际 tab 等宽：测量真实栏宽（px）后按 density 转成 dp。
@@ -247,6 +249,7 @@ private fun GlassNavBar(nav: NavHostController, size: Int) {
                             labelSize = labelSize,
                             radius = itemRadius,
                             height = barHeight,
+                            light = light,
                             modifier = Modifier.weight(1f),
                         ) { if (!selected) nav.navigate(tab.route) { launchSingleTop = true } }
                     }
@@ -264,10 +267,12 @@ private fun NavButton(
     labelSize: Int,
     radius: Int,
     height: Int,
+    light: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val color = if (selected) MaterialTheme.colorScheme.primary
+                else if (light) Color(0xFF5A6355)
                 else Color.White.copy(alpha = 0.92f)
     val scale by animateFloatAsState(
         targetValue = if (selected) 1.08f else 1f,

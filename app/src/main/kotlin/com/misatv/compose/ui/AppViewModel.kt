@@ -75,6 +75,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var pendingSearch: String? by mutableStateOf(null)
 
     init {
+        // 一次性迁移：v11 起默认浅色绿主题以对齐上游首页视觉，只应用一次。
+        if (!repo.prefs.lightThemeMigrated) {
+            repo.prefs.themeMode = 2
+            themeMode = 2
+            repo.prefs.lightThemeMigrated = true
+        }
         site = repo.sites.value.firstOrNull()
         // 冷启动自动恢复加固壳 JAR（内存态丢失），恢复完成后再加载首页。
         viewModelScope.launch {

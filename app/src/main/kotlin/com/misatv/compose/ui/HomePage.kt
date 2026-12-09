@@ -3,6 +3,7 @@ package com.misatv.compose.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,13 +74,36 @@ fun HomePage(vm: AppViewModel) {
     val spider by vm.repo.spiderState.collectAsState()
     var showFilter by remember { mutableStateOf(false) }
     var selectedFilters by remember { mutableStateOf(emptyMap<String, String>()) }
-    var siteSearch by remember { mutableStateOf("") }
     var showSitePicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(vm.site?.key, vm.category, vm.page) { vm.loadHome() }
 
-    LazyColumn(Modifier.fillMaxSize()) {
-        item { HomeHeader(vm, sites.size, spider.status, siteSearch, { siteSearch = it }, { actions.go("subscription") }, { showSitePicker = true }) }
+    val actionsRef = actions
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        // 顶部柔和渐变（对应上游浅绿氛围），只覆盖头部区域。
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(220.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.04f),
+                            androidx.compose.ui.graphics.Color.Transparent,
+                        ),
+                    ),
+                ),
+        )
+        LazyColumn(Modifier.fillMaxSize()) {
+        item {
+            HomeHeader(
+                vm, sites.size, spider.status,
+                onSearch = { actionsRef.go("search") },
+                onImport = { actionsRef.go("subscription") },
+                onPickSite = { showSitePicker = true },
+            )
+        }
         item { CategoryBar(vm, hasFilters = vm.home.filters.isNotEmpty(), onFilter = { showFilter = true }) }
         when {
             vm.homeLoading -> item {
@@ -110,17 +134,21 @@ fun HomePage(vm: AppViewModel) {
                 item {
                     // 动态高度：按屏幕宽度估算列数，避免固定 2000dp 在手机上留大片空白
                     val cfg = androidx.compose.ui.platform.LocalConfiguration.current
-                    val availW = cfg.screenWidthDp - 56
-                    val cols = maxOf(1, (availW + 14) / 202)
+                    val narrow = cfg.screenWidthDp < 720
+                    val gridPadding = if (narrow) 20 else 28
+                    val availW = cfg.screenWidthDp - gridPadding * 2
+                    // 手机竖屏至少 3 列（对齐上游）；宽屏按 188dp 自适应。
+                    val cols = if (narrow) maxOf(3, (availW + 14) / 202) else maxOf(1, (availW + 14) / 202)
+                    val cardWidth = (availW - 14f * (cols - 1)) / cols
                     val rows = (vm.home.items.size + cols - 1) / cols
-                    val cardH = 188f / 0.68f + 18f
+                    val cardH = cardWidth / 0.68f + 34f
                     val gridH = (rows * cardH + 16).dp
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 188.dp),
+                        columns = GridCells.Fixed(cols),
                         modifier = Modifier.fillMaxWidth().height(gridH),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalArrangement = Arrangement.spacedBy(18.dp),
-                        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = gridPadding.dp, vertical = 4.dp),
                         userScrollEnabled = false,
                     ) {
                         gridItems(vm.home.items) { vod ->
@@ -137,6 +165,7 @@ fun HomePage(vm: AppViewModel) {
             }
         }
         item { Spacer(Modifier.height(56.dp)) }
+        }
     }
 
     if (showFilter) {
@@ -261,59 +290,53 @@ private fun SitePickerDialog(
     )
 }
 
-/** 首页头部：品牌行（保留上游结构，TV 版无随包图标 → 用图形占位）+ 站点行。 */
+/**
+ * 首页头部（对齐上游 _Header：台词行关闭时的紧凑形态）。
+ * 单行：站点胶囊 + 可用站点数 + 搜索图标 + 导入图标。
+ */
 @Composable
 private fun HomeHeader(
     vm: AppViewModel,
     siteCount: Int,
     spiderStatus: String,
-    siteSearch: String,
-    onSiteSearch: (String) -> Unit,
+    onSearch: () -> Unit,
     onImport: () -> Unit,
     onPickSite: () -> Unit,
 ) {
     val site = vm.site
-    Column(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), modifier = Modifier.size(40.dp)) {
-                Box(Modifier.fillMaxSize(), Alignment.Center) { Text("M", fontWeight = FontWeight.ExtraBold, fontSize = 22.sp, color = MaterialTheme.colorScheme.primary) }
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        // 站点胶囊：浅绿底、圆角 999、左侧 dns 图标、右侧上下箭头。
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+            modifier = Modifier.clickable(onClick = onPickSite).widthIn(min = 132.dp, max = 200.dp),
+        ) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Dns, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    site?.displayName ?: "未选择站点",
+                    fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(5.dp))
+                Icon(Icons.Default.UnfoldMore, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
             }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("MisaTV", fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
-                Text("本地优先 · 无账号 · 无遥测", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f))
-            }
-            IconButton(onClick = onImport) { Icon(Icons.Default.AddCircleOutline, "导入配置") }
         }
-        Spacer(Modifier.height(14.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                    modifier = Modifier.clickable(onClick = onPickSite).widthIn(min = 120.dp),
-                ) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Dns, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(site?.displayName ?: "未选择站点", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Default.UnfoldMore, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-                    }
-                }
-                Spacer(Modifier.width(10.dp))
-                Text("$siteCount 个可用站点", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
-            }
-            Spacer(Modifier.width(12.dp))
-            OutlinedTextField(
-                value = siteSearch,
-                onValueChange = onSiteSearch,
-                modifier = Modifier.widthIn(max = 280.dp).weight(1f),
-                singleLine = true,
-                placeholder = { Text(if (site?.canSearch == true) "搜索「${site.displayName}」" else "当前站点不支持搜索", fontSize = 12.sp) },
-                leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)) },
-                shape = RoundedCornerShape(999.dp),
-            )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            "$siteCount 个可用站点",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+            modifier = Modifier.weight(1f),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        IconButton(onClick = onSearch) {
+            Icon(Icons.Default.Search, "搜索", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f), modifier = Modifier.size(21.dp))
+        }
+        IconButton(onClick = onImport) {
+            Icon(Icons.Default.AddCircleOutline, "导入配置", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f), modifier = Modifier.size(21.dp))
         }
     }
 }
@@ -321,12 +344,12 @@ private fun HomeHeader(
 /** 分类条：推荐 + 各分类 Chip（横向滚动）+ 右侧固定筛选按钮。 */
 @Composable
 private fun CategoryBar(vm: AppViewModel, hasFilters: Boolean, onFilter: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 10.dp, bottom = 10.dp).height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp, top = 6.dp, bottom = 12.dp).height(42.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             // 去重：上游数据里第一个分类通常就叫"推荐"，避免与硬编码项重复
             val chips = vm.home.categories.distinctBy { it.name }
             chips.forEachIndexed { idx, c ->
-                if (idx > 0) Spacer(Modifier.width(8.dp))
+                if (idx > 0) Spacer(Modifier.width(10.dp))
                 CategoryChip(c.name, selected = vm.category == c.id || (c.name == "推荐" && vm.category == "推荐")) { vm.switchCategory(c.id) }
             }
             if (chips.isEmpty()) {
@@ -337,13 +360,13 @@ private fun CategoryBar(vm: AppViewModel, hasFilters: Boolean, onFilter: () -> U
         val enabled = hasFilters
         Surface(
             shape = RoundedCornerShape(999.dp),
-            color = if (enabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+            color = if (enabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
             modifier = Modifier.clickable(enabled = enabled) { onFilter() },
         ) {
-            Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.FilterList, null, tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f), modifier = Modifier.size(16.dp))
+            Row(Modifier.padding(horizontal = 15.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.FilterList, null, tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), modifier = Modifier.size(17.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("筛选", fontSize = 13.sp, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
+                Text("筛选", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f))
             }
         }
     }
@@ -353,16 +376,16 @@ private fun CategoryBar(vm: AppViewModel, hasFilters: Boolean, onFilter: () -> U
 private fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
-                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.26f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
         modifier = Modifier.clickable(onClick = onClick),
     ) {
         Text(
             label,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
             fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
         )
     }
 }
