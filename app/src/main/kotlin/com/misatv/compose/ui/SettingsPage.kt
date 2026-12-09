@@ -18,6 +18,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cloud
@@ -35,6 +39,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,11 +71,33 @@ fun SettingsPage(vm: AppViewModel) {
     val actions = LocalAppActions.current
     val prefs = vm.repo.prefs
     val spider by vm.repo.spiderState.collectAsState()
-    var url by remember { mutableStateOf(prefs.subscriptionUrl) }
+    // rememberSaveable + 不在 onValueChange 里 trim：避免输入法逐字输入时被改写导致"要输两遍"。
+    var url by rememberSaveable { mutableStateOf(prefs.subscriptionUrl) }
     var page by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
+    var importing by remember { mutableStateOf(false) }
+    var importMessage by remember { mutableStateOf("") }
+    val keyboard = LocalSoftwareKeyboardController.current
     var showJarDialog by remember { mutableStateOf(false) }
     var jarInput by remember { mutableStateOf(prefs.spiderArtifact) }
+
+    fun doImport() {
+        val target = url.trim()
+        if (target.isBlank() || importing) return
+        keyboard?.hide()
+        importing = true
+        importMessage = "正在导入…"
+        scope.launch {
+            val result = vm.repo.importSubscription(target)
+            importMessage = result.fold(
+                onSuccess = { "已导入 $it 个站点" },
+                onFailure = { "导入失败：${it.message}" },
+            )
+            vm.site = vm.repo.sites.value.firstOrNull()
+            vm.loadHome()
+            importing = false
+        }
+    }
 
     val pages = listOf(
         Triple(Icons.Default.PlaylistAddCheck, "内容", 0),
@@ -124,21 +152,26 @@ fun SettingsPage(vm: AppViewModel) {
                     SectionHead(Icons.Default.PlaylistAddCheck, "订阅配置", "${vm.repo.sites.value.size} 个")
                     Text("导入 TVBox JSON 订阅开始使用", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                     Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(value = url, onValueChange = { url = it.trim() }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    OutlinedTextField(value = url, onValueChange = { url = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
                         placeholder = { Text("https://example.com/subscription.json", fontSize = 13.sp) }, shape = RoundedCornerShape(18.dp),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { doImport() }),
                         colors = androidx.compose.material3.TextFieldDefaults.colors(
                             unfocusedContainerColor = Color.Transparent,
                             focusedContainerColor = Color.Transparent,
                         ))
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(8.dp))
+                    if (importMessage.isNotBlank()) {
+                        Text(importMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.height(6.dp))
+                    }
                     Row {
-                        FilledTonalButton(onClick = {
-                            scope.launch {
-                                vm.repo.importSubscription(url)
-                                vm.site = vm.repo.sites.value.firstOrNull()
-                                vm.loadHome()
-                            }
-                        }) { Text("导入订阅") }
+                        FilledTonalButton(onClick = { doImport() }, enabled = !importing && url.isNotBlank()) {
+                            if (importing) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp)); Text("导入中…")
+                            } else Text("导入订阅")
+                        }
                         Spacer(Modifier.width(10.dp))
                         TextButton(onClick = { actions.go("siteList") }) { Text("站点管理") }
                     }
