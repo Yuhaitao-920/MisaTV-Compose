@@ -1005,13 +1005,15 @@ fun AppearancePage(vm: AppViewModel) {
     val mode = vm.themeMode
     val navSize = vm.navSize
     val immersive = vm.immersiveMode
+    // 分区标题显式取高对比文字色：深色主题用浅灰、浅色主题用深灰，避免继承链导致黑底黑字看不清。
+    val sectionTitleColor = if (MaterialTheme.colorScheme.isLightCompat) Color(0xFF1A1A1A) else Color(0xFFECECEC)
     val colors = listOf(0xFF8BC34A.toInt(), 0xFF4CAF50.toInt(), 0xFF2196F3.toInt(), 0xFFFF9800.toInt(), 0xFFE91E63.toInt(), 0xFF9C27B0.toInt())
     SubPage("外观") {
         LazyColumn(Modifier.fillMaxSize()) {
             item { PageTitle("外观", "主题、深浅色与导航栏", showTitle = false) }
             item {
                 Column(Modifier.padding(20.dp)) {
-                    Text("主题色", style = MaterialTheme.typography.titleSmall)
+                    Text("主题色", style = MaterialTheme.typography.titleSmall, color = sectionTitleColor)
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         colors.forEach { c ->
@@ -1025,7 +1027,7 @@ fun AppearancePage(vm: AppViewModel) {
             }
             item {
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                    Text("主题模式", style = MaterialTheme.typography.titleSmall)
+                    Text("主题模式", style = MaterialTheme.typography.titleSmall, color = sectionTitleColor)
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("跟随系统", "深色", "浅色").forEachIndexed { i, label ->
@@ -1036,7 +1038,7 @@ fun AppearancePage(vm: AppViewModel) {
             }
             item {
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                    Text("导航栏尺寸", style = MaterialTheme.typography.titleSmall)
+                    Text("导航栏尺寸", style = MaterialTheme.typography.titleSmall, color = sectionTitleColor)
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("紧凑", "标准", "较大", "超大").forEachIndexed { i, label ->

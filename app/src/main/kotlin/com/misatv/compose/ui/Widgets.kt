@@ -386,7 +386,9 @@ fun SettingRow(
 ) {
     Surface(
         // 透明底 + 细边框：避免玻璃卡片内部再出现一块不透明白/灰长方形。
+        // 关键：必须显式给 contentColor，否则 contentColorFor(Transparent) 返回黑色，导致深色主题下标题变黑字看不清。
         color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp).clickable { onClick() },
