@@ -242,11 +242,23 @@ fun DetailPage(vm: AppViewModel) {
                         }
                         Spacer(Modifier.height(8.dp))
                     }
-                    // 该线路集数
-                    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        vod.episodes.filter { (it.flag.ifBlank { "默认" }) == selectedFlag }.forEachIndexed { i, ep ->
-                            Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f), modifier = Modifier.clickable { actions.openPlayer(vod, ep) }) {
-                                Text(ep.name, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+                    // 该线路集数：单列垂直列表，每个集数独占一整行（对齐参考样式）。
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        vod.episodes.filter { (it.flag.ifBlank { "默认" }) == selectedFlag }.forEach { ep ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                    .clickable { actions.openPlayer(vod, ep) },
+                            ) {
+                                Text(
+                                    ep.name,
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                )
                             }
                         }
                     }
