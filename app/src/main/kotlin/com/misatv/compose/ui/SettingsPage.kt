@@ -140,8 +140,13 @@ fun SettingsPage(vm: AppViewModel) {
                 SettingsCard {
                     SectionHead(Icons.Default.Dns, "站点", "${vm.repo.sites.value.size} 个")
                     SettingItem(Icons.Default.Dns, "管理站点", "查看与切换所有可用站点") { actions.go("siteList") }
-                    SettingItem(Icons.Default.Refresh, "Spider 状态", spider.errorMessage ?: spider.status) {
-                        scope.launch { vm.repo.sites.value.firstOrNull()?.spiderToken?.takeIf { it.isNotBlank() }?.let { vm.repo.prepareSpider(it) } }
+                    SettingItem(Icons.Default.Refresh, "Spider 状态 / 点按加载 JAR", spider.errorMessage ?: spider.status) {
+                        scope.launch {
+                            // 优先用已保存的订阅顶层 JAR；否则用站点自身 token；都没有则尝试从订阅恢复。
+                            val token = vm.repo.prefs.spiderArtifact.takeIf { it.isNotBlank() }
+                                ?: vm.repo.sites.value.firstOrNull()?.spiderToken?.takeIf { it.isNotBlank() }
+                            if (token != null) vm.repo.prepareSpider(token) else vm.repo.ensureSpider()
+                        }
                     }
                 }
             }

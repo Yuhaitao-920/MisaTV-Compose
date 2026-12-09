@@ -110,9 +110,9 @@ fun MainShell(vm: AppViewModel) {
             }
         }) {
             Scaffold(
-                containerColor = Color.Transparent,
+                containerColor = MaterialTheme.colorScheme.background,
                 bottomBar = {
-                    if (navVisible) GlassNavBar(inner, prefs.navSize)
+                    if (navVisible) GlassNavBar(inner, vm.navSize)
                 },
             ) { padding ->
                 NavHost(inner, startDestination = "home", modifier = Modifier.padding(padding).statusBarsPadding()) {

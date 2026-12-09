@@ -28,6 +28,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var homeLoading: Boolean by mutableStateOf(false)
     var homeError: String? by mutableStateOf(null)
 
+    // 主题配置提升为 Compose State，改色/改模式即时重组生效（prefs 本身不触发重组）。
+    var seedColor: Int by mutableStateOf(repo.prefs.seedColor)
+    var themeMode: Int by mutableStateOf(repo.prefs.themeMode)
+    var navSize: Int by mutableStateOf(repo.prefs.navSize)
+    var immersiveMode: Boolean by mutableStateOf(repo.prefs.immersiveMode)
+
+    fun setSeedColor(value: Int) { seedColor = value; repo.prefs.seedColor = value }
+    fun setThemeMode(value: Int) { themeMode = value; repo.prefs.themeMode = value }
+    fun setNavSize(value: Int) { navSize = value; repo.prefs.navSize = value }
+    fun setImmersiveMode(value: Boolean) { immersiveMode = value; repo.prefs.immersiveMode = value }
+
     var searchText: String by mutableStateOf("")
     var searchResults: List<Vod> by mutableStateOf(emptyList())
     var searchLoading: Boolean by mutableStateOf(false)

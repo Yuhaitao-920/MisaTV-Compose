@@ -50,13 +50,12 @@ fun AppRoot() {
     val nav = rememberNavController()
     val vm: AppViewModel = viewModel(factory = viewModelFactory { AppViewModel(context.applicationContext as android.app.Application) })
     val actions = remember(nav, vm) { AppActions(nav, vm) }
-    val prefs = remember { vm.repo.prefs }
 
-    MisaTheme(seedColor = prefs.seedColor, themeMode = prefs.themeMode) {
+    MisaTheme(seedColor = vm.seedColor, themeMode = vm.themeMode) {
         CompositionLocalProvider(LocalAppActions provides actions) {
             NavHost(navController = nav, startDestination = "shell") {
                 composable("shell") {
-                    if (prefs.immersiveMode) ImmersiveShell(vm) else MainShell(vm)
+                    if (vm.immersiveMode) ImmersiveShell(vm) else MainShell(vm)
                 }
                 composable("detail") { DetailPage(vm) }
                 composable("player") { PlayerPage(vm) }
