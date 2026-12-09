@@ -99,9 +99,9 @@ fun FeaturesPage() {
         item { Spacer(Modifier.height(16.dp)) }
         item {
             FeatureCard(title = "性能", icon = Icons.Default.Speed, trailing = if (jsWorker || keepHosts) "已开启" else "默认") {
-                FeatureSwitchRow("JS 蜘蛛并行", "允许多个蜘蛛任务并发，加快多源搜索速度", jsWorker) { jsWorker = it; prefs.remoteSpider = it }
+                FeatureSwitchRow("JS 蜘蛛并行", "允许多个蜘蛛任务并发，加快多源搜索速度", jsWorker) { jsWorker = it }
                 Spacer(Modifier.height(10.dp))
-                FeatureSwitchRow("常驻 JVM 保温", "加固壳解包后保持宿主进程，减少重复加载", keepHosts) { keepHosts = it; prefs.danmakuEnabled = it }
+                FeatureSwitchRow("常驻 JVM 保温", "加固壳解包后保持宿主进程，减少重复加载", keepHosts) { keepHosts = it }
             }
         }
         item { Spacer(Modifier.height(16.dp)) }
