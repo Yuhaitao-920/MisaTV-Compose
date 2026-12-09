@@ -1,6 +1,5 @@
 package com.misatv.compose.ui
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -21,11 +20,10 @@ fun MisaTheme(
     themeMode: Int,
     content: @Composable () -> Unit,
 ) {
-    val dark = when (themeMode) {
-        1 -> true
-        2 -> false
-        else -> isSystemInDarkTheme()
-    }
+    // 窗口背景固定为深色（themes.xml misa_background=#FF0F130D），
+    // 因此主题必须始终为深色，否则浅色 onSurface（黑字）叠在深色底上无法阅读。
+    // 保留 themeMode 仅供设置页显示，实际渲染统一深色。
+    val dark = true
     val seed = Color(seedColor)
     val scheme = if (dark) {
         darkColorScheme(

@@ -76,6 +76,10 @@ fun AppRoot() {
                 composable("siteList") { SiteListPage(vm) }
                 composable("history") { HistoryPage(vm) }
                 composable("favorites") { FavoritesPage(vm) }
+                // 顶层入口：首页「去设置」、设置页「直播线路」等 go() 调用直达，
+                // 避免 navigate 到未注册路由导致崩溃。
+                composable("settings") { SettingsPage(vm) }
+                composable("live") { LivePage(vm) }
             }
         }
     }

@@ -199,19 +199,21 @@ private fun GlassNavBar(nav: NavHostController, size: Int) {
                 .border(1.5.dp, Color(0x66FFFFFF), RoundedCornerShape(navRadius.dp))
                 .padding(6.dp)
         ) {
-            var barWidth by remember { mutableIntStateOf(barMaxWidth - 10) }
-            val slot = barWidth / tabs.size.toFloat()
+            // 指示条必须与实际 tab 等宽：测量真实栏宽（px）后按 density 转成 dp。
+            // 之前直接用 px 当 dp，导致指示条放大约 3 倍、覆盖 3 个 tab。
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            var barWidthPx by remember { mutableIntStateOf(0) }
+            val slotDp = with(density) { (barWidthPx / tabs.size.toFloat()).toDp() }
             Box(
                 Modifier
                     .fillMaxWidth()
                     .height(barHeight.dp)
-                    .onSizeChanged { barWidth = it.width }
+                    .onSizeChanged { barWidthPx = it.width }
             ) {
-                // 滑动指示条：left = slot*value + 2，宽 = slot - 4，高 = barHeight - 4，top = 2
                 Box(
                     Modifier
-                        .offset(x = (slot * indicator + 2).dp, y = 2.dp)
-                        .width((slot - 4).dp)
+                        .offset(x = slotDp * indicator + 2.dp, y = 2.dp)
+                        .width((slotDp - 4.dp).coerceAtLeast(0.dp))
                         .height((barHeight - 4).dp)
                         .clip(RoundedCornerShape(itemRadius.dp))
                         .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
