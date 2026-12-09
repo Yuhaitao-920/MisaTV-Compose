@@ -28,9 +28,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Language
@@ -103,9 +106,14 @@ fun HomePage(vm: AppViewModel) {
         item {
             HomeHeader(
                 vm, sites.size, spider.status,
-                onSearch = { actionsRef.go("search") },
                 onImport = { actionsRef.go("subscription") },
                 onPickSite = { showSitePicker = true },
+                onSubmitSearch = { query ->
+                    if (query.isNotBlank()) {
+                        vm.requestSearch(query)
+                        actionsRef.go("search")
+                    }
+                },
             )
         }
         item { CategoryBar(vm, hasFilters = vm.home.filters.isNotEmpty(), onFilter = { showFilter = true }) }
@@ -362,51 +370,84 @@ private fun SitePickerDialog(
 
 /**
  * 首页头部（对齐上游 _Header：台词行关闭时的紧凑形态）。
- * 单行：站点胶囊 + 可用站点数 + 搜索图标 + 导入图标。
+ * 单行：站点胶囊 + 可用站点数 + 搜索图标 + 导入图标；
+ * 点搜索图标在本行下方内联展开搜索框（不再跳二级页），图标变成关闭。
  */
 @Composable
 private fun HomeHeader(
     vm: AppViewModel,
     siteCount: Int,
     spiderStatus: String,
-    onSearch: () -> Unit,
     onImport: () -> Unit,
     onPickSite: () -> Unit,
+    onSubmitSearch: (String) -> Unit,
 ) {
     val site = vm.site
-    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        // 站点胶囊：浅绿底、圆角 999、左侧 dns 图标、右侧上下箭头。
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-            modifier = Modifier.clickable(onClick = onPickSite).widthIn(min = 132.dp, max = 200.dp),
-        ) {
-            Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Dns, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    site?.displayName ?: "未选择站点",
-                    fontWeight = FontWeight.Bold, fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+    var searchExpanded by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(searchExpanded) {
+        if (searchExpanded) runCatching { focusRequester.requestFocus() }
+    }
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp, top = 4.dp, bottom = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            // 站点胶囊：浅绿底、圆角 999、左侧 dns 图标、右侧上下箭头。
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                modifier = Modifier.clickable(onClick = onPickSite).widthIn(min = 132.dp, max = 200.dp),
+            ) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Dns, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        site?.displayName ?: "未选择站点",
+                        fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Icon(Icons.Default.UnfoldMore, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(
+                "$siteCount 个可用站点",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+                modifier = Modifier.weight(1f),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            // 放大镜 → 内联展开搜索框；展开后变关闭（X）。
+            IconButton(onClick = {
+                searchExpanded = !searchExpanded
+                if (!searchExpanded) query = ""
+            }) {
+                Icon(
+                    if (searchExpanded) Icons.Default.Close else Icons.Default.Search,
+                    if (searchExpanded) "关闭搜索" else "搜索",
+                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
+                    modifier = Modifier.size(21.dp),
                 )
-                Spacer(Modifier.width(5.dp))
-                Icon(Icons.Default.UnfoldMore, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+            }
+            IconButton(onClick = onImport) {
+                Icon(Icons.Default.AddCircleOutline, "导入配置", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f), modifier = Modifier.size(21.dp))
             }
         }
-        Spacer(Modifier.width(12.dp))
-        Text(
-            "$siteCount 个可用站点",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
-            modifier = Modifier.weight(1f),
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        IconButton(onClick = onSearch) {
-            Icon(Icons.Default.Search, "搜索", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f), modifier = Modifier.size(21.dp))
-        }
-        IconButton(onClick = onImport) {
-            Icon(Icons.Default.AddCircleOutline, "导入配置", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f), modifier = Modifier.size(21.dp))
+        // 内联搜索框：绿色描边胶囊 + 放大镜 + 占位「搜索「站点名」」，回车即搜。
+        if (searchExpanded) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("搜索「${site?.displayName ?: "当前站点"}」", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)) },
+                singleLine = true,
+                shape = RoundedCornerShape(999.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSubmitSearch(query) }),
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+            )
         }
     }
 }
