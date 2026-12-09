@@ -72,7 +72,8 @@ fun SettingsPage(vm: AppViewModel) {
     val spider by vm.repo.spiderState.collectAsState()
     // 输入状态提升到 VM：从主页站点胶囊/设置页任一入口进入都不丢失（修复"要输两遍"）；
     // 且不在 onValueChange 里 trim，避免输入法逐字输入时被改写。
-    var url by vm::subscriptionInput
+    val url = vm.subscriptionInput
+    fun setUrl(v: String) { vm.subscriptionInput = v }
     var page by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     var importing by remember { mutableStateOf(false) }
@@ -152,7 +153,7 @@ fun SettingsPage(vm: AppViewModel) {
                     SectionHead(Icons.Default.PlaylistAddCheck, "订阅配置", "${vm.repo.sites.value.size} 个")
                     Text("导入 TVBox JSON 订阅开始使用", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                     Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(value = url, onValueChange = { url = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    OutlinedTextField(value = url, onValueChange = { setUrl(it) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
                         placeholder = { Text("https://example.com/subscription.json", fontSize = 13.sp) }, shape = RoundedCornerShape(18.dp),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { doImport() }),

@@ -535,7 +535,8 @@ fun DavBrowsePage() {
 @Composable
 fun SubscriptionPage(vm: AppViewModel) {
     // 输入状态提升到 VM：从主页站点胶囊/设置页任一入口进入都不丢失（修复"要输两遍"）。
-    var url by vm::subscriptionInput
+    val url = vm.subscriptionInput
+    fun setUrl(v: String) { vm.subscriptionInput = v }
     var message by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
     val spider by vm.repo.spiderState.collectAsState()
@@ -565,7 +566,7 @@ fun SubscriptionPage(vm: AppViewModel) {
             item {
                 GlassPanel(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                        OutlinedTextField(url, { url = it }, label = { Text("订阅地址") },
+                        OutlinedTextField(url, { setUrl(it) }, label = { Text("订阅地址") },
                             placeholder = { Text("http://.../sub.json") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { doImport() }))
