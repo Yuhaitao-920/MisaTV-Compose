@@ -324,6 +324,11 @@ class Prefs(context: Context) {
         get() = sp.getString("drive_cookie", "").orEmpty()
         set(value) = sp.edit().putString("drive_cookie", value).apply()
 
+    /** 分网盘凭据：provider -> Cookie 文本（JSON 对象）。对齐上游 driveAccounts。 */
+    var driveCookiesJson: String
+        get() = sp.getString("drive_cookies_json", "{}").orEmpty()
+        set(value) = sp.edit().putString("drive_cookies_json", value).apply()
+
     /// 最近搜索词（JSON 数组，最多 12 条），1:1 对应上游 searchHistory。
     var searchHistoryJson: String
         get() = sp.getString("search_history_json", "[]").orEmpty()

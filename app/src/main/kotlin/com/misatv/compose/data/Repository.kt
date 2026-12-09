@@ -90,6 +90,29 @@ class Repository private constructor(context: Context) {
         prefs.sitesJson = AppJson.encodeToString(list)
     }
 
+    // ── 网盘登录凭据 ───────────────────────────────────────────────────
+    /** provider -> Cookie（夸克/uc/baidu/115/bili/thunder/guangya）。 */
+    fun driveCookies(): Map<String, String> = runCatching {
+        val obj = AppJson.parseToJsonElement(prefs.driveCookiesJson).jsonObject
+        obj.entries.associate { it.key to it.value.toString().trim('"') }
+    }.getOrDefault(emptyMap())
+
+    /** 保存单个网盘凭据并立刻注入加固壳；cookie 为空表示清除。 */
+    fun saveDriveCookie(provider: String, cookie: String) {
+        val all = driveCookies().toMutableMap()
+        if (cookie.isBlank()) all.remove(provider) else all[provider] = cookie.trim()
+        prefs.driveCookiesJson = AppJson.encodeToString(all.toMap())
+        if (provider == "quark") prefs.driveCookie = cookie.trim()
+        spider.syncDrive(all.toMap())
+        RuntimeLog.log("Drive", "已保存并注入凭据 provider=$provider len=${cookie.trim().length}")
+    }
+
+    /** 冷启动恢复：把已保存的凭据注入加固壳（在下一次取链时生效）。 */
+    fun applyStoredDriveCookies() {
+        val all = driveCookies()
+        if (all.isNotEmpty()) spider.syncDrive(all)
+    }
+
     suspend fun importSubscription(url: String): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val text = Net.get(url)
@@ -262,11 +285,33 @@ class Repository private constructor(context: Context) {
         vod
     }
 
-    suspend fun playUrl(vod: Vod, episode: Episode): String = withContext(Dispatchers.IO) {
-        if (episode.url.startsWith("http")) return@withContext episode.url
+    /**
+     * 取链结果。[needLogin] 为需要登录的网盘 provider（夸克/uc/百度/115/bili/…），
+     * 供 UI 精准引导"去登录夸克"而不是笼统报错。
+     */
+    data class PlayOutcome(val url: String = "", val needLogin: String = "", val message: String = "")
+
+    /** 线路名/错误文案 -> 网盘 provider（对齐上游 driveHintFromMessage）。 */
+    private fun detectDriveProvider(hint: String): String {
+        val h = hint.lowercase()
+        return when {
+            h.contains("quark") || h.contains("夸克") -> "quark"
+            h.contains("uc") || h.contains("阿尔法") -> "uc"
+            h.contains("baidu") || h.contains("百度") -> "baidu"
+            h.contains("115") -> "115"
+            h.contains("bili") || h.contains("哔哩") -> "bili"
+            h.contains("thunder") || h.contains("迅雷") -> "thunder"
+            h.contains("guangya") || h.contains("光鸭") -> "guangya"
+            h.contains("ali") || h.contains("阿里") -> "aliyun"
+            else -> ""
+        }
+    }
+
+    suspend fun playUrl(vod: Vod, episode: Episode): PlayOutcome = withContext(Dispatchers.IO) {
+        if (episode.url.startsWith("http")) return@withContext PlayOutcome(url = episode.url)
         val site = _sites.value.firstOrNull { it.key == vod.siteKey } ?: run {
             com.misatv.compose.RuntimeLog.warn("Play", "播放失败：找不到站点 siteKey=${vod.siteKey}")
-            return@withContext ""
+            return@withContext PlayOutcome(message = "找不到站点，请检查订阅")
         }
         val ctx = SpiderContext(site.api, site.ext, site.type, site.canSearch, site.quickSearch != 0, site.filterable != 0)
         // flag 必须用该集所属线路名（vod_play_from），硬编码"播放"会让加固壳取不到播放源。
@@ -278,12 +323,19 @@ class Repository private constructor(context: Context) {
         }
         val raw = res.data
         val url = raw?.let { VodParser.parsePlay(it)?.url }.orEmpty()
-        if (url.isBlank()) {
-            com.misatv.compose.RuntimeLog.warn("Play", "playerContent 未解析出地址，raw=${raw?.take(200)}")
-        } else {
+        if (url.isNotBlank()) {
             com.misatv.compose.RuntimeLog.log("Play", "播放地址: ${url.take(160)}")
+            return@withContext PlayOutcome(url = url)
         }
-        url
+        // 未解析出地址：判断是否需要网盘登录。
+        val hintText = listOf(flag, raw.orEmpty(), res.errorMessage.orEmpty()).joinToString(" ")
+        val need = detectDriveProvider(hintText)
+        val authRequired = hintText.lowercase().let { it.contains("cookie") || it.contains("auth") || it.contains("登录") || it.contains("未配置") }
+        com.misatv.compose.RuntimeLog.warn("Play", "playerContent 未解析出地址，raw=${raw?.take(200)} needLogin=$need")
+        if (need.isNotBlank() && authRequired) {
+            return@withContext PlayOutcome(needLogin = need, message = raw.orEmpty())
+        }
+        PlayOutcome(message = raw.orEmpty())
     }
 
     private fun applyBlocked(list: List<Vod>): List<Vod> {

@@ -273,16 +273,23 @@ fun PlayerPage(vm: AppViewModel) {
         val current = vod ?: return@LaunchedEffect
         val ep = episode ?: return@LaunchedEffect
         buffering = true
-        val url = withContext(kotlinx.coroutines.Dispatchers.IO) { vm.repo.playUrl(current, ep) }
-        if (url.isBlank()) {
+        val outcome = withContext(kotlinx.coroutines.Dispatchers.IO) { vm.repo.playUrl(current, ep) }
+        if (outcome.url.isNotBlank()) {
+            error = null
+            PlayerHub.play(context, outcome.url, current.name, ep.name)
+        } else if (outcome.needLogin.isNotBlank()) {
+            val providerName = when (outcome.needLogin) {
+                "quark" -> "夸克"; "uc" -> "UC"; "baidu" -> "百度"; "115" -> "115";
+                "bili" -> "哔哩哔哩"; "thunder" -> "迅雷"; "guangya" -> "光鸭"; else -> outcome.needLogin
+            }
+            vm.pendingLoginProvider = outcome.needLogin
+            error = "线路「${ep.flag.ifBlank { "默认" }}」需要先登录${providerName}。\n请登录后再点重试。"
+        } else {
             val isDemo = current.siteKey.isBlank() || current.id.startsWith("demo")
             error = if (isDemo) "演示条目没有真实播放地址，导入订阅后即可播放。"
-                    else "未能解析「${current.name}」的播放地址（线路：${ep.flag.ifBlank { "默认" }}）。\n可点「换源」切换线路，或到「设置 → 运行日志」查看原因。"
-            buffering = false
-        } else {
-            error = null
-            PlayerHub.play(context, url, current.name, ep.name)
+                    else "未能解析「${current.name}」的播放地址（线路：${ep.flag.ifBlank { "默认" }}）。可点「换源」，或到设置→运行日志查看原因。"
         }
+        buffering = false
     }
 
     // 播放状态轮询
@@ -438,6 +445,9 @@ fun PlayerPage(vm: AppViewModel) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(onClick = { episode = episode?.copy() ?: vm.currentEpisode }) { Text("重试") }
                         Button(onClick = { showLines = true }) { Text("换源") }
+                    }
+                    if (vm.pendingLoginProvider.isNotBlank()) {
+                        Button(onClick = { actions.go("driveLogin") }) { Text("去登录网盘") }
                     }
                     TextButton(onClick = { actions.go("subscription") }) { Text("去导入订阅", color = Color.White) }
                 }

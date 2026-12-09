@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -682,42 +685,112 @@ fun AboutPage() {
 // ─────────────────────────────────────────────────────────────────────────────
 // 网盘扫码登录
 // ─────────────────────────────────────────────────────────────────────────────
+private data class DriveCfg(val name: String, val url: String, val scope: String, val auth: List<String>)
+
+private val driveConfigs = mapOf(
+    "quark" to DriveCfg("夸克", "https://pan.quark.cn/login", "https://pan.quark.cn", listOf("__puus", "__pus", "__puuk", "__pusd")),
+    "uc" to DriveCfg("UC", "https://drive.uc.cn/", "https://drive.uc.cn", listOf("PUVID", "__puus", "__pus", "drive_uc")),
+    "baidu" to DriveCfg("百度", "https://passport.baidu.com/v2/?login&tpl=netdisk&u=https%3A%2F%2Fpan.baidu.com%2Fdisk%2Fhome", "https://pan.baidu.com", listOf("BDUSS")),
+    "115" to DriveCfg("115", "https://115.com/", "https://115.com", listOf("UID", "CID", "SEID")),
+    "bili" to DriveCfg("哔哩哔哩", "https://passport.bilibili.com/login", "https://www.bilibili.com", listOf("SESSDATA", "DedeUserID")),
+    "thunder" to DriveCfg("迅雷", "https://pan.xunlei.com/", "https://pan.xunlei.com", listOf("sessionid", "userid")),
+    "guangya" to DriveCfg("光鸭", "https://www.guangyapan.com/home/", "https://www.guangyapan.com", listOf("token", "access_token")),
+)
+
 @Composable
 fun DriveLoginPage() {
-    val prefs = LocalAppActions.current.vm.repo.prefs
-    var cookie by remember { mutableStateOf(prefs.driveCookie) }
+    val actions = LocalAppActions.current
+    val vm = actions.vm
+    val context = LocalContext.current
+    var selected by remember { mutableStateOf(vm.pendingLoginProvider.ifBlank { "quark" }.let { if (it in driveConfigs) it else "quark" }) }
+    var webView by remember { mutableStateOf<android.webkit.WebView?>(null) }
     var message by remember { mutableStateOf("") }
-    SubPage("网盘扫码登录") {
-        LazyColumn(Modifier.fillMaxSize()) {
-            item { PageTitle("网盘登录", "扫码或粘贴 Cookie", showTitle = false) }
-            item {
-                GlassPanel(modifier = Modifier.padding(20.dp)) {
-                    Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Surface(shape = RoundedCornerShape(12.dp), color = Color.White, modifier = Modifier.padding(8.dp)) {
-                            Column(Modifier.padding(10.dp)) {
-                                repeat(15) { row ->
-                                    Row {
-                                        repeat(15) { col ->
-                                            val on = ((row * 15 + col) * 7 + row * 3) % 5 < 2
-                                            Box(Modifier.padding(1.dp).size(6.dp).background(if (on) Color.Black else Color.White))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        InfoLine("请使用网盘 App 扫描二维码；若无法扫码，可在下方粘贴 Cookie。")
-                    }
+    var manualCookie by remember { mutableStateOf("") }
+    var polling by remember { mutableStateOf(true) }
+    val saved = vm.repo.driveCookies()
+
+    // 定时轮询 WebView Cookie， detects 登录成功后自动注入加固壳。
+    LaunchedEffect(selected, polling) {
+        if (!polling) return@LaunchedEffect
+        val cfg = driveConfigs[selected] ?: return@LaunchedEffect
+        while (polling) {
+            kotlinx.coroutines.delay(1500)
+            val raw = runCatching {
+                android.webkit.CookieManager.getInstance().getCookie(cfg.scope).orEmpty()
+            }.getOrDefault("")
+            if (raw.isBlank()) continue
+            val logged = cfg.auth.any { name ->
+                raw.split(';').any { part ->
+                    val t = part.trim()
+                    t.startsWith("$name=") && t.substringAfter('=').length >= 6
                 }
             }
-            item {
-                OutlinedTextField(cookie, { cookie = it }, label = { Text("Cookie") }, minLines = 3,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp))
+            if (logged) {
+                vm.repo.saveDriveCookie(selected, raw)
+                vm.pendingLoginProvider = ""
+                message = "✅ ${cfg.name}登录成功，Cookie 已注入加固壳。返回播放器点「重试」即可播放。"
+                polling = false
             }
-            item {
-                Button(onClick = { prefs.driveCookie = cookie; message = "Cookie 已保存到本机" }, modifier = Modifier.padding(20.dp)) { Text("保存") }
+        }
+    }
+
+    SubPage("网盘登录") {
+        Column(Modifier.fillMaxSize()) {
+            PageTitle("网盘登录", "网页扫码登录或粘贴 Cookie，登录后自动注入", showTitle = false)
+            // 网盘选择
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp)) {
+                driveConfigs.forEach { (key, cfg) ->
+                    FilterChip(selected = key == selected, onClick = {
+                        selected = key
+                        message = ""
+                        polling = true
+                        webView?.loadUrl(cfg.url)
+                    }, label = { Text(if (saved[key].isNullOrBlank()) cfg.name else "${cfg.name}✓") })
+                    Spacer(Modifier.width(8.dp))
+                }
             }
-            if (message.isNotBlank()) item { InfoLine(message) }
+            val cfg = driveConfigs[selected]!!
+            InfoLine(if (vm.pendingLoginProvider == selected) "这条线路需要登录${cfg.name}：请在下方网页扫码，或粘贴 Cookie。" else "在下方官方网页扫码登录；成功后自动读取 Cookie 并注入。")
+            // 内嵌官方登录页
+            Surface(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 20.dp, vertical = 8.dp)) {
+                AndroidView(
+                    factory = { ctx ->
+                        android.webkit.WebView(ctx).apply {
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                            webViewClient = object : android.webkit.WebViewClient() {
+                                override fun onPageFinished(view: android.webkit.WebView?, url: String?) { polling = true }
+                            }
+                            loadUrl(cfg.url)
+                            webView = this
+                        }
+                    },
+                    update = { view -> if (view.url == null) view.loadUrl(cfg.url) },
+                )
+            }
+            // 手动 Cookie 兜底
+            OutlinedTextField(manualCookie, { manualCookie = it }, label = { Text("或粘贴 ${cfg.name} Cookie") }, minLines = 2,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = {
+                    if (manualCookie.isBlank()) { message = "请先粘贴 Cookie"; return@Button }
+                    vm.repo.saveDriveCookie(selected, manualCookie)
+                    vm.pendingLoginProvider = ""
+                    polling = false
+                    message = "✅ ${cfg.name} Cookie 已保存并注入，返回播放器点「重试」即可播放。"
+                }) { Text("保存 Cookie") }
+                Spacer(Modifier.width(10.dp))
+                if (saved[selected].isNullOrBlank().not()) {
+                    TextButton(onClick = {
+                        vm.repo.saveDriveCookie(selected, "")
+                        message = "已清除${cfg.name}凭据"
+                    }) { Text("清除") }
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { actions.back() }) { Text("返回") }
+            }
+            if (message.isNotBlank()) InfoLine(message)
         }
     }
 }

@@ -73,6 +73,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var liveChannel: LiveChannel? by mutableStateOf(null)
     var currentEpisode: Episode? by mutableStateOf(null)
     var pendingSearch: String? by mutableStateOf(null)
+    /** 取链时发现需要登录的网盘 provider（如 quark），由播放页设置、登录页消费。 */
+    var pendingLoginProvider: String by mutableStateOf("")
 
     init {
         // 一次性迁移：v11 起默认浅色绿主题以对齐上游首页视觉，只应用一次。
@@ -86,6 +88,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             spiderBusy = true
             runCatching { repo.ensureSpider() }
+            // 冷启动恢复网盘凭据并注入加固壳（Guard 首次取链时读到正确 Cookie）。
+            runCatching { repo.applyStoredDriveCookies() }
             spiderBusy = false
             loadHome()
         }

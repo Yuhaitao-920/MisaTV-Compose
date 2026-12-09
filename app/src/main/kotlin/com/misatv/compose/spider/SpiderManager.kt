@@ -55,6 +55,19 @@ class SpiderManager(
     fun getState(): SpiderStateInfo = synchronized(lock) { state }
 
     /**
+     * 网盘凭据变更后调用：把 Cookie 写进加固壳读取的 SharedPreferences/文件，
+     * 并清空已缓存的 Guard 实例——加固壳只在 init(Context, ext) 时读一次 Cookie，
+     * 不清空的话新 Cookie 要等下次冷启动才生效（对齐上游 resetSpiders）。
+     */
+    fun syncDrive(cookies: Map<String, String>, seed: Map<String, String> = emptyMap()) {
+        synchronized(lock) {
+            DriveCookieSync.sync(context, cookies, seed)
+            guards.clear()
+            RuntimeLog.log("Drive", "凭据已同步，Guard 实例已重建（下次取链使用新 Cookie）")
+        }
+    }
+
+    /**
      * Explicit preparation. Called only from a user-initiated action in Flutter.
      * Never invoked from app startup or background refresh.
      */
