@@ -316,7 +316,7 @@ fun PosterCard(
             if (hover) {
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)), Alignment.Center) {
                     Surface(shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.24f), modifier = Modifier.size(44.dp)) {
-                        Box(Alignment.Center) { Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(30.dp)) }
+                        Box(Modifier.fillMaxSize(), Alignment.Center) { Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(30.dp)) }
                     }
                 }
             }
