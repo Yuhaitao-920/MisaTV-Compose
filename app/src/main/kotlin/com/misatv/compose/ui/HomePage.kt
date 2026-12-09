@@ -26,6 +26,8 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Check
@@ -52,7 +54,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -199,20 +203,11 @@ fun HomePage(vm: AppViewModel) {
     }
 
     if (showSitePicker) {
+        // 搜索框粘贴订阅地址 → 弹窗内直接导入并加载，不再跳转订阅页。
         SitePickerDialog(
             vm = vm,
             sites = sites,
             onDismiss = { showSitePicker = false },
-            onImport = { typed ->
-                // 用户在搜索框里填的订阅地址直接带过去并自动提交，不再要求二次输入。
-                val target = typed.trim()
-                showSitePicker = false
-                if (target.isNotBlank()) {
-                    vm.subscriptionInput = target
-                    vm.subscriptionAutoImport = true
-                }
-                actions.go("subscription")
-            },
         )
     }
 }
@@ -223,9 +218,40 @@ private fun SitePickerDialog(
     vm: AppViewModel,
     sites: List<SiteConfig>,
     onDismiss: () -> Unit,
-    onImport: (String) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    var importing by remember { mutableStateOf(false) }
+    var importMsg by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    // 搜索框内容看起来像订阅地址（含 http 或 .json 等）时，直接在本弹窗导入，
+    // 不再跳转到「订阅与站点」页。普通关键字仍只做站点过滤。
+    fun looksLikeSubscription(s: String): Boolean {
+        val t = s.trim()
+        return t.contains("http", true) || t.contains(".json", true) || t.contains(".txt", true)
+    }
+
+    fun doImport() {
+        val target = query.trim()
+        if (target.isBlank() || importing) return
+        importing = true
+        importMsg = "正在导入订阅…"
+        scope.launch {
+            vm.repo.importSubscription(target).fold(
+                onSuccess = { count ->
+                    importMsg = "已导入 $count 个站点，正在加载内容…"
+                    vm.afterImport()
+                    onDismiss() // 导入成功即关闭弹窗，首页直接显示新站点内容
+                },
+                onFailure = { error ->
+                    importMsg = "导入失败：${error.message ?: "未知错误"}"
+                    importing = false
+                },
+            )
+        }
+    }
+
+    val showImportHint = query.isNotBlank() && looksLikeSubscription(query)
     val filtered = sites.filter {
         query.isBlank() || it.displayName.contains(query, true) || it.api.contains(query, true)
     }.sortedWith(
@@ -234,23 +260,48 @@ private fun SitePickerDialog(
             .thenBy { it.displayName }
     )
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!importing) onDismiss() },
         title = { Text("切换站点（${sites.size} 个）") },
         text = {
             Column {
                 OutlinedTextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = { query = it; if (importMsg.isNotBlank() && !importing) importMsg = "" },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    placeholder = { Text("搜索站点名称或地址") },
+                    placeholder = { Text("搜索站点名称，或粘贴订阅地址") },
                     leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)) },
                     shape = RoundedCornerShape(12.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (showImportHint && !importing) doImport() }),
                 )
+                if (showImportHint) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "检测到订阅地址，将直接导入并加载（无需跳转）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (importMsg.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        importMsg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (importMsg.startsWith("导入失败")) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.primary,
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
                     if (filtered.isEmpty()) {
-                        item { Text("没有匹配的站点", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp)) }
+                        item {
+                            Text(
+                                if (showImportHint) "点下方「导入订阅」即可直接加载此订阅" else "没有匹配的站点",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        }
                     }
                     items(filtered) { site ->
                         val selected = vm.site?.key == site.key
@@ -294,8 +345,18 @@ private fun SitePickerDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-        dismissButton = { TextButton(onClick = { onImport(query) }) { Text("导入订阅") } },
+        confirmButton = { TextButton(onClick = onDismiss, enabled = !importing) { Text("关闭") } },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    if (showImportHint || query.isNotBlank()) doImport()
+                    else importMsg = "请先粘贴订阅地址（http://... 或 .json）"
+                },
+                enabled = !importing,
+            ) {
+                Text(if (importing) "导入中…" else "导入订阅")
+            }
+        },
     )
 }
 
