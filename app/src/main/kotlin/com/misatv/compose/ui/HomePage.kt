@@ -12,21 +12,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.AlertDialog
@@ -55,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.misatv.compose.data.SiteConfig
 import com.misatv.compose.data.Vod
 
 /**
@@ -69,11 +74,12 @@ fun HomePage(vm: AppViewModel) {
     var showFilter by remember { mutableStateOf(false) }
     var selectedFilters by remember { mutableStateOf(emptyMap<String, String>()) }
     var siteSearch by remember { mutableStateOf("") }
+    var showSitePicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(vm.site?.key, vm.category, vm.page) { vm.loadHome() }
 
     LazyColumn(Modifier.fillMaxSize()) {
-        item { HomeHeader(vm, sites.size, spider.status, siteSearch, { siteSearch = it }, { actions.go("subscription") }) }
+        item { HomeHeader(vm, sites.size, spider.status, siteSearch, { siteSearch = it }, { actions.go("subscription") }, { showSitePicker = true }) }
         item { CategoryBar(vm, hasFilters = vm.home.filters.isNotEmpty(), onFilter = { showFilter = true }) }
         when {
             vm.homeLoading -> item {
@@ -92,6 +98,7 @@ fun HomePage(vm: AppViewModel) {
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(onClick = { vm.loadHome() }) { Text("重试") }
+                        OutlinedButton(onClick = { showSitePicker = true }) { Text("切换站点") }
                         OutlinedButton(onClick = { actions.go("settings") }) { Text("去设置") }
                     }
                 }
@@ -116,7 +123,7 @@ fun HomePage(vm: AppViewModel) {
                         contentPadding = PaddingValues(horizontal = 28.dp, vertical = 4.dp),
                         userScrollEnabled = false,
                     ) {
-                        items(vm.home.items) { vod ->
+                        gridItems(vm.home.items) { vod ->
                             PosterCard(
                                 vod = vod,
                                 modifier = Modifier.fillMaxWidth(),
@@ -161,6 +168,97 @@ fun HomePage(vm: AppViewModel) {
             dismissButton = { TextButton(onClick = { selectedFilters = emptyMap(); showFilter = false }) { Text("清空") } },
         )
     }
+
+    if (showSitePicker) {
+        SitePickerDialog(
+            vm = vm,
+            sites = sites,
+            onDismiss = { showSitePicker = false },
+            onImport = { showSitePicker = false; actions.go("subscription") },
+        )
+    }
+}
+
+/** 站点选择器：列出全部已导入站点，标注加固壳/http 类型，可搜索，点击即切换并刷新首页。 */
+@Composable
+private fun SitePickerDialog(
+    vm: AppViewModel,
+    sites: List<SiteConfig>,
+    onDismiss: () -> Unit,
+    onImport: () -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = sites.filter {
+        query.isBlank() || it.displayName.contains(query, true) || it.api.contains(query, true)
+    }.sortedWith(
+        // HTTP 站点可直接加载，优先展示；加固壳（csp_）需 JAR，排后面。
+        compareByDescending<SiteConfig> { it.api.startsWith("http") }
+            .thenBy { it.displayName }
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("切换站点（${sites.size} 个）") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("搜索站点名称或地址") },
+                    leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)) },
+                    shape = RoundedCornerShape(12.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                    if (filtered.isEmpty()) {
+                        item { Text("没有匹配的站点", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp)) }
+                    }
+                    items(filtered) { site ->
+                        val selected = vm.site?.key == site.key
+                        val isCsp = site.api.startsWith("csp_")
+                        val isHttp = site.api.startsWith("http")
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                .clickable {
+                                    vm.switchSite(site)
+                                    onDismiss()
+                                },
+                        ) {
+                            Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    if (isHttp) Icons.Default.Language else Icons.Default.Dns,
+                                    null,
+                                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(site.displayName, fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                                        fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        when {
+                                            isCsp -> "加固壳 · 需加载 JAR"
+                                            isHttp -> "HTTP · ${site.api.removePrefix("http://").removePrefix("https://").take(36)}"
+                                            else -> site.api.take(36)
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (selected) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        dismissButton = { TextButton(onClick = onImport) { Text("导入订阅") } },
+    )
 }
 
 /** 首页头部：品牌行（保留上游结构，TV 版无随包图标 → 用图形占位）+ 站点行。 */
@@ -172,6 +270,7 @@ private fun HomeHeader(
     siteSearch: String,
     onSiteSearch: (String) -> Unit,
     onImport: () -> Unit,
+    onPickSite: () -> Unit,
 ) {
     val site = vm.site
     Column(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 12.dp)) {
@@ -192,7 +291,7 @@ private fun HomeHeader(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                    modifier = Modifier.clickable { /* 站点选择：设置页站点管理 */ }.widthIn(min = 120.dp),
+                    modifier = Modifier.clickable(onClick = onPickSite).widthIn(min = 120.dp),
                 ) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Dns, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
