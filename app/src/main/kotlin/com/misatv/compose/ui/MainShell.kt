@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -134,7 +133,9 @@ fun MainShell(vm: AppViewModel) {
                     if (navVisible) GlassNavBar(inner, vm.navSize)
                 },
             ) { padding ->
-                NavHost(inner, startDestination = "home", modifier = Modifier.padding(padding).statusBarsPadding()) {
+                // 注意：Scaffold 的 padding 顶部已包含 statusBars，不要再叠加 statusBarsPadding，
+                // 否则主页顶部出现大片空白（用户截图反馈）。
+                NavHost(inner, startDestination = "home", modifier = Modifier.padding(padding)) {
                     composable("home") { HomePage(vm) }
                     composable("search") { SearchPage(vm) }
                     composable("live") { LivePage(vm) }

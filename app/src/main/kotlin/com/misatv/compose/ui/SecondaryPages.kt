@@ -70,7 +70,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -535,8 +534,8 @@ fun DavBrowsePage() {
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun SubscriptionPage(vm: AppViewModel) {
-    // rememberSaveable：输入法弹出/配置变化导致重组时保留已输入内容，避免"输一次就没了"。
-    var url by rememberSaveable { mutableStateOf(vm.repo.prefs.subscriptionUrl) }
+    // 输入状态提升到 VM：从主页站点胶囊/设置页任一入口进入都不丢失（修复"要输两遍"）。
+    var url by vm::subscriptionInput
     var message by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
     val spider by vm.repo.spiderState.collectAsState()

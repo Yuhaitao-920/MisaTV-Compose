@@ -53,7 +53,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,8 +70,9 @@ fun SettingsPage(vm: AppViewModel) {
     val actions = LocalAppActions.current
     val prefs = vm.repo.prefs
     val spider by vm.repo.spiderState.collectAsState()
-    // rememberSaveable + 不在 onValueChange 里 trim：避免输入法逐字输入时被改写导致"要输两遍"。
-    var url by rememberSaveable { mutableStateOf(prefs.subscriptionUrl) }
+    // 输入状态提升到 VM：从主页站点胶囊/设置页任一入口进入都不丢失（修复"要输两遍"）；
+    // 且不在 onValueChange 里 trim，避免输入法逐字输入时被改写。
+    var url by vm::subscriptionInput
     var page by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     var importing by remember { mutableStateOf(false) }
