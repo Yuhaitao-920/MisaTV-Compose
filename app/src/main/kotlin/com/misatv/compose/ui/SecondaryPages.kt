@@ -741,7 +741,9 @@ private data class DriveCfg(
 private val driveConfigs = mapOf(
     "quark" to DriveCfg("夸克", "https://pan.quark.cn/login", "https://pan.quark.cn",
         listOf("__puus", "__pus", "__puuk", "__pusd"),
-        isolate = true, loginSelectors = listOf(".first-screen .right", ".login-component"), hideSelectors = listOf(".feature-screen")),
+        // 对齐上游：.right 是空容器，登录卡片由 JS 异步注入；必须用 #登录账号（= .first-screen）兜底，
+        // 否则命中空 .right 后会把全页裁成空白。
+        isolate = true, loginSelectors = listOf(".first-screen .right", ".login-component", "#登录账号"), hideSelectors = listOf(".feature-screen")),
     "uc" to DriveCfg("UC", "https://drive.uc.cn/", "https://drive.uc.cn",
         listOf("PUVID", "__puus", "__pus", "drive_uc"),
         isolate = true, loginSelectors = listOf(".login-component-modal"), hideSelectors = listOf(".rights-list", ".modal-left", ".header-wrap"),
@@ -804,12 +806,31 @@ private fun scanLoginJs(cfg: DriveCfg): String {
               return /login|qrcode|qr|code|account|passport|tab|sms|phone/i.test(hint);
             }
 
+            // 关键：选择器可能命中「空容器」（如夸克 .first-screen .right 在 JS 注入前是空 div），
+            // 若直接裁剪会把整页隐藏成白屏。这里挑「有实际内容」的候选：可见尺寸 + 文本或表单/画布。
+            function hasContent(el) {
+              if (!el) return false;
+              var r = el.getBoundingClientRect();
+              if (r.width < 40 || r.height < 40) return false;
+              var txt = (el.innerText || el.textContent || '').replace(/\s/g, '');
+              if (txt.length >= 2) return true;
+              return !!el.querySelector('input,form,canvas,iframe,img,button,[class*=qr],[id*=qr],[class*=code]');
+            }
             var target = null;
             var selectors = cfg.login || [];
-            for (var i = 0; i < selectors.length && !target; i++) {
-              try { target = document.querySelector(selectors[i]); } catch (e) {}
+            for (var i = 0; i < selectors.length; i++) {
+              var cand = null;
+              try { cand = document.querySelector(selectors[i]); } catch (e) {}
+              if (!cand) continue;
+              if (hasContent(cand)) { target = cand; break; }
+              // 空容器留作后备：所有选择器都没内容时用它，至少不会白屏。
+              if (!target) target = cand;
             }
-            if (!target) return;
+            if (!target || !hasContent(target)) return;
+
+            // 已经裁剪过就不再重复执行，避免多次注入叠加把内容隐藏掉。
+            if (window.__misatv_isolated) return;
+            window.__misatv_isolated = true;
 
             // 自下而上，把每个祖先容器里「通往登录卡片」以外的兄弟节点隐藏掉。
             var chain = [];
