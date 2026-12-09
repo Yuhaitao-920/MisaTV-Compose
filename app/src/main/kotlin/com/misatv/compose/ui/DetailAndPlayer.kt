@@ -17,7 +17,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.ui.input.pointer.awaitPointerEvent
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -607,29 +606,38 @@ fun PlayerPage(vm: AppViewModel) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(fmtTime(position), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
                         Spacer(Modifier.width(10.dp))
-                        Slider(
-                            value = if (duration > 0) position.coerceAtMost(duration).toFloat() else 0f,
-                            onValueChange = { player.seekTo(it.toLong()) },
-                            valueRange = 0f..(duration.takeIf { it > 0 } ?: 1).toFloat(),
-                            track = { state ->
-                                androidx.compose.material3.Track(
-                                    modifier = Modifier.height(3.dp),
-                                    sliderState = state,
-                                    colors = androidx.compose.material3.SliderDefaults.colors(
-                                        activeTrackColor = Color.White,
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.24f),
-                                    ),
-                                )
-                            },
-                            thumb = { state ->
-                                androidx.compose.material3.Thumb(
-                                    modifier = Modifier.size(12.dp),
-                                    sliderState = state,
-                                    colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = Color.White),
-                                )
-                            },
-                            modifier = Modifier.weight(1f).height(20.dp),
-                        )
+                        // 自绘细进度条：轨道 3dp、拖动 seek，避免 Slider 默认轨道过粗。
+                        Box(
+                            Modifier.weight(1f).height(20.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color.White.copy(alpha = 0.24f))
+                                .pointerInput(duration) {
+                                    fun seekAt(x: Float) {
+                                        val w = size.width
+                                        if (duration <= 0 || w <= 0) return
+                                        val pos = (x / w).coerceIn(0f, 1f) * duration
+                                        player.seekTo(pos.toLong())
+                                    }
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown()
+                                        seekAt(down.position.x)
+                                        down.consume()
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!change.pressed) break
+                                            seekAt(change.position.x)
+                                            change.consume()
+                                        }
+                                    }
+                                },
+                        ) {
+                            val frac = if (duration > 0) (position.coerceIn(0, duration).toFloat() / duration) else 0f
+                            Box(
+                                Modifier.fillMaxHeight().fillMaxWidth(frac)
+                                    .background(Color.White)
+                            )
+                        }
                         Spacer(Modifier.width(10.dp))
                         Text(fmtTime(duration), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
                     }
