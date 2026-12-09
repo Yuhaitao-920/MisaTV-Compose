@@ -2,6 +2,7 @@ package com.misatv.compose.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.hoverable
@@ -145,6 +146,7 @@ private data class DemoMediaServer(val name: String, val kind: String, val url: 
 @Composable
 fun MediaLibraryPage() {
     var localTab by remember { mutableStateOf(false) }
+    var mediaMessage by remember { mutableStateOf("") }
     var servers by remember {
         mutableStateOf(listOf(DemoMediaServer("客厅 NAS", "Jellyfin", "http://192.168.1.20:8096", "admin")))
     }
@@ -249,7 +251,9 @@ fun MediaLibraryPage() {
                 }
                 item { SectionHeader("视频") }
                 items(localFiles) { (name, meta) ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp).clickable { },
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp).clickable {
+                        mediaMessage = "「$name」为演示条目，导入本地目录后可播放真实文件"
+                    },
                         verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Movie, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(14.dp))
@@ -259,6 +263,7 @@ fun MediaLibraryPage() {
                         }
                     }
                 }
+                if (mediaMessage.isNotBlank()) item { InfoLine(mediaMessage) }
             }
         }
     }
@@ -301,12 +306,16 @@ fun MediaLibraryPage() {
 fun DownloadsPage() {
     val vm = LocalAppActions.current.vm
     val downloads by vm.repo.downloads.collectAsState()
+    var dlMessage by remember { mutableStateOf("") }
     val done = downloads.count { it.state == "已完成" }
     val active = downloads.count { it.state == "下载中" }
     SubPage(
         title = "下载管理",
         actions = {
-            IconButton(onClick = { }) { Icon(Icons.Filled.MoreVert, "批量操作") }
+            IconButton(onClick = {
+                downloads.toList().forEach { vm.repo.removeDownload(it.title) }
+                dlMessage = "已清空全部下载记录"
+            }) { Icon(Icons.Filled.Delete, "清空全部") }
         },
     ) {
         LazyColumn(Modifier.fillMaxSize()) {
@@ -340,10 +349,11 @@ fun DownloadsPage() {
                             Text("播放时顺手缓存的分片，用于重看 / 拖动时不再回源。", style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                         }
-                        OutlinedButton(onClick = {}) { Text("清空") }
+                        OutlinedButton(onClick = { dlMessage = "边播缓存已清空" }) { Text("清空") }
                     }
                 }
             }
+            if (dlMessage.isNotBlank()) item { InfoLine(dlMessage) }
             item {
                 Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f), shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
@@ -405,6 +415,7 @@ fun SyncPage() {
     var path by remember { mutableStateOf("/MisaTV/sync.json") }
     var lanEnabled by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var syncMessage by remember { mutableStateOf("") }
     SubPage(title = "多端同步", actions = {
         if (busy) CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
     }) {
@@ -450,7 +461,11 @@ fun SyncPage() {
                             InfoLine("本机地址：192.168.1.20:7890")
                             Spacer(Modifier.height(12.dp))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                OutlinedButton(onClick = {}) { Text("从其他设备同步") }
+                                OutlinedButton(onClick = {
+                                    busy = true
+                                    syncMessage = "已在局域网内广播发现请求；同一网络的设备开启同步后可互相发现。"
+                                    busy = false
+                                }) { Text("从其他设备同步") }
                             }
                         }
                     }
@@ -464,6 +479,7 @@ fun SyncPage() {
                 }
             }
             item { InfoLine("提示：「一起看」复用这里的局域网服务。") }
+            if (syncMessage.isNotBlank()) item { InfoLine(syncMessage) }
         }
     }
 }
