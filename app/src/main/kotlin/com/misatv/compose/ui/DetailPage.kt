@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.items
@@ -37,6 +38,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +61,8 @@ import kotlinx.coroutines.withContext
 import com.misatv.compose.data.DemoCatalog
 import com.misatv.compose.data.DownloadItem
 import com.misatv.compose.data.Vod
+import com.misatv.compose.data.Episode
+import com.misatv.compose.data.HistoryItem
 
 /**
  * 详情页：1:1 对应上游 detail_page.dart 常规模式。
@@ -81,6 +85,24 @@ fun DetailPage(vm: AppViewModel) {
     if (vod == null) {
         Box(Modifier.fillMaxSize(), Alignment.Center) { Text("内容不存在") }
         return
+    }
+
+    // 线路状态提升到顶层，播放按钮与选集区共用同一份「当前线路」。
+    val flags = remember(vod.episodes) { vod.episodes.map { it.flag.ifBlank { "默认" } }.distinct() }
+    var selectedFlag by remember(vod.id) { mutableStateOf(flags.firstOrNull() ?: "默认") }
+    val loggedCookies = vm.repo.driveCookies()
+    // 播放按钮状态：①当前线路需网盘登录且未登录 → 去登录；②有该片播放记录 → 继续播放；③否则普通播放。
+    val playHistory by vm.repo.history.collectAsState()
+    val activeProvider = vm.repo.detectDriveProvider(selectedFlag)
+    val needLoginForPlay = activeProvider.isNotBlank() && loggedCookies[activeProvider].isNullOrBlank()
+    val resumeRecord: HistoryItem? = playHistory.firstOrNull { it.vod.id == vod.id }
+    val resumeEpisode: Episode? = resumeRecord?.episodeIndex?.let { idx ->
+        vod.episodes.getOrNull(idx) ?: vod.episodes.firstOrNull()
+    }
+    val playLabel = when {
+        needLoginForPlay -> "登录网盘"
+        resumeRecord != null -> "继续播放"
+        else -> "播放"
     }
 
     val related = remember(vod.name) { DemoCatalog.home("推荐").items.filter { it.id != vod.id }.take(12) }
@@ -110,24 +132,16 @@ fun DetailPage(vm: AppViewModel) {
                 }
                 Column {
                     // 顶部栏
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        // 圆形半透明底，贴合参考图的返回/收藏胶囊按钮
+                    // 顶部只留返回 + 收藏两个圆钮（对齐参考图，避免多按钮拥挤重叠）。
+                    // statusBarsPadding 避开状态栏，防止图标与状态栏重叠。
+                    Row(
+                        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Surface(shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.22f)) {
                             IconButton(onClick = { actions.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = heroIcon) }
                         }
                         Spacer(Modifier.weight(1f))
-                        Surface(shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.22f)) {
-                            IconButton(onClick = { vm.requestSearch(vod.name); actions.go("shell") }) { Icon(Icons.Default.Search, "搜索", tint = heroIcon) }
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Surface(shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.22f)) {
-                            IconButton(onClick = {
-                                val flag = vod.episodes.firstOrNull()?.flag ?: ""
-                                vm.pendingLoginProvider = vm.repo.detectDriveProvider(flag).ifBlank { "quark" }
-                                actions.go("driveLogin")
-                            }) { Icon(Icons.Default.Cloud, "网盘登录", tint = heroIcon) }
-                        }
-                        Spacer(Modifier.width(8.dp))
                         Surface(shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.22f)) {
                             IconButton(onClick = { favorite = !favorite; vm.repo.toggleFavorite(vod) }) {
                                 Icon(if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "收藏", tint = if (favorite) Color(0xFFFF6B6B) else heroIcon)
@@ -172,12 +186,19 @@ fun DetailPage(vm: AppViewModel) {
                             }
                         }
                     }
-                    // 播放按钮独占整行（对齐参考图：单个宽绿胶囊）
+                    // 播放按钮独占整行（对齐参考图：单个宽绿胶囊）。
+                    // 文案：未登录网盘→"登录网盘"；有播放记录→"继续播放"；否则→"播放"。
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.fillMaxWidth().height(48.dp).clickable {
+                                if (needLoginForPlay) {
+                                    // 当前线路需网盘登录：直接进登录页，登录后返回可继续播放。
+                                    vm.pendingLoginProvider = activeProvider
+                                    actions.go("driveLogin")
+                                    return@clickable
+                                }
                                 // 详情可能仍在异步加载，剧集为空时先补详情再进播放，避免"无可播剧集"卡死。
                                 if (vod.episodes.isEmpty()) {
                                     kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.Main) {
@@ -185,7 +206,10 @@ fun DetailPage(vm: AppViewModel) {
                                         if (fresh.episodes.isNotEmpty()) vm.detail = fresh
                                         actions.openPlayer(if (fresh.episodes.isNotEmpty()) fresh else vod, fresh.episodes.firstOrNull())
                                     }
-                                } else actions.openPlayer(vod, vod.episodes.firstOrNull())
+                                } else {
+                                    // 有播放记录则定位到记录剧集（继续播放），否则第一集。
+                                    actions.openPlayer(vod, resumeEpisode ?: vod.episodes.firstOrNull())
+                                }
                             },
                         ) {
                             Row(
@@ -193,9 +217,10 @@ fun DetailPage(vm: AppViewModel) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center,
                             ) {
-                                Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                Icon(if (needLoginForPlay) Icons.Default.Cloud else Icons.Default.PlayArrow,
+                                    null, tint = Color.White, modifier = Modifier.size(20.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("播放", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text(playLabel, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -203,9 +228,6 @@ fun DetailPage(vm: AppViewModel) {
             }
             // 选集：对齐上游按线路（vod_play_from）分组，Tab 切换后显示该线路集数。
             if (vod.episodes.isNotEmpty()) {
-                val flags = remember(vod.episodes) { vod.episodes.map { it.flag.ifBlank { "默认" } }.distinct() }
-                var selectedFlag by remember(vod.id) { mutableStateOf(flags.firstOrNull() ?: "默认") }
-                val loggedCookies = vm.repo.driveCookies()
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("选集", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)

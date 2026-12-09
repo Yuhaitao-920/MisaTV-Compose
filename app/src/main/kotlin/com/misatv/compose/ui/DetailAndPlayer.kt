@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.input.pointer.awaitPointerEvent
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -240,6 +241,7 @@ private fun SeekHud(visible: Boolean, timeMs: Long, deltaMs: Long) {
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerPage(vm: AppViewModel) {
     val actions = LocalAppActions.current
@@ -470,31 +472,41 @@ fun PlayerPage(vm: AppViewModel) {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var totalDx = 0f
                     var totalDy = 0f
-                    var isDrag = false
-                    var up = waitForUpOrCancellation()
-                    if (up == null) return@awaitEachGesture
-                    totalDx = up.position.x - down.position.x
-                    totalDy = up.position.y - down.position.y
-                    when {
-                        abs(totalDx) > 24f && abs(totalDx) > abs(totalDy) -> {
-                            val delta = totalDx.toLong() * 40L
-                            seekBy(delta)
-                            seekPreview = delta
-                            seekHudVisible = true
-                        }
-                        abs(totalDy) > 24f -> {
-                            changeVolume(volume - totalDy / 400f)
-                        }
-                        else -> {
-                            val now = android.os.SystemClock.elapsedRealtime()
-                            if (now - lastTap < 300L) {
-                                toggleFullscreen()
-                                lastTap = 0L
-                            } else {
-                                lastTap = now
-                                controls = !controls
+                    var mode = 0 // 0=未定 1=横向seek 2=纵向音量
+                    var lastX = down.position.x
+                    var lastY = down.position.y
+                    // 实时跟踪手指：拖动过程中即时调音量/快进，并显示 HUD。
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            // 抬手：未进入拖动模式则视为点击（单击显隐控制栏 / 双击全屏）
+                            if (mode == 0) {
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastTap < 300L) { toggleFullscreen(); lastTap = 0L }
+                                else { lastTap = now; controls = !controls }
                             }
+                            break
                         }
+                        val dx = change.position.x - lastX
+                        val dy = change.position.y - lastY
+                        totalDx = change.position.x - down.position.x
+                        totalDy = change.position.y - down.position.y
+                        if (mode == 0) {
+                            if (kotlin.math.abs(totalDx) > 20f && kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy)) mode = 1
+                            else if (kotlin.math.abs(totalDy) > 20f) mode = 2
+                        }
+                        when (mode) {
+                            1 -> {
+                                seekBy(dx.toLong() * 40L)
+                                seekPreview = totalDx.toLong() * 40L
+                                seekHudVisible = true
+                            }
+                            2 -> changeVolume(volume - dy / 320f)
+                        }
+                        lastX = change.position.x
+                        lastY = change.position.y
+                        change.consume()
                     }
                 }
             },
@@ -599,12 +611,24 @@ fun PlayerPage(vm: AppViewModel) {
                             value = if (duration > 0) position.coerceAtMost(duration).toFloat() else 0f,
                             onValueChange = { player.seekTo(it.toLong()) },
                             valueRange = 0f..(duration.takeIf { it > 0 } ?: 1).toFloat(),
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = Color.White,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.24f),
-                            ),
-                            modifier = Modifier.weight(1f).height(6.dp),
+                            track = { state ->
+                                androidx.compose.material3.Track(
+                                    modifier = Modifier.height(3.dp),
+                                    sliderState = state,
+                                    colors = androidx.compose.material3.SliderDefaults.colors(
+                                        activeTrackColor = Color.White,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.24f),
+                                    ),
+                                )
+                            },
+                            thumb = { state ->
+                                androidx.compose.material3.Thumb(
+                                    modifier = Modifier.size(12.dp),
+                                    sliderState = state,
+                                    colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = Color.White),
+                                )
+                            },
+                            modifier = Modifier.weight(1f).height(20.dp),
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(fmtTime(duration), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
@@ -952,15 +976,38 @@ fun LivePlayerPage(vm: AppViewModel) {
                 }
             },
             modifier = Modifier.fillMaxSize().pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { controls = !controls },
-                    onDoubleTap = {
-                        val win = (context as? Activity)?.window ?: return@detectTapGestures
-                        val p = win.attributes
-                        p.flags = p.flags xor WindowManager.LayoutParams.FLAG_FULLSCREEN
-                        win.attributes = p
-                    },
-                )
+                var lastTap = 0L
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var totalDy = 0f
+                    var mode = 0 // 0=未定 2=纵向音量
+                    var lastY = down.position.y
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (mode == 0) {
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastTap < 300L) {
+                                    val win = (context as? Activity)?.window
+                                    if (win != null) {
+                                        val p = win.attributes
+                                        p.flags = p.flags xor WindowManager.LayoutParams.FLAG_FULLSCREEN
+                                        win.attributes = p
+                                    }
+                                    lastTap = 0L
+                                } else { lastTap = now; controls = !controls }
+                            }
+                            break
+                        }
+                        val dy = change.position.y - lastY
+                        totalDy = change.position.y - down.position.y
+                        if (mode == 0 && kotlin.math.abs(totalDy) > 20f) mode = 2
+                        if (mode == 2) changeVolume(volume - dy / 320f)
+                        lastY = change.position.y
+                        change.consume()
+                    }
+                }
             },
         )
 
