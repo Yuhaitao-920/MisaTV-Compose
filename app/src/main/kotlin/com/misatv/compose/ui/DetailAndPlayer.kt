@@ -296,7 +296,7 @@ fun PlayerPage(vm: AppViewModel) {
 
     // 加载播放地址。key 加入剧集数：用户点播放过早时详情仍在异步加载（episodes=0），
     // 详情返回后剧集数变化会重新触发本 effect，避免错误状态卡死。
-    LaunchedEffect(episode, vod?.id, vod?.episodes?.size) {
+    LaunchedEffect(episode, vod?.id, vod?.episodes?.size, vm.playRetryTick) {
         var current = vod ?: return@LaunchedEffect
         // 关键修复：剧集为空时，主动等待详情加载完成（日志证实 episodes=0 早于 detail 结果返回）。
         if (current.episodes.isEmpty() && current.siteKey.isNotBlank()) {
@@ -327,7 +327,9 @@ fun PlayerPage(vm: AppViewModel) {
                 "bili" -> "哔哩哔哩"; "thunder" -> "迅雷"; "guangya" -> "光鸭"; else -> outcome.needLogin
             }
             vm.pendingLoginProvider = outcome.needLogin
-            error = "线路「${ep.flag.ifBlank { "默认" }}」需要先登录${providerName}。\n请登录后再点重试。"
+            error = "线路「${ep.flag.ifBlank { "默认" }}」需要先登录${providerName}，已为你打开登录页；登录成功后会自动继续播放。"
+            // 关键修复：加固壳明确返回 needLogin 时直接跳转网盘登录页，不再只显示文案让用户自己找入口。
+            actions.go("driveLogin")
         } else {
             val isDemo = current.siteKey.isBlank() || current.id.startsWith("demo")
             error = if (isDemo) "演示条目没有真实播放地址，导入订阅后即可播放。"

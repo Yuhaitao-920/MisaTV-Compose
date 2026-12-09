@@ -94,6 +94,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var pendingSearch: String? by mutableStateOf(null)
     /** 取链时发现需要登录的网盘 provider（如 quark），由播放页设置、登录页消费。 */
     var pendingLoginProvider: String by mutableStateOf("")
+
+    /** 网盘登录成功后自增，触发播放器重新解析播放地址（此时 Cookie 已注入加固壳）。 */
+    var playRetryTick: Int by mutableStateOf(0)
     /**
      * 订阅地址输入框内容提升到 VM：无论从主页站点胶囊/设置页哪个入口进入，
      * 导航重建或输入法弹出都不会丢失已输入内容（修复"要输两遍"）。

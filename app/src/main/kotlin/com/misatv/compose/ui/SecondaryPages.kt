@@ -740,7 +740,7 @@ private val driveConfigs = mapOf(
  * 注入官方登录页的 JS：切到扫码登录 tab、隐藏宣传 banner/广告，把二维码放大居中。
  * 兼容夸克/UC/百度/115/B站等常见登录页 DOM；找不到对应元素时无害跳过。
  */
-private fun scanLoginJs(key: String): String {
+private fun scanLoginJs(key: String, allowClick: Boolean = true): String {
     // 各站点「扫码登录」入口文案；夸克/UC 首页需先点「登录」打开面板。
     val scanWords = listOf("扫码登录", "二维码登录", "扫码")
     val wordsJson = scanWords.joinToString(",") { "\"$it\"" }
@@ -760,25 +760,33 @@ private fun scanLoginJs(key: String): String {
             }
             return false;
           }
-          // 1) 夸克/UC/115 首页需先点「登录」打开登录面板
-          ${if (needOpenLogin) "clickByText(['登录','立即登录','登陆'], true);" else ""}
-          // 2) 再点「扫码登录」tab（异步面板，可能需二次触发）
-          clickByText([$wordsJson], false);
-          // 3) 注入样式：隐藏宣传/广告/头部 banner，主体留白，二维码放大居中
+          // 1) 点击「登录/扫码登录」只做一次：重复点击会刷新二维码，导致正在扫的码失效。
+          if ($allowClick && !window.__misatv_qr_clicked) {
+            ${if (needOpenLogin) "clickByText(['登录','立即登录','登陆'], true);" else ""}
+            if (clickByText([$wordsJson], false)) window.__misatv_qr_clicked = true;
+          }
+          // 2) 注入样式：隐藏宣传/广告 banner，主体留白
           var css = ''
             + 'header,.header,#header,.top-banner,.banner,.promo,.advert,.ad-banner,.guide-banner{display:none!important;}'
             + 'body{background:#fff!important;}';
           var st = document.getElementById('_misatv_login_style');
           if (!st) { st = document.createElement('style'); st.id='_misatv_login_style'; document.head.appendChild(st); }
           st.innerHTML = css;
-          // 4) 找到二维码图片/canvas，放大并居中显示
+          // 3) 二维码放大居中：保持正方形（宽高等比）+ 白色留白，确保扫码器可识别。
           var qr = document.querySelector('canvas,img[src*="qrcode"],img[src*="qr"],img[src*="qr_code"],.qrcode img,.qr-code img,img[alt*="二维码"]');
           if (qr) {
-            qr.style.maxWidth='min(78vw,440px)';
-            qr.style.width='min(78vw,440px)';
-            qr.style.height='auto';
-            qr.style.margin='20px auto';
-            qr.style.display='block';
+            var box = Math.min(window.innerWidth * 0.82, 460);
+            qr.style.width = box + 'px';
+            qr.style.height = box + 'px';
+            qr.style.maxWidth = 'none';
+            qr.style.objectFit = 'contain';
+            qr.style.background = '#fff';
+            qr.style.padding = '10px';
+            qr.style.boxSizing = 'border-box';
+            qr.style.margin = '16px auto';
+            qr.style.display = 'block';
+            var p = qr.parentElement;
+            if (p) { p.style.background = '#fff'; p.style.textAlign = 'center'; }
             qr.scrollIntoView({block:'center'});
           }
         })();
@@ -796,6 +804,7 @@ fun DriveLoginPage() {
     var manualCookie by remember { mutableStateOf("") }
     var polling by remember { mutableStateOf(true) }
     val saved = vm.repo.driveCookies()
+    val loginScope = rememberCoroutineScope()
 
     // 定时轮询 WebView Cookie， detects 登录成功后自动注入加固壳。
     LaunchedEffect(selected, polling) {
@@ -816,8 +825,11 @@ fun DriveLoginPage() {
             if (logged) {
                 vm.repo.saveDriveCookie(selected, raw)
                 vm.pendingLoginProvider = ""
-                message = "✅ ${cfg.name}登录成功，Cookie 已注入加固壳。返回播放器点「重试」即可播放。"
+                vm.playRetryTick++ // 触发播放器重新解析播放地址，实现登录后自动续播
+                message = "✅ ${cfg.name}登录成功，正在返回继续播放…"
                 polling = false
+                kotlinx.coroutines.delay(700)
+                actions.back()
             }
         }
     }
@@ -871,8 +883,13 @@ fun DriveLoginPage() {
                     if (manualCookie.isBlank()) { message = "请先粘贴 Cookie"; return@Button }
                     vm.repo.saveDriveCookie(selected, manualCookie)
                     vm.pendingLoginProvider = ""
+                    vm.playRetryTick++
                     polling = false
-                    message = "✅ ${cfg.name} Cookie 已保存并注入，返回播放器点「重试」即可播放。"
+                    message = "✅ ${cfg.name} Cookie 已保存并注入，正在返回继续播放…"
+                    loginScope.launch {
+                        kotlinx.coroutines.delay(700)
+                        actions.back()
+                    }
                 }) { Text("保存 Cookie") }
                 Spacer(Modifier.width(10.dp))
                 if (saved[selected].isNullOrBlank().not()) {
