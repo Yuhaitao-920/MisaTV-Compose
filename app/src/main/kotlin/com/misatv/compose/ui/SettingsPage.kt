@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -65,6 +67,8 @@ fun SettingsPage(vm: AppViewModel) {
     var url by remember { mutableStateOf(prefs.subscriptionUrl) }
     var page by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
+    var showJarDialog by remember { mutableStateOf(false) }
+    var jarInput by remember { mutableStateOf(prefs.spiderArtifact) }
 
     val pages = listOf(
         Triple(Icons.Default.PlaylistAddCheck, "内容", 0),
@@ -140,13 +144,11 @@ fun SettingsPage(vm: AppViewModel) {
                 SettingsCard {
                     SectionHead(Icons.Default.Dns, "站点", "${vm.repo.sites.value.size} 个")
                     SettingItem(Icons.Default.Dns, "管理站点", "查看与切换所有可用站点") { actions.go("siteList") }
-                    SettingItem(Icons.Default.Refresh, "Spider 状态 / 点按加载 JAR", spider.errorMessage ?: spider.status) {
-                        scope.launch {
-                            // 优先用已保存的订阅顶层 JAR；否则用站点自身 token；都没有则尝试从订阅恢复。
-                            val token = vm.repo.prefs.spiderArtifact.takeIf { it.isNotBlank() }
-                                ?: vm.repo.sites.value.firstOrNull()?.spiderToken?.takeIf { it.isNotBlank() }
-                            if (token != null) vm.repo.prepareSpider(token) else vm.repo.ensureSpider()
-                        }
+                    SettingItem(Icons.Default.Refresh, "Spider 状态 / 点按加载 JAR",
+                        "状态：${spider.status}${if (spider.errorMessage.isNullOrBlank()) "" else " · ${spider.errorMessage}"}") {
+                        jarInput = prefs.spiderArtifact.takeIf { it.isNotBlank() }
+                            ?: vm.repo.sites.value.firstOrNull()?.spiderToken.orEmpty()
+                        showJarDialog = true
                     }
                 }
             }
@@ -180,7 +182,7 @@ fun SettingsPage(vm: AppViewModel) {
                 SettingsCard {
                     SectionHead(Icons.Default.PlayArrow, "播放行为")
                     SettingItem(Icons.Default.Tune, "播放器设置", "倍速、画面比例、字幕、手势") { actions.go("playerSettings") }
-                    SwitchItem("沉浸观影模式", "切换到 TV 大屏布局", vm.immersiveMode) { vm.setImmersiveMode(it) }
+                    SwitchItem("沉浸观影模式", "切换到 TV 大屏布局", vm.immersiveMode) { vm.updateImmersiveMode(it) }
                     var danmaku by remember { mutableStateOf(prefs.danmakuEnabled) }
                     SwitchItem("弹幕", "播放页显示弹幕层", danmaku) { danmaku = it; prefs.danmakuEnabled = it }
                 }
@@ -219,6 +221,46 @@ fun SettingsPage(vm: AppViewModel) {
                 }
             }
         }
+    }
+
+    if (showJarDialog) {
+        AlertDialog(
+            onDismissRequest = { showJarDialog = false },
+            title = { Text("加载加固壳 JAR") },
+            text = {
+                Column {
+                    Text("加固壳站点需要 JAR才能解析。可从你的订阅配置里复制 spider/jar 地址粘贴到下方（支持 url;名称;md5 格式）。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = jarInput,
+                        onValueChange = { jarInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("https://example.com/spider.jar") },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text("当前状态：${spider.status}${if (spider.errorMessage.isNullOrBlank()) "" else "\n${spider.errorMessage}"}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f))
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val token = jarInput.trim()
+                    if (token.isNotBlank()) {
+                        prefs.spiderArtifact = token
+                        scope.launch {
+                            vm.repo.prepareSpider(token)
+                            vm.loadHome()
+                        }
+                    }
+                    showJarDialog = false
+                }) { Text("加载并刷新") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showJarDialog = false }) { Text("取消") }
+            },
+        )
     }
 }
 

@@ -29,15 +29,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var homeError: String? by mutableStateOf(null)
 
     // 主题配置提升为 Compose State，改色/改模式即时重组生效（prefs 本身不触发重组）。
-    var seedColor: Int by mutableStateOf(repo.prefs.seedColor)
-    var themeMode: Int by mutableStateOf(repo.prefs.themeMode)
-    var navSize: Int by mutableStateOf(repo.prefs.navSize)
-    var immersiveMode: Boolean by mutableStateOf(repo.prefs.immersiveMode)
+    // 用自定义 setter 的委托：属性赋值同时持久化到 prefs，避免与 by 生成的 setter JVM 签名冲突。
+    var seedColor: Int by androidx.compose.runtime.mutableStateOf(repo.prefs.seedColor)
+    var themeMode: Int by androidx.compose.runtime.mutableStateOf(repo.prefs.themeMode)
+    var navSize: Int by androidx.compose.runtime.mutableStateOf(repo.prefs.navSize)
+    var immersiveMode: Boolean by androidx.compose.runtime.mutableStateOf(repo.prefs.immersiveMode)
 
-    fun setSeedColor(value: Int) { seedColor = value; repo.prefs.seedColor = value }
-    fun setThemeMode(value: Int) { themeMode = value; repo.prefs.themeMode = value }
-    fun setNavSize(value: Int) { navSize = value; repo.prefs.navSize = value }
-    fun setImmersiveMode(value: Boolean) { immersiveMode = value; repo.prefs.immersiveMode = value }
+    fun updateSeedColor(value: Int) { seedColor = value; repo.prefs.seedColor = value }
+    fun updateThemeMode(value: Int) { themeMode = value; repo.prefs.themeMode = value }
+    fun updateNavSize(value: Int) { navSize = value; repo.prefs.navSize = value }
+    fun updateImmersiveMode(value: Boolean) { immersiveMode = value; repo.prefs.immersiveMode = value }
 
     var searchText: String by mutableStateOf("")
     var searchResults: List<Vod> by mutableStateOf(emptyList())
@@ -84,7 +85,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         site = next
         category = "推荐"
         page = 1
-        loadHome()
+        // 不在这里调 loadHome()：HomePage 的 LaunchedEffect 监听 site/category/page 变化，
+        // 会统一触发一次加载，避免双重并发导致 homeLoading 状态竞态。
     }
 
     fun switchCategory(next: String) {
