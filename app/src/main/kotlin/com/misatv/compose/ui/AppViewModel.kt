@@ -27,6 +27,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var home: HomeResult by mutableStateOf(DemoCatalog.home("推荐"))
     var homeLoading: Boolean by mutableStateOf(false)
     var homeError: String? by mutableStateOf(null)
+    /** 加固壳 JAR 初始化期间为 true：此时壳会弹本地代理提示，隐藏状态栏避免重叠。 */
+    var spiderBusy: Boolean by mutableStateOf(false)
 
     // 主题配置提升为 Compose State，改色/改模式即时重组生效（prefs 本身不触发重组）。
     // 用自定义 setter 的委托：属性赋值同时持久化到 prefs，避免与 by 生成的 setter JVM 签名冲突。
@@ -76,9 +78,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         site = repo.sites.value.firstOrNull()
         // 冷启动自动恢复加固壳 JAR（内存态丢失），恢复完成后再加载首页。
         viewModelScope.launch {
-            repo.ensureSpider()
+            spiderBusy = true
+            runCatching { repo.ensureSpider() }
+            spiderBusy = false
             loadHome()
         }
+    }
+
+    /** 设置页手动加载 JAR：统一在这里管理忙碌状态与刷新，避免 UI 直接调 repo。 */
+    fun loadSpider(token: String) = viewModelScope.launch {
+        spiderBusy = true
+        runCatching { repo.prepareSpider(token) }
+        spiderBusy = false
+        loadHome()
     }
 
     fun switchSite(next: SiteConfig?) {

@@ -249,10 +249,7 @@ fun SettingsPage(vm: AppViewModel) {
                     val token = jarInput.trim()
                     if (token.isNotBlank()) {
                         prefs.spiderArtifact = token
-                        scope.launch {
-                            vm.repo.prepareSpider(token)
-                            vm.loadHome()
-                        }
+                        vm.loadSpider(token)
                     }
                     showJarDialog = false
                 }) { Text("加载并刷新") }

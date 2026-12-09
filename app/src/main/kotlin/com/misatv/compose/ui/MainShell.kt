@@ -1,5 +1,6 @@
 package com.misatv.compose.ui
 
+import android.app.Activity
 import androidx.compose.animation.core.EaseOutBack
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -66,6 +68,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.delay
 
 private data class Tab(
@@ -97,6 +102,20 @@ fun MainShell(vm: AppViewModel) {
             delay(1600)
             navVisible = false
         } else navVisible = true
+    }
+
+    // 加固壳 JAR 初始化时，壳自己会弹一个覆盖状态栏的"正在初始化本地代理"提示条。
+    // 该提示来自第三方 JAR、无法通过 Compose 布局移动；这里在它出现期间隐藏状态栏，
+    // 避免时间/电量被半透明提示条盖住，初始化结束后立即恢复。
+    val view = LocalView.current
+    LaunchedEffect(vm.spiderBusy) {
+        val activity = view.context as? Activity ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(activity.window, view)
+        if (vm.spiderBusy) {
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.statusBars())
+        }
     }
 
     val dark = !MaterialTheme.colorScheme.isLightCompat

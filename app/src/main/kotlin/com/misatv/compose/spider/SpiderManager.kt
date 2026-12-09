@@ -115,11 +115,14 @@ class SpiderManager(
                 val optimizedDir = File(context.applicationContext.cacheDir, "spider_dex").apply { mkdirs() }
 
                 val isShell = runCatching { ZipFileProbe.hasClass(file, SHELL_INIT_CLASS) }.getOrDefault(false)
+                // 与上游 SpiderHostPlugin 对齐：把 assets 目录作为 native library 搜索路径。
+                // WexGuard 的 Init.init -> DexNative.<clinit> 会 System.load 解出的 so，
+                // 部分 ROM 上仅靠 TCCL + getResourceAsStream 不够，必须能按库名找到文件。
                 val newLoader: ClassLoader = if (isShell) {
                     ShellSpiderClassLoader(
                         file.absolutePath,
                         optimizedDir.absolutePath,
-                        null,
+                        assetsDir.absolutePath,
                         context.classLoader,
                         jars,
                     )
@@ -127,7 +130,7 @@ class SpiderManager(
                     dalvik.system.DexClassLoader(
                         file.absolutePath,
                         optimizedDir.absolutePath,
-                        null,
+                        assetsDir.absolutePath,
                         context.classLoader,
                     )
                 }
@@ -272,27 +275,43 @@ class SpiderManager(
                 val apiRaw = siteContext.api.orEmpty()
                 val className = apiRaw.removePrefix("csp_").trim()
                 if (className.isEmpty()) return errorResult("站点缺少 spider 类名(api)")
-                val holder = guards.getOrPut(className) {
-                    val prevTccl = Thread.currentThread().contextClassLoader
-                    Thread.currentThread().contextClassLoader = activeLoader
-                    try {
-                        val clazz = Class.forName(className, true, activeLoader)
-                        val obj = clazz.getDeclaredConstructor().newInstance()
-                        // init(Context, ext) — shell spiders read cookies from ext.
+                // 壳 stub 的构造函数会调用 Init.getSpider(类名) 拿真实实现，解包失败时
+                // native 层直接抛 RuntimeException(类名)（例如 "NewDouBanGuard"）。
+                // 这里必须兜住，否则裸异常会冒到 UI 上，只剩一个莫名其妙的类名。
+                val holder = try {
+                    guards.getOrPut(className) {
+                        val prevTccl = Thread.currentThread().contextClassLoader
+                        Thread.currentThread().contextClassLoader = activeLoader
                         try {
-                            clazz.getMethod("init", Context::class.java, String::class.java)
-                                .invoke(obj, context.applicationContext, siteContext.ext)
-                        } catch (_: NoSuchMethodException) {
+                            val clazz = Class.forName(className, true, activeLoader)
+                            val obj = clazz.getDeclaredConstructor().newInstance()
+                            // init(Context, ext) — shell spiders read cookies from ext.
                             try {
-                                clazz.getMethod("init", Context::class.java)
-                                    .invoke(obj, context.applicationContext)
+                                clazz.getMethod("init", Context::class.java, String::class.java)
+                                    .invoke(obj, context.applicationContext, siteContext.ext)
                             } catch (_: NoSuchMethodException) {
+                                try {
+                                    clazz.getMethod("init", Context::class.java)
+                                        .invoke(obj, context.applicationContext)
+                                } catch (_: NoSuchMethodException) {
+                                }
                             }
+                            // 与上游对齐：可选 initApi(SpiderApi)，加固壳真实实现会用它
+                            // 查询本地代理地址/端口，缺失时部分站点的 category 会失败。
+                            try {
+                                val apiCls = Class.forName("com.github.catvod.crawler.SpiderApi", true, activeLoader)
+                                val api = apiCls.getDeclaredConstructor().newInstance()
+                                clazz.getMethod("initApi", apiCls).invoke(obj, api)
+                            } catch (_: Throwable) {
+                            }
+                            GuardHolder(obj, clazz)
+                        } finally {
+                            Thread.currentThread().contextClassLoader = prevTccl
                         }
-                        GuardHolder(obj, clazz)
-                    } finally {
-                        Thread.currentThread().contextClassLoader = prevTccl
                     }
+                } catch (e: Throwable) {
+                    guards.remove(className)
+                    return SpiderCallResult(data = null, errorMessage = errorChain(e))
                 }
                 target = holder.instance
                 guardClass = holder.clazz

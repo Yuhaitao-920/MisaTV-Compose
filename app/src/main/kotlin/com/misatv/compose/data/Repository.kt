@@ -168,7 +168,12 @@ class Repository private constructor(context: Context) {
         if (prefs.remoteSpider && (spiderReady() || token.isNotBlank())) {
             val ctx = SpiderContext(site.api, site.ext, site.type, site.canSearch, site.quickSearch != 0, site.filterable != 0)
             val extra = buildMap { put("tid", category); put("page", page.toString()) }
-            val result = spider.call("category", ctx, extra)
+            // "推荐" 是 UI 展示名，不是站点的分类 ID：必须走 homeContent。
+            // 之前把它当 tid 传给 categoryContent，加固壳会抛异常/返回空。
+            val method = if (category == "推荐" || category.isBlank()) "home" else "category"
+            val result = runCatching { spider.call(method, ctx, extra) }.getOrElse {
+                SpiderCallResult(data = null, errorMessage = it.javaClass.name + ": " + it.message)
+            }
             if (!result.errorMessage.isNullOrBlank()) {
                 spiderError = result.errorMessage
             } else {
@@ -185,7 +190,7 @@ class Repository private constructor(context: Context) {
                 append(site.api)
                 append(if (site.api.contains('?')) '&' else '?')
                 append("ac=list&at=26&pg=").append(page)
-                if (category.isNotBlank()) append("&t=").append(category)
+                if (category.isNotBlank() && category != "推荐") append("&t=").append(category)
             }
             val data = runCatching { Net.get(url) }.getOrNull()
             if (!data.isNullOrBlank()) {
@@ -199,7 +204,7 @@ class Repository private constructor(context: Context) {
         throw IllegalStateException(
             buildString {
                 append("站点「${site.name}」没有返回内容")
-                if (!spiderError.isNullOrBlank()) append(" · Spider: $spiderError")
+                if (!spiderError.isNullOrBlank()) append(" · Spider: ${spiderError.take(220)}")
                 else if (site.api.startsWith("csp_")) {
                     append(" · 加固壳 JAR 状态：${st.status}")
                     if (!st.errorMessage.isNullOrBlank()) append("（${st.errorMessage}）")

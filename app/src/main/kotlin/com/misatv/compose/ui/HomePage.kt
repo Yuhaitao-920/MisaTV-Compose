@@ -93,7 +93,7 @@ fun HomePage(vm: AppViewModel) {
                 Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("加载失败：${vm.homeError}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     Spacer(Modifier.height(6.dp))
-                    Text("若使用加固壳站点，请先在「设置 → Spider 状态」点按加载 JAR；或换用普通 http api 的站点。",
+                    Text("若使用加固壳站点，请在「设置 → Spider 状态」确认 JAR 已加载；也可切换普通 http api 站点。",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f))
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
