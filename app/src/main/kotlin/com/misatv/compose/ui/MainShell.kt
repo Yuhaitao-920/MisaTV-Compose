@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -114,7 +115,7 @@ fun MainShell(vm: AppViewModel) {
                     if (navVisible) GlassNavBar(inner, prefs.navSize)
                 },
             ) { padding ->
-                NavHost(inner, startDestination = "home", modifier = Modifier.padding(padding)) {
+                NavHost(inner, startDestination = "home", modifier = Modifier.padding(padding).statusBarsPadding()) {
                     composable("home") { HomePage(vm) }
                     composable("search") { SearchPage(vm) }
                     composable("live") { LivePage(vm) }

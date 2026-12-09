@@ -272,10 +272,12 @@ fun PosterCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        vod.name.take(1),
-                        fontSize = 34.sp,
+                        vod.name.take(6),
+                        fontSize = 26.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White.copy(alpha = 0.75f),
+                        color = Color.White.copy(alpha = 0.88f),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 10.dp),
                     )
                 }
             }

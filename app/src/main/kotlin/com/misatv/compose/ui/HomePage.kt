@@ -94,9 +94,16 @@ fun HomePage(vm: AppViewModel) {
             }
             else -> {
                 item {
+                    // 动态高度：按屏幕宽度估算列数，避免固定 2000dp 在手机上留大片空白
+                    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+                    val availW = cfg.screenWidthDp - 56
+                    val cols = maxOf(1, (availW + 14) / 202)
+                    val rows = (vm.home.items.size + cols - 1) / cols
+                    val cardH = 188f / 0.68f + 18f
+                    val gridH = (rows * cardH + 16).dp
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = 188.dp),
-                        modifier = Modifier.fillMaxWidth().height(2000.dp),
+                        modifier = Modifier.fillMaxWidth().height(gridH),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalArrangement = Arrangement.spacedBy(18.dp),
                         contentPadding = PaddingValues(horizontal = 28.dp, vertical = 4.dp),
@@ -210,10 +217,14 @@ private fun HomeHeader(
 private fun CategoryBar(vm: AppViewModel, hasFilters: Boolean, onFilter: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 10.dp, bottom = 10.dp).height(40.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            CategoryChip("推荐", selected = vm.category == "推荐") { vm.switchCategory("推荐") }
-            vm.home.categories.forEach { c ->
-                Spacer(Modifier.width(8.dp))
-                CategoryChip(c.name, selected = vm.category == c.id) { vm.switchCategory(c.id) }
+            // 去重：上游数据里第一个分类通常就叫"推荐"，避免与硬编码项重复
+            val chips = vm.home.categories.distinctBy { it.name }
+            chips.forEachIndexed { idx, c ->
+                if (idx > 0) Spacer(Modifier.width(8.dp))
+                CategoryChip(c.name, selected = vm.category == c.id || (c.name == "推荐" && vm.category == "推荐")) { vm.switchCategory(c.id) }
+            }
+            if (chips.isEmpty()) {
+                CategoryChip("推荐", selected = vm.category == "推荐") { vm.switchCategory("推荐") }
             }
         }
         Spacer(Modifier.width(10.dp))
