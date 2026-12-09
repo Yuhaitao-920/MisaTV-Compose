@@ -78,8 +78,8 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- 最新版本 v22，commit 956517ce，云端构建 run 48300714317 成功；APK 产物在 Actions 工件 `misatv-compose-arm64` 内（本地 APK 不入库）。
-- 版本演进：v8–v18 逐页还原与首页/详情修复；v19 订阅一次导入 + 去白块 + 详情播放按钮；v20 直播页改用订阅 lives/live 真实频道 + 自动横屏；v21 直播 Source error 修复 + 首页加载提速；v22 加固壳进程内取流代理 + native 解包闪退自动降级。
+- 最新版本 v23，commit 3f3e2e3e，云端构建 run 48307303578 成功；APK 产物在 Actions 工件 `misatv-compose-arm64` 内（本地 APK 不入库）。
+- 版本演进：v8–v18 逐页还原与首页/详情修复；v19 订阅一次导入 + 去白块 + 详情播放按钮；v20 直播页改用订阅 lives/live 真实频道 + 自动横屏；v21 直播 Source error 修复 + 首页加载提速；v22 加固壳进程内取流代理 + native 解包闪退自动降级；v23 返回主页停播 + 加固壳解包防重入 + 崩溃标记单次化 + 首页缓存保留。
 
 ### 已踩过的坑（改动前务必确认，避免重复踩）
 - 加固壳：订阅顶层 spider 是全局 JAR；站点 api 形如 csp_AiNewHuaJuanGuard，实际类名要补全前缀 com.github.catvod.spider.* 再 loadClass，否则 ClassNotFoundException。
@@ -88,7 +88,8 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - Media3 1.5.1：MediaItem.Builder 没有 setRequestHeaders；要传请求头只能走 DataSource.Factory.setDefaultRequestHeaders 或重建 MediaSourceFactory。UA 用上游同款 okhttp/3.12.0。
 - 首页加载：加固壳 native 解包约 16 秒、home() 约 6 秒。已做首页结果缓存（缓存秒显、后台解包、静默刷新、失败回退缓存）；导入订阅不再同步等解包。
 - 网盘 Cookie：夸克/UC/百度等线路需要先在「网盘扫码登录」保存 Cookie 才能取地址；日志出现 [quark](auth) 还没有配置夸克 Cookie 属点播凭据问题，与直播无关。Cookie 写入 NewWexFnw_preferences / 裸 Cookie 文件 / Pizazz JSON，变更后重建 Guard 实例。
-- 加固壳 native 解包闪退：日志只到「JAR 就绪」、没有「prepare 成功」就重启，说明 Init.init/System.load 阶段把进程打挂（SIGSEGV/SIGABRT），Java 层 catch 不到。v22 在加载前写 `filesDir/spider_shell_pending` 标记、成功后清除；冷启动发现标记就跳过自动解包、只显示缓存并提示去 设置 → Spider 手动重试（手动加载会清标记）。不要再恢复"冷启动无条件自动解包"，否则闪退循环。
+- 加固壳 native 解包闪退：日志只到「JAR 就绪」、没有「prepare 成功」就重启，说明 Init.init/System.load 阶段把进程打挂（SIGSEGV/SIGABRT），Java 层 catch 不到。v22 在加载前写 `filesDir/spider_shell_pending` 标记、成功后清除；冷启动发现标记就跳过自动解包、只显示缓存。v23 修正标记语义为「单次屏蔽」：读到 loading 残留→本次跳过并改写 blocked，下次冷启动自动重试并删标记，避免永久卡 idle 必须手动加载。首页重试走 `vm.retryShell()`（清屏蔽 + ensureSpider + 强制刷新）；有缓存时静默显示缓存，不再弹红色错误。注意：Repository 层不要加 Mutex/sync（依赖与 return 标签易编译失败），SpiderManager.prepare 的 `synchronized(lock)` 已串行解包。
+- 返回主页仍有直播/点播声音：PlayerHub 是全局单例 ExoPlayer，播放页 onDispose 必须 `pause()+stop()+clearMediaItems()`（点播页需排除画中画模式），否则退回主页继续出声；playLive 在 IO 解析地址后还要查 `currentCoroutineContext().isActive`，避免页面退出后残留任务又启动播放。
 - 布局：GlassPanel 渐变不能用 Offset.Infinite（会形成白色长方形）；用卡片自身高度的竖向渐变 + 淡墨绿半透明底 + 轻阴影。系统栏 padding 不要重复叠加。
 
 ### 换电脑继续的步骤
