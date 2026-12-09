@@ -23,7 +23,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -53,9 +55,15 @@ fun LivePage(vm: AppViewModel) {
     val actions = LocalAppActions.current
     LaunchedEffect(Unit) { vm.loadLiveChannels() }
     val channels = vm.liveChannels
-    val groupScroll = rememberScrollState()
-    val groupNames = listOf("全部") + channels.map { it.group }.distinct()
-    val shown = if (vm.liveGroup == "全部") channels else channels.filter { it.group == vm.liveGroup }
+    // group 形如 "线路名 · 分组名"：拆出线路名做第一行「直播线路」，分组名做第二行。
+    fun channelSource(g: String): String = g.substringBefore(" · ").trim().ifBlank { "默认线路" }
+    fun channelGroup(g: String): String = if (g.contains(" · ")) g.substringAfter(" · ").trim() else g
+    val sources = listOf("全部") + channels.map { channelSource(it.group) }.distinct()
+    var selectedSource by remember { mutableStateOf("全部") }
+    val afterSource = if (selectedSource == "全部") channels else channels.filter { channelSource(it.group) == selectedSource }
+    val groupNames = listOf("全部") + afterSource.map { channelGroup(it.group) }.distinct()
+    val liveGroupEffective = if (groupNames.contains(vm.liveGroup)) vm.liveGroup else "全部"
+    val shown = if (liveGroupEffective == "全部") afterSource else afterSource.filter { channelGroup(it.group) == liveGroupEffective }
 
     Column(Modifier.fillMaxSize()) {
         // 标题区
@@ -63,14 +71,25 @@ fun LivePage(vm: AppViewModel) {
             Column(Modifier.weight(1f)) {
                 Text("直播", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
                 Spacer(Modifier.height(3.dp))
-                Text("${vm.repo.liveSources.value.size} 条线路 · ${channels.groupBy { it.group }.size} 个分组", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                Text("${vm.repo.liveSources.value.size} 条线路 · ${channels.groupBy { channelGroup(it.group) }.size} 个分组", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
             }
-            IconButton(onClick = { vm.liveGroup = "全部"; vm.loadLiveChannels(force = true) }) { Icon(Icons.Default.Refresh, "刷新") }
+            IconButton(onClick = { vm.liveGroup = "全部"; selectedSource = "全部"; vm.loadLiveChannels(force = true) }) { Icon(Icons.Default.Refresh, "刷新") }
+            IconButton(onClick = { actions.go("settings") }) { Icon(Icons.Default.Download, "直播源管理") }
         }
-        // 线路 Chips
+        // 第一行：直播线路（按来源筛选）
+        Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("直播线路", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), modifier = Modifier.width(64.dp))
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                sources.forEach { s ->
+                    FilterChip(selected = selectedSource == s, onClick = { selectedSource = s }, label = { Text(s, fontSize = 13.sp) }, shape = RoundedCornerShape(999.dp))
+                }
+            }
+        }
+        // 第二行：分组（按当前线路的分组筛选）
         Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, bottom = 10.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             groupNames.forEach { g ->
-                FilterChip(selected = vm.liveGroup == g, onClick = { vm.liveGroup = g }, label = { Text(g, fontSize = 13.sp) }, shape = RoundedCornerShape(999.dp))
+                val count = afterSource.count { channelGroup(it.group) == g }
+                FilterChip(selected = liveGroupEffective == g, onClick = { vm.liveGroup = g }, label = { Text(if (g == "全部") g else "$g $count", fontSize = 13.sp) }, shape = RoundedCornerShape(999.dp))
             }
         }
         // 主体：分组 + 网格
@@ -90,38 +109,15 @@ fun LivePage(vm: AppViewModel) {
             }
             return@Column
         }
-        Row(Modifier.fillMaxSize().padding(horizontal = 28.dp)) {
-            Column(
-                Modifier
-                    .width(140.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-                    .padding(8.dp)
-                    .verticalScroll(groupScroll)
-            ) {
-                groupNames.forEachIndexed { i, g ->
-                    val selected = vm.liveGroup == g
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else androidx.compose.ui.graphics.Color.Transparent,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).clickable { vm.liveGroup = g },
-                    ) {
-                        Text(g, fontSize = 13.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-            Spacer(Modifier.width(16.dp))
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 168.dp),
-                modifier = Modifier.fillMaxSize().weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(bottom = 16.dp),
-            ) {
-                items(shown) { channel -> LiveChannelCard(channel) { actions.openLivePlayer(channel) } }
-            }
+        // 按目标截图：无左侧分组栏，频道卡片两列网格占满宽度；分组筛选已在顶部第二行。
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier.fillMaxSize().weight(1f).padding(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
+            items(shown) { channel -> LiveChannelCard(channel) { actions.openLivePlayer(channel) } }
         }
     }
 }
@@ -143,6 +139,9 @@ private fun LiveChannelCard(channel: LiveChannel, onClick: () -> Unit) {
                 Spacer(Modifier.height(3.dp))
                 Text(channel.group, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            Spacer(Modifier.width(4.dp))
+            // 按目标截图：频道名右侧播放箭头
+            Icon(Icons.Default.PlayArrow, "播放", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f), modifier = Modifier.size(18.dp))
         }
     }
 }
