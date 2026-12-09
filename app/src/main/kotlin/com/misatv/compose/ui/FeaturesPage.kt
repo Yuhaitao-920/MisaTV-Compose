@@ -1,0 +1,174 @@
+package com.misatv.compose.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CastConnected
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Divider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/**
+ * 功能页：1:1 对应上游 features_page.dart。
+ * 标题(26sp) + 副标题 + 一系列玻璃卡片（图标 + 标题 + 状态 + 内容）。
+ */
+@Composable
+fun FeaturesPage() {
+    val actions = LocalAppActions.current
+    val vm = actions.vm
+    val prefs = vm.repo.prefs
+    var incognito by remember { mutableStateOf(false) }
+    var flowReceive by remember { mutableStateOf(false) }
+    var jsWorker by remember { mutableStateOf(prefs.remoteSpider) }
+    var keepHosts by remember { mutableStateOf(prefs.danmakuEnabled) }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 120.dp),
+    ) {
+        item {
+            Text("功能", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.height(3.dp))
+            Text("这里的功能一次设置、长期生效，状态一眼可见", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+            Spacer(Modifier.height(18.dp))
+        }
+        item {
+            FeatureCard(title = "一起看", icon = Icons.Default.Groups, trailing = "未组队") {
+                FeatureToggleRow("一起看房间", "输入房间号加入，或创建房间邀请朋友同步观看", false) {}
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+        item {
+            FeatureCard(title = "接收设备流转", icon = Icons.Default.CastConnected, trailing = if (flowReceive) "已开启" else "已关闭") {
+                FeatureToggleRow("接收流转", "接收其他设备推送过来的播放任务并直接播放", flowReceive) { flowReceive = it }
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+        item {
+            FeatureCard(title = "内容过滤", icon = Icons.Default.Shield, trailing = "已开启") {
+                Text("按关键词、年份、地区屏蔽不感兴趣的内容", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f))
+                Spacer(Modifier.height(8.dp))
+                Text("管理过滤规则 →", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.clickable { actions.go("contentFilter") })
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+        item {
+            FeatureCard(title = "无痕模式", icon = Icons.Default.VisibilityOff, trailing = if (incognito) "已开启" else "已关闭") {
+                FeatureSwitchRow("无痕模式", "所有播放都不写入观看历史、不保存断点进度", incognito) { incognito = it }
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+        item {
+            FeatureCard(title = "老板键", icon = Icons.Default.Block, trailing = "未设置") {
+                FeatureClickRow("老板键", "未设置 · 默认不占用任何全局热键，点此选择组合") {}
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+        item {
+            FeatureCard(title = "性能", icon = Icons.Default.Speed, trailing = if (jsWorker || keepHosts) "已开启" else "默认") {
+                FeatureSwitchRow("JS 蜘蛛并行", "允许多个蜘蛛任务并发，加快多源搜索速度", jsWorker) { jsWorker = it; prefs.remoteSpider = it }
+                Spacer(Modifier.height(10.dp))
+                FeatureSwitchRow("常驻 JVM 保温", "加固壳解包后保持宿主进程，减少重复加载", keepHosts) { keepHosts = it; prefs.danmakuEnabled = it }
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+        item {
+            FeatureCard(title = "网盘与同步", icon = Icons.Default.Cloud, trailing = "") {
+                FeatureClickRow("网盘扫码登录", "支持主流网盘的扫码 / Cookie 登录") { actions.go("driveLogin") }
+                Spacer(Modifier.height(10.dp))
+                FeatureClickRow("数据同步", "在多台设备间同步订阅、收藏与历史") { actions.go("sync") }
+                Spacer(Modifier.height(10.dp))
+                FeatureClickRow("本地媒体库", "扫描并播放设备里的本地视频") { actions.go("mediaLibrary") }
+                Spacer(Modifier.height(10.dp))
+                FeatureClickRow("视频下载", "查看与管理下载任务") { actions.go("videoDownloads") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeatureCard(title: String, icon: ImageVector, trailing: String, content: @Composable () -> Unit) {
+    GlassPanel(
+        modifier = Modifier.fillMaxWidth(),
+        padding = PaddingValues(start = 18.dp, top = 4.dp, end = 18.dp, bottom = 14.dp),
+        radius = 24,
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(top = 10.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), modifier = Modifier.weight(1f))
+                if (trailing.isNotBlank()) {
+                    Text(trailing, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            Divider(Modifier.height(12.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun FeatureToggleRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun FeatureSwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun FeatureClickRow(title: String, subtitle: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+        }
+        Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+    }
+}
