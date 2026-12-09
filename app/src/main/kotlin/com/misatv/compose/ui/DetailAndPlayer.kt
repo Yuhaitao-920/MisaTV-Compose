@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
@@ -256,7 +257,7 @@ fun PlayerPage(vm: AppViewModel) {
                 view.resizeMode = when (fit) {
                     1 -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                     2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                    3 -> AspectRatioFrameLayout.RESIZE_MODE_CENTER_CROP
+                    3 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                     else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                 }
             },
