@@ -20,7 +20,14 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VideoLibrary
@@ -34,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,67 +56,97 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
-private data class ImmersiveTab(val label: String, val icon: ImageVector)
+private data class ImmersiveTab(val label: String, val filled: androidx.compose.ui.graphics.vector.ImageVector, val outline: androidx.compose.ui.graphics.vector.ImageVector)
 
 private val immersiveTabs = listOf(
-    ImmersiveTab("首页", Icons.Outlined.Home),
-    ImmersiveTab("搜索", Icons.Outlined.Search),
-    ImmersiveTab("直播", Icons.Outlined.VideoLibrary),
-    ImmersiveTab("追片", Icons.Outlined.VideoLibrary),
-    ImmersiveTab("功能", Icons.Outlined.Widgets),
-    ImmersiveTab("设置", Icons.Outlined.Settings),
+    ImmersiveTab("首页", Icons.Filled.Home, Icons.Outlined.Home),
+    ImmersiveTab("搜索", Icons.Filled.Search, Icons.Outlined.Search),
+    ImmersiveTab("直播", Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
+    ImmersiveTab("追片", Icons.Filled.VideoLibrary, Icons.Outlined.VideoLibrary),
+    ImmersiveTab("功能", Icons.Filled.Widgets, Icons.Outlined.Widgets),
+    ImmersiveTab("设置", Icons.Filled.Settings, Icons.Outlined.Settings),
 )
 
+/** 沉浸观影 TV 壳：可展开/收起的左侧 Rail + 内容区 + 遥控器方向键。 */
 @Composable
 fun ImmersiveShell(vm: AppViewModel) {
     var tab by remember { mutableIntStateOf(0) }
+    var expanded by remember { mutableStateOf(false) }
+    var timeText by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(Unit) {
+        focus.requestFocus()
+        while (true) {
+            timeText = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+            kotlinx.coroutines.delay(30_000)
+        }
+    }
+    val railWidth = if (expanded) 232.dp else 76.dp
 
-    Row(
-        Modifier.fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .focusRequester(focus)
-            .focusable()
-            .onKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                when (event.key) {
-                    Key.DirectionLeft -> { tab = (tab - 1).coerceAtLeast(0); true }
-                    Key.DirectionRight -> { tab = (tab + 1).coerceAtMost(immersiveTabs.lastIndex); true }
-                    else -> false
+    Box(Modifier.fillMaxSize().background(Color(0xFF0B0F0A))) {
+        Row(Modifier.fillMaxSize()) {
+            // 左侧 Rail：收起 76dp / 展开 232dp，焦点或点击展开
+            Column(
+                Modifier
+                    .fillMaxHeight()
+                    .width(railWidth)
+                    .background(Brush.verticalGradient(listOf(Color(0xF2292F26), Color(0xF21B2218))))
+                    .clickable { expanded = !expanded }
+                    .focusRequester(focus)
+                    .focusable()
+                    .onKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                        when (event.key) {
+                            Key.DirectionLeft -> { tab = (tab - 1).coerceAtLeast(0); true }
+                            Key.DirectionRight -> { tab = (tab + 1).coerceAtMost(immersiveTabs.lastIndex); true }
+                            Key.DirectionUp -> { tab = (tab - 1).coerceAtLeast(0); true }
+                            Key.DirectionDown -> { tab = (tab + 1).coerceAtMost(immersiveTabs.lastIndex); true }
+                            else -> false
+                        }
+                    },
+            ) {
+                Spacer(Modifier.height(28.dp))
+                if (expanded) {
+                    Text("MisaTV", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
+                } else {
+                    Text("M", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 26.dp, vertical = 12.dp))
                 }
-            },
-    ) {
-        Column(
-            Modifier.fillMaxHeight().width(132.dp).padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text("MisaTV", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(12.dp))
-            immersiveTabs.forEachIndexed { index, item ->
-                val selected = tab == index
-                Surface(
-                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else Color.Transparent,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.fillMaxWidth().clickable { tab = index },
-                ) {
-                    Column(Modifier.padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(item.icon, item.label, tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f), modifier = Modifier.size(26.dp))
-                        Spacer(Modifier.height(6.dp))
-                        Text(item.label, style = MaterialTheme.typography.labelMedium, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                Spacer(Modifier.height(12.dp))
+                immersiveTabs.forEachIndexed { index, item ->
+                    val selected = tab == index
+                    Surface(
+                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f) else Color.Transparent,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).clickable { tab = index },
+                    ) {
+                        Row(Modifier.padding(horizontal = if (expanded) 20.dp else 22.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(if (selected) item.filled else item.outline, item.label, tint = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.62f), modifier = Modifier.size(26.dp))
+                            if (expanded) {
+                                Spacer(Modifier.width(12.dp))
+                                Text(item.label, fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.72f))
+                            }
+                        }
                     }
                 }
+                Spacer(Modifier.weight(1f))
+                if (expanded) {
+                    Text(timeText, fontSize = 14.sp, color = Color.White.copy(alpha = 0.5f), modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
+                }
             }
-        }
-        Box(Modifier.fillMaxSize().weight(1f)) {
-            when (tab) {
-                0 -> ImmersiveHomePage(vm)
-                1 -> ImmersiveSearchPage(vm)
-                2 -> ImmersiveLivePage(vm)
-                3 -> ImmersiveLibraryPage(vm)
-                4 -> ImmersiveFeaturesPage()
-                else -> ImmersiveSettingsPage(vm)
+            // 内容区
+            Box(Modifier.fillMaxSize().weight(1f).padding(top = 28.dp)) {
+                when (tab) {
+                    0 -> ImmersiveHomePage(vm)
+                    1 -> ImmersiveSearchPage(vm)
+                    2 -> ImmersiveLivePage(vm)
+                    3 -> ImmersiveLibraryPage(vm)
+                    4 -> ImmersiveFeaturesPage()
+                    else -> ImmersiveSettingsPage(vm)
+                }
             }
         }
     }
