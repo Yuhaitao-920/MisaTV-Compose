@@ -62,6 +62,8 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Brightness4
+import androidx.compose.material.icons.filled.Brightness7
 import androidx.compose.material.icons.filled.VolumeDown
 import androidx.compose.material.icons.filled.VolumeMute
 import androidx.compose.material.icons.filled.VolumeUp
@@ -212,6 +214,50 @@ private fun setSystemVolumeRatio(context: android.content.Context, ratio: Float)
     am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, idx, 0)
 }
 
+/** 当前 Activity 窗口亮度 0..1；screenBrightness<0 表示跟随系统，此时取系统亮度值。 */
+private fun windowBrightness(context: android.content.Context): Float {
+    val act = context as? android.app.Activity ?: return 0.5f
+    val lp = act.window.attributes
+    if (lp.screenBrightness >= 0f) return lp.screenBrightness.coerceIn(0f, 1f)
+    return runCatching {
+        android.provider.Settings.System.getInt(
+            context.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS
+        ).toFloat() / 255f
+    }.getOrDefault(0.5f).coerceIn(0.05f, 1f)
+}
+
+/** 设置当前窗口亮度（仅本应用窗口，关掉页面后随 window 销毁恢复系统亮度，不写系统设置）。 */
+private fun setWindowBrightness(context: android.content.Context, ratio: Float) {
+    val act = context as? android.app.Activity ?: return
+    val w = act.window
+    val p = w.attributes
+    p.screenBrightness = ratio.coerceIn(0.05f, 1f) // 下限 5%，避免全黑看不到画面还以为坏了
+    w.attributes = p
+}
+
+/** 左半屏上下滑调亮度时的短暂提示。 */
+@Composable
+private fun BrightnessHud(brightness: Float, visible: Boolean) {
+    val alpha by animateFloatAsState(if (visible) 1f else 0f, label = "briHud")
+    val icon = if (brightness < 0.5f) Icons.Default.Brightness4 else Icons.Default.Brightness7
+    Surface(color = Color.Black.copy(alpha = 0.62f), shape = RoundedCornerShape(18.dp), modifier = Modifier.alpha(alpha)) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(10.dp))
+            Box(Modifier.width(132.dp).height(4.dp).clip(RoundedCornerShape(3.dp))) {
+                LinearProgressIndicator(
+                    progress = { brightness.coerceIn(0f, 1f) },
+                    color = Color.White,
+                    trackColor = Color.White.copy(alpha = 0.24f),
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Text("${(brightness * 100).toInt()}%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.W600)
+        }
+    }
+}
+
 /** 快捷键 / 滚轮调音量时短暂出现的音量提示（1:1 volume_hud.dart）。 */
 @Composable
 private fun VolumeHud(volume: Float, visible: Boolean) {
@@ -273,6 +319,7 @@ fun PlayerPage(vm: AppViewModel) {
     var buffered by remember { mutableLongStateOf(0L) }
     // 音量完全跟随系统媒体音量：初值取系统音量，播放器自身音量保持 1.0。
     var volume by remember { mutableFloatStateOf(systemVolumeRatio(context)) }
+    var brightness by remember { mutableFloatStateOf(windowBrightness(context)) }
     var speed by remember { mutableFloatStateOf(vm.repo.prefs.playerSpeed) }
     var fit by remember { mutableIntStateOf(vm.repo.prefs.playerFit) }
     var showEpisodes by remember { mutableStateOf(false) }
@@ -285,6 +332,7 @@ fun PlayerPage(vm: AppViewModel) {
     var fullscreen by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
     var volumeHudVisible by remember { mutableStateOf(false) }
+    var brightnessHudVisible by remember { mutableStateOf(false) }
     var seekHudVisible by remember { mutableStateOf(false) }
     var seekPreview by remember { mutableLongStateOf(0L) }
     var clock by remember { mutableStateOf("") }
@@ -384,6 +432,10 @@ fun PlayerPage(vm: AppViewModel) {
     LaunchedEffect(volumeHudVisible) {
         if (volumeHudVisible) { delay(1400); volumeHudVisible = false }
     }
+    // 亮度 HUD 自动隐藏
+    LaunchedEffect(brightnessHudVisible) {
+        if (brightnessHudVisible) { delay(1400); brightnessHudVisible = false }
+    }
     // seek HUD 自动隐藏
     LaunchedEffect(seekHudVisible) {
         if (seekHudVisible) { delay(900); seekHudVisible = false }
@@ -419,6 +471,7 @@ fun PlayerPage(vm: AppViewModel) {
                     act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
                     val p = act.window.attributes
                     p.flags = p.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN.inv()
+                    p.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE // 亮度恢复跟随系统
                     act.window.attributes = p
                     WindowCompat.getInsetsController(act.window, act.window.decorView)?.show(WindowInsetsCompat.Type.systemBars())
                 }
@@ -444,6 +497,11 @@ fun PlayerPage(vm: AppViewModel) {
         volume = systemVolumeRatio(context)
         player.volume = 1f
         volumeHudVisible = true
+    }
+    fun changeBrightness(next: Float) {
+        brightness = next.coerceIn(0.05f, 1f)
+        setWindowBrightness(context, brightness)
+        brightnessHudVisible = true
     }
     fun switchEpisode(delta: Int) {
         val idx = vod.episodes.indexOfFirst { it.url == episode?.url }
@@ -501,11 +559,12 @@ fun PlayerPage(vm: AppViewModel) {
             },
             modifier = Modifier.fillMaxSize().pointerInput(Unit) {
                 var lastTap = 0L
+                val halfWidthPx = context.resources.displayMetrics.widthPixels / 2f
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var totalDx = 0f
                     var totalDy = 0f
-                    var mode = 0 // 0=未定 1=横向seek 2=纵向音量
+                    var mode = 0 // 0=未定 1=横向seek 2=纵向(左半屏亮度/右半屏音量)
                     var lastX = down.position.x
                     var lastY = down.position.y
                     // 实时跟踪手指：拖动过程中即时调音量/快进，并显示 HUD。
@@ -535,7 +594,10 @@ fun PlayerPage(vm: AppViewModel) {
                                 seekPreview = totalDx.toLong() * 40L
                                 seekHudVisible = true
                             }
-                            2 -> changeVolume(volume - dy / 320f)
+                            2 -> {
+                                if (down.position.x < halfWidthPx) changeBrightness(brightness - dy / 320f)
+                                else changeVolume(volume - dy / 320f)
+                            }
                         }
                         lastX = change.position.x
                         lastY = change.position.y
@@ -711,8 +773,11 @@ fun PlayerPage(vm: AppViewModel) {
             }
         }
 
-        // ── HUD ──
-        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp)) {
+        // ── HUD ──（左半屏亮度、右半屏音量，位置与手势分区一致）
+        Box(Modifier.align(Alignment.BottomStart).padding(start = 24.dp, bottom = 120.dp)) {
+            BrightnessHud(brightness, brightnessHudVisible)
+        }
+        Box(Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 120.dp)) {
             VolumeHud(volume, volumeHudVisible)
         }
         Box(Modifier.align(Alignment.Center)) {
@@ -905,6 +970,8 @@ fun LivePlayerPage(vm: AppViewModel) {
     // 音量完全跟随系统媒体音量。
     var volume by remember { mutableFloatStateOf(systemVolumeRatio(context)) }
     var volumeHudVisible by remember { mutableStateOf(false) }
+    var brightness by remember { mutableFloatStateOf(windowBrightness(context)) }
+    var brightnessHudVisible by remember { mutableStateOf(false) }
     var fit by remember { mutableIntStateOf(vm.repo.prefs.playerFit) }
     var showInfo by remember { mutableStateOf(false) }
     var playError by remember { mutableStateOf<String?>(null) }
@@ -983,6 +1050,7 @@ fun LivePlayerPage(vm: AppViewModel) {
                     act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
                     val p = act.window.attributes
                     p.flags = p.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN.inv()
+                    p.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE // 亮度恢复跟随系统
                     act.window.attributes = p
                     WindowCompat.getInsetsController(act.window, act.window.decorView)?.show(WindowInsetsCompat.Type.systemBars())
                 }
@@ -1004,12 +1072,24 @@ fun LivePlayerPage(vm: AppViewModel) {
         if (controls) { delay(4000); controls = false }
     }
 
+    LaunchedEffect(volumeHudVisible) {
+        if (volumeHudVisible) { delay(1400); volumeHudVisible = false }
+    }
+    LaunchedEffect(brightnessHudVisible) {
+        if (brightnessHudVisible) { delay(1400); brightnessHudVisible = false }
+    }
+
     fun changeVolume(next: Float) {
         val v = next.coerceIn(0f, 1f)
         setSystemVolumeRatio(context, v)
         volume = systemVolumeRatio(context)
         player.volume = 1f
         volumeHudVisible = true
+    }
+    fun changeBrightness(next: Float) {
+        brightness = next.coerceIn(0.05f, 1f)
+        setWindowBrightness(context, brightness)
+        brightnessHudVisible = true
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -1024,10 +1104,11 @@ fun LivePlayerPage(vm: AppViewModel) {
             },
             modifier = Modifier.fillMaxSize().pointerInput(Unit) {
                 var lastTap = 0L
+                val halfWidthPx = context.resources.displayMetrics.widthPixels / 2f
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var totalDy = 0f
-                    var mode = 0 // 0=未定 2=纵向音量
+                    var mode = 0 // 0=未定 2=纵向(左半屏亮度/右半屏音量)
                     var lastY = down.position.y
                     while (true) {
                         val event = awaitPointerEvent()
@@ -1050,7 +1131,10 @@ fun LivePlayerPage(vm: AppViewModel) {
                         val dy = change.position.y - lastY
                         totalDy = change.position.y - down.position.y
                         if (mode == 0 && kotlin.math.abs(totalDy) > 20f) mode = 2
-                        if (mode == 2) changeVolume(volume - dy / 320f)
+                        if (mode == 2) {
+                            if (down.position.x < halfWidthPx) changeBrightness(brightness - dy / 320f)
+                            else changeVolume(volume - dy / 320f)
+                        }
                         lastY = change.position.y
                         change.consume()
                     }
@@ -1116,7 +1200,10 @@ fun LivePlayerPage(vm: AppViewModel) {
             }
         }
 
-        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 100.dp)) {
+        Box(Modifier.align(Alignment.BottomStart).padding(start = 24.dp, bottom = 100.dp)) {
+            BrightnessHud(brightness, brightnessHudVisible)
+        }
+        Box(Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 100.dp)) {
             VolumeHud(volume, volumeHudVisible)
         }
 

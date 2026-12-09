@@ -78,7 +78,8 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- 最新版本 v45（网盘登录页白屏根治 + 首页顶部内联搜索框）；APK 产物在 Actions 工件 `misatv-compose-arm64` 内（本地 APK 不入库）。
+- 最新版本 v46（v45 白屏根治 + 播放器左半屏滑动亮度）；APK 产物在 Actions 工件 `misatv-compose-arm64` 内（本地 APK 不入库）。
+- **v46（本轮）：播放器增加滑动亮度。左半屏上下滑调亮度、右半屏上下滑调音量（HUD 也按左右分置，位置与手势分区一致）。亮度实现用当前 Activity window 的 `screenBrightness`（0.05~1），只作用于本应用窗口、不写系统设置；进入播放器时读当前窗口/系统亮度作初值，离开播放器 `onDispose` 恢复 `BRIGHTNESS_OVERRIDE_NONE` 跟随系统，避免其它页面变暗。点播 PlayerPage 与直播 LivePlayerPage 均已覆盖。**
 - **v45（本轮）：网盘登录页 WebView 全白根因——桌面 UA 访问 `pan.quark.cn/login` 会 302 到首页，登录卡片 `.first-screen .right` 在服务端 HTML 里是空 `<div>`（JS 异步注入），v43 的隔离脚本命中这个空容器后把其它兄弟节点全部 `display:none`，整页变白。修复：①补齐上游第三个兜底选择器 `#登录账号`（=`.first-screen` 本体，含营销/登录结构）；②隔离脚本加 `hasContent()` 校验——候选无可见尺寸(≥40px)且无文本/表单/二维码节点时跳过，不裁空容器；③加 `window.__misatv_isolated` 防多次注入叠加裁剪。注意 `scanLoginJs` 选择器/脚本要与上游 `drive_web_login_dialog.dart` 的三个选择器保持一致，不要只照搬前两个。**
 - v44（上一轮）：首页顶部放大镜改为内联展开搜索框（图标变 X 关闭、placeholder「搜索「站点名」」、回车触发搜索，不再跳二级页）。
 - 版本演进补充：v33–v43 累积修复见下方；**v43（本轮）**：①网盘登录页二维码不显示——根因是手机 UA 让 `pan.quark.cn/login` 返回「下载 App」页，改桌面 UA（对齐上游 `drive_web_login_dialog.dart` 的 `_desktopUserAgent`）+ 按站点选择器隔离登录卡片居中 + 首次清会话重载 + 多次延迟注入，二维码由官方页自己渲染，不再猜 img/canvas 放大；②点击播放不再先进播放器横屏再跳登录——点播播放器改为「解析出真实地址才横屏」，needLogin 时保持竖屏直接进登录页，登录页强制竖屏 + 显示系统栏，避免横竖屏来回跳；③滑动音量改为完全跟随系统媒体音量（AudioManager.STREAM_MUSIC，flags=0 不弹系统条，用自绘 HUD），硬件音量键也同步，点播/直播一致。
