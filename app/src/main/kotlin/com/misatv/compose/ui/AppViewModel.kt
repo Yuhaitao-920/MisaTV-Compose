@@ -31,6 +31,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var searchResults: List<Vod> by mutableStateOf(emptyList())
     var searchLoading: Boolean by mutableStateOf(false)
     var searchScopeSite: Boolean by mutableStateOf(false)
+    var searchHistory: List<String> by mutableStateOf(loadSearchHistory())
+    var searchScopeSites: List<SiteConfig> by mutableStateOf(emptyList())
+
+    private fun loadSearchHistory(): List<String> = runCatching {
+        val arr = kotlinx.serialization.json.Json.parseToJsonElement(repo.prefs.searchHistoryJson) as? kotlinx.serialization.json.JsonArray
+        arr?.map { (it as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty() }?.filter { it.isNotBlank() } ?: emptyList()
+    }.getOrDefault(emptyList())
+
+    fun addSearchHistory(keyword: String) {
+        val k = keyword.trim()
+        if (k.isEmpty()) return
+        searchHistory = (listOf(k) + searchHistory.filter { it != k }).distinct().take(12)
+        repo.prefs.searchHistoryJson = kotlinx.serialization.json.Json.encodeToString(
+            kotlinx.serialization.builtins.ListSerializer(kotlinx.serialization.builtins.serializer<String>()),
+            searchHistory,
+        )
+    }
+
+    fun clearSearchHistory() {
+        searchHistory = emptyList()
+        repo.prefs.searchHistoryJson = "[]"
+    }
 
     var detail: Vod? by mutableStateOf(null)
     var detailLoading: Boolean by mutableStateOf(false)
@@ -77,6 +99,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             searchResults = emptyList()
             return@launch
         }
+        addSearchHistory(query)
         searchLoading = true
         runCatching { repo.search(query, if (searchScopeSite) site else null) }
             .onSuccess { searchResults = it }
