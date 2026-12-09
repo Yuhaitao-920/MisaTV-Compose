@@ -733,7 +733,7 @@ fun AppearancePage(vm: AppViewModel) {
                             Surface(color = Color(c), shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier.padding(2.dp).size(36.dp)
                                     .then(if (seed == c) Modifier.border(2.dp, Color.White, RoundedCornerShape(999.dp)) else Modifier)
-                                    .clickable { vm.setSeedColor(c) }) {}
+                                    .clickable { vm.updateSeedColor(c) }) {}
                         }
                     }
                 }
@@ -744,7 +744,7 @@ fun AppearancePage(vm: AppViewModel) {
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("跟随系统", "深色", "浅色").forEachIndexed { i, label ->
-                            FilterChip(selected = mode == i, onClick = { vm.setThemeMode(i) }, label = { Text(label) })
+                            FilterChip(selected = mode == i, onClick = { vm.updateThemeMode(i) }, label = { Text(label) })
                         }
                     }
                 }
@@ -755,13 +755,13 @@ fun AppearancePage(vm: AppViewModel) {
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("紧凑", "标准", "较大", "超大").forEachIndexed { i, label ->
-                            FilterChip(selected = navSize == i, onClick = { vm.setNavSize(i) }, label = { Text(label) })
+                            FilterChip(selected = navSize == i, onClick = { vm.updateNavSize(i) }, label = { Text(label) })
                         }
                     }
                 }
             }
             item { SettingRow(Icons.Filled.Movie, "沉浸观影模式", "切换到 TV 大屏布局",
-                trailing = { Switch(checked = immersive, onCheckedChange = { vm.setImmersiveMode(it) }) }) }
+                trailing = { Switch(checked = immersive, onCheckedChange = { vm.updateImmersiveMode(it) }) }) }
             item { InfoLine("主题变更会在重新进入应用后完全生效。") }
         }
     }
