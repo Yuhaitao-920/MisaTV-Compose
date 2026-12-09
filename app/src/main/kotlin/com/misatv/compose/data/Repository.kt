@@ -1,0 +1,227 @@
+package com.misatv.compose.data
+
+import android.content.Context
+import com.misatv.compose.spider.SpiderArtifactInfo
+import com.misatv.compose.spider.SpiderCallResult
+import com.misatv.compose.spider.SpiderContext
+import com.misatv.compose.spider.SpiderManager
+import com.misatv.compose.spider.SpiderStateInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+class Repository private constructor(context: Context) {
+    private val app = context.applicationContext
+    val prefs = Prefs(app)
+    private val spider = SpiderManager(app) { prefs.remoteSpider }
+
+    private val _sites = MutableStateFlow(emptyList<SiteConfig>())
+    val sites: StateFlow<List<SiteConfig>> = _sites.asStateFlow()
+
+    private val _spiderState = MutableStateFlow(SpiderStateInfo())
+    val spiderState: StateFlow<SpiderStateInfo> = _spiderState.asStateFlow()
+
+    private val _history = MutableStateFlow(emptyList<HistoryItem>())
+    val history: StateFlow<List<HistoryItem>> = _history.asStateFlow()
+
+    private val _favorites = MutableStateFlow(emptyList<Vod>())
+    val favorites: StateFlow<List<Vod>> = _favorites.asStateFlow()
+
+    private val _downloads = MutableStateFlow(emptyList<DownloadItem>())
+    val downloads: StateFlow<List<DownloadItem>> = _downloads.asStateFlow()
+
+    init {
+        _sites.value = runCatching {
+            AppJson.parseToJsonElement(prefs.sitesJson).jsonArray.map { parseSite(it.jsonObject) }
+        }.getOrDefault(emptyList())
+        _history.value = runCatching {
+            AppJson.parseToJsonElement(prefs.historyJson).jsonArray.mapNotNull { parseHistory(it.jsonObject) }
+        }.getOrDefault(emptyList())
+        _favorites.value = runCatching {
+            AppJson.parseToJsonElement(prefs.favoritesJson).jsonArray.mapNotNull {
+                runCatching { AppJson.decodeFromJsonElement(Vod.serializer(), it) }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    companion object {
+        @Volatile
+        private var INSTANCE: Repository? = null
+        fun get(context: Context): Repository = INSTANCE ?: synchronized(this) {
+            INSTANCE ?: Repository(context).also { INSTANCE = it }
+        }
+    }
+
+    private fun parseSite(o: JsonObject) = SiteConfig(
+        key = o["key"]?.jsonPrimitive?.content.orEmpty(),
+        name = o["name"]?.jsonPrimitive?.content.orEmpty(),
+        api = o["api"]?.jsonPrimitive?.content.orEmpty(),
+        ext = o["ext"]?.jsonPrimitive?.content.orEmpty(),
+        type = o["type"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0,
+        searchable = o["searchable"]?.jsonPrimitive?.content?.toIntOrNull() ?: 1,
+        quickSearch = o["quickSearch"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0,
+        filterable = o["filterable"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0,
+        jar = o["jar"]?.jsonPrimitive?.content.orEmpty(),
+        spider = o["spider"]?.jsonPrimitive?.content.orEmpty(),
+    )
+
+    private fun parseHistory(o: JsonObject): HistoryItem? {
+        val vod = runCatching { AppJson.decodeFromJsonElement(Vod.serializer(), o["vod"] ?: return null) }.getOrNull() ?: return null
+        return HistoryItem(
+            vod = vod,
+            episodeIndex = o["episodeIndex"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0,
+            position = o["position"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0,
+            duration = o["duration"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0,
+            updatedAt = o["updatedAt"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0,
+        )
+    }
+
+    fun saveSites(list: List<SiteConfig>) {
+        _sites.value = list
+        prefs.sitesJson = AppJson.encodeToString(list)
+    }
+
+    suspend fun importSubscription(url: String): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val text = Net.get(url)
+            val root = AppJson.parseToJsonElement(text).jsonObject
+            val arr: JsonArray = root["sites"]?.jsonArray
+                ?: root["list"]?.jsonArray
+                ?: if (root.containsKey("key")) JsonArray(listOf(root)) else error("订阅中没有 sites 列表")
+            val parsed = arr.mapNotNull { el ->
+                runCatching { parseSite(el.jsonObject) }.getOrNull()?.takeIf { it.key.isNotBlank() }
+            }
+            saveSites(parsed)
+            prefs.subscriptionUrl = url
+            val artifact = parsed.asSequence().map { it.spiderToken }.firstOrNull { it.isNotBlank() }
+            if (artifact != null && prefs.remoteSpider) prepareSpider(artifact)
+            parsed.size
+        }
+    }
+
+    suspend fun prepareSpider(token: String): SpiderStateInfo = withContext(Dispatchers.IO) {
+        val info = SpiderArtifactInfo(
+            url = token.substringBefore(';'),
+            md5 = token.split(';').getOrNull(2)?.takeIf { it.length == 32 },
+            name = token.split(';').getOrNull(1)?.takeIf { !it.equals("md5", true) },
+            token = token,
+        )
+        spider.prepare(info).also { _spiderState.value = it }
+    }
+
+    suspend fun home(site: SiteConfig?, category: String, page: Int): HomeResult = withContext(Dispatchers.IO) {
+        if (site == null) return@withContext DemoCatalog.home(category, page)
+        val token = site.spiderToken
+        if (token.isNotBlank() && prefs.remoteSpider) {
+            val ctx = SpiderContext(site.api, site.ext, site.type, site.canSearch, site.quickSearch != 0, site.filterable != 0)
+            val extra = buildMap { put("tid", category); put("page", page.toString()) }
+            val result = spider.call("category", ctx, extra)
+            if (!result.errorMessage.isNullOrBlank()) return@withContext DemoCatalog.home(category, page)
+            val data = result.data
+            if (!data.isNullOrBlank()) {
+                val parsed = VodParser.parseHome(data, site.key)
+                val filtered = applyBlocked(parsed.items)
+                return@withContext parsed.copy(items = filtered)
+            }
+        }
+        if (site.api.startsWith("http")) {
+            val url = buildString {
+                append(site.api)
+                append(if (site.api.contains('?')) '&' else '?')
+                append("ac=list&at=26&pg=").append(page)
+                if (category.isNotBlank()) append("&t=").append(category)
+            }
+            val data = Net.get(url)
+            val parsed = VodParser.parseHome(data, site.key)
+            return@withContext parsed.copy(items = applyBlocked(parsed.items))
+        }
+        DemoCatalog.home(category, page)
+    }
+
+    suspend fun search(keyword: String, site: SiteConfig? = null): List<Vod> = withContext(Dispatchers.IO) {
+        val targets = if (site != null) listOf(site) else _sites.value.filter { it.canSearch }
+        val found = mutableListOf<Vod>()
+        for (s in targets) {
+            runCatching {
+                val token = s.spiderToken
+                if (token.isNotBlank() && prefs.remoteSpider) {
+                    val ctx = SpiderContext(s.api, s.ext, s.type, true, s.quickSearch != 0, s.filterable != 0)
+                    val res = spider.call("search", ctx, mapOf("keyword" to keyword, "page" to "1"))
+                    res.data?.let { found += VodParser.parseHome(it, s.key).items }
+                } else if (s.api.startsWith("http")) {
+                    val url = "${s.api}${if (s.api.contains('?')) '&' else '?'}ac=search&at=26&wd=${java.net.URLEncoder.encode(keyword, "UTF-8")}"
+                    found += VodParser.parseHome(Net.get(url), s.key).items
+                }
+            }
+        }
+        val result = applyBlocked(found).ifEmpty { DemoCatalog.search(keyword) }
+        result.distinctBy { it.id + it.name }
+    }
+
+    suspend fun detail(vod: Vod): Vod = withContext(Dispatchers.IO) {
+        val site = _sites.value.firstOrNull { it.key == vod.siteKey }
+        if (site == null) return@withContext DemoCatalog.detail(vod.id) ?: vod
+        val token = site.spiderToken
+        if (token.isNotBlank() && prefs.remoteSpider) {
+            val ctx = SpiderContext(site.api, site.ext, site.type, site.canSearch, site.quickSearch != 0, site.filterable != 0)
+            val res = spider.call("detail", ctx, mapOf("id" to vod.id))
+            res.data?.let { VodParser.parseDetail(it, site.key).firstOrNull() }?.let { return@withContext it }
+        }
+        if (site.api.startsWith("http")) {
+            val url = "${site.api}${if (site.api.contains('?')) '&' else '?'}ac=detail&at=26&id=${java.net.URLEncoder.encode(vod.id, "UTF-8")}"
+            val text = Net.get(url)
+            VodParser.parseDetail(text, site.key).firstOrNull()?.let { return@withContext it }
+        }
+        vod
+    }
+
+    suspend fun playUrl(vod: Vod, episode: Episode): String = withContext(Dispatchers.IO) {
+        if (episode.url.startsWith("http")) return@withContext episode.url
+        val site = _sites.value.firstOrNull { it.key == vod.siteKey } ?: return@withContext ""
+        val ctx = SpiderContext(site.api, site.ext, site.type, site.canSearch, site.quickSearch != 0, site.filterable != 0)
+        val res = spider.call("play", ctx, mapOf("id" to episode.url, "flag" to "播放"))
+        res.data?.let { VodParser.parsePlay(it)?.url } ?: ""
+    }
+
+    private fun applyBlocked(list: List<Vod>): List<Vod> {
+        val words = prefs.blockedWords.split('\n', ',', ' ').map { it.trim() }.filter { it.length >= 2 }
+        if (words.isEmpty()) return list
+        return list.filterNot { v -> words.any { w -> v.name.contains(w, true) || v.description.contains(w, true) } }
+    }
+
+    fun toggleFavorite(vod: Vod) {
+        val current = _favorites.value
+        val next = if (current.any { it.id == vod.id }) current.filterNot { it.id == vod.id } else listOf(vod) + current
+        _favorites.value = next
+        prefs.favoritesJson = AppJson.encodeToString(next)
+    }
+
+    fun isFavorite(id: String): Boolean = _favorites.value.any { it.id == id }
+
+    fun addHistory(item: HistoryItem) {
+        val next = (listOf(item) + _history.value.filterNot { it.vod.id == item.vod.id }).take(200)
+        _history.value = next
+        prefs.historyJson = AppJson.encodeToString(next)
+    }
+
+    fun clearHistory() {
+        _history.value = emptyList()
+        prefs.historyJson = "[]"
+    }
+
+    fun addDownload(item: DownloadItem) {
+        _downloads.value = listOf(item) + _downloads.value
+    }
+
+    fun removeDownload(title: String) {
+        _downloads.value = _downloads.value.filterNot { it.title == title }
+    }
+}

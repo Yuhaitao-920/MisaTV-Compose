@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="MisaTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/misa_background</item>
+        <item name="android:statusBarColor">@color/misa_background</item>
+        <item name="android:navigationBarColor">@color/misa_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <color name="misa_background">#FF0F130D</color>
+    <color name="misa_launcher_background">#FF171C14</color>
+</resources>

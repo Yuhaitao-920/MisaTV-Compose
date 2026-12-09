@@ -1,0 +1,102 @@
+package com.misatv.compose.ui
+
+import android.app.Application
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.misatv.compose.data.Category
+import com.misatv.compose.data.DemoCatalog
+import com.misatv.compose.data.Episode
+import com.misatv.compose.data.HistoryItem
+import com.misatv.compose.data.HomeResult
+import com.misatv.compose.data.LiveChannel
+import com.misatv.compose.data.Repository
+import com.misatv.compose.data.SiteConfig
+import com.misatv.compose.data.Vod
+import kotlinx.coroutines.launch
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    val repo = Repository.get(app)
+
+    var site: SiteConfig? by mutableStateOf(null)
+    var category: String by mutableStateOf("推荐")
+    var page: Int by mutableStateOf(1)
+    var home: HomeResult by mutableStateOf(DemoCatalog.home("推荐"))
+    var homeLoading: Boolean by mutableStateOf(false)
+    var homeError: String? by mutableStateOf(null)
+
+    var searchText: String by mutableStateOf("")
+    var searchResults: List<Vod> by mutableStateOf(emptyList())
+    var searchLoading: Boolean by mutableStateOf(false)
+    var searchScopeSite: Boolean by mutableStateOf(false)
+
+    var detail: Vod? by mutableStateOf(null)
+    var detailLoading: Boolean by mutableStateOf(false)
+
+    var liveGroup: String by mutableStateOf("全部")
+    var liveChannel: LiveChannel? by mutableStateOf(null)
+    var currentEpisode: Episode? by mutableStateOf(null)
+    var pendingSearch: String? by mutableStateOf(null)
+
+    init {
+        site = repo.sites.value.firstOrNull()
+    }
+
+    fun switchSite(next: SiteConfig?) {
+        site = next
+        category = "推荐"
+        page = 1
+        loadHome()
+    }
+
+    fun switchCategory(next: String) {
+        category = next
+        page = 1
+        loadHome()
+    }
+
+    fun switchPage(next: Int) {
+        page = next.coerceIn(1, home.pageCount)
+        loadHome()
+    }
+
+    fun loadHome() = viewModelScope.launch {
+        homeLoading = true
+        homeError = null
+        runCatching { repo.home(site, category, page) }
+            .onSuccess { home = it }
+            .onFailure { homeError = it.message ?: "加载失败" }
+        homeLoading = false
+    }
+
+    fun search(query: String) = viewModelScope.launch {
+        searchText = query
+        if (query.isBlank()) {
+            searchResults = emptyList()
+            return@launch
+        }
+        searchLoading = true
+        runCatching { repo.search(query, if (searchScopeSite) site else null) }
+            .onSuccess { searchResults = it }
+            .onFailure { searchResults = emptyList() }
+        searchLoading = false
+    }
+
+    suspend fun loadDetail(vod: Vod): Vod {
+        detailLoading = true
+        val result = runCatching { repo.detail(vod) }.getOrDefault(vod)
+        detail = result
+        detailLoading = false
+        return result
+    }
+
+    fun saveProgress(vod: Vod, episode: Int, position: Long, duration: Long) {
+        repo.addHistory(HistoryItem(vod, episode, position, duration))
+    }
+
+    fun requestSearch(query: String) {
+        pendingSearch = query
+    }
+}

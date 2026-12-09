@@ -1,0 +1,492 @@
+package com.misatv.compose.spider
+
+import android.app.Application
+import android.content.Context
+import java.io.File
+import java.lang.reflect.Modifier
+
+/**
+ * Owns the lifecycle of the dynamic spider artifact.
+ *
+ * Aligned with MisaTV upstream SpiderHostPlugin. SAFETY INVARIANTS:
+ *  - [prepare] is the ONLY entry point that downloads or loads remote code.
+ *  - Every code-loading path first checks [experimentalEnabled]; when false it
+ *    returns a failed state without any network or classloader activity.
+ *  - A single artifact failure is always captured into state, never thrown to
+ *    the app's main path.
+ *
+ * For WexGuard-style hardened jars the visible dex only contains Init/DexNative
+ * proxies plus `*Guard` stubs. The real spider lives in an encrypted asset and
+ * is resolved inside the Guard constructor when the shell is initialized. We
+ * therefore instantiate the Guard class per site (never call Init.getSpider
+ * ourselves), exactly like upstream.
+ */
+class SpiderManager(
+    private val context: Context,
+    private val experimentalEnabled: () -> Boolean,
+) {
+    private val cache = SpiderCache(context)
+    private val downloader = SpiderDownloader()
+    private val lock = Any()
+
+    @Volatile
+    private var state: SpiderStateInfo = idleState()
+    @Volatile
+    private var loader: ClassLoader? = null
+    @Volatile
+    private var instance: Spider? = null
+    @Volatile
+    private var currentMd5: String? = null
+    @Volatile
+    private var disabled: Boolean = false
+    @Volatile
+    private var lastArtifact: SpiderArtifact? = null
+    @Volatile
+    private var shellJar: File? = null
+    @Volatile
+    private var shellReady = false
+
+    /** Guard instances and their classes, keyed by site api class name. */
+    private val guards = HashMap<String, GuardHolder>()
+
+    private class GuardHolder(val instance: Any, val clazz: Class<*>)
+
+    fun getState(): SpiderStateInfo = synchronized(lock) { state }
+
+    /**
+     * Explicit preparation. Called only from a user-initiated action in Flutter.
+     * Never invoked from app startup or background refresh.
+     */
+    fun prepare(info: SpiderArtifactInfo): SpiderStateInfo {
+        synchronized(lock) {
+            if (disabled) {
+                state = state.copy(status = STATUS_DISABLED, errorMessage = "Spider 源已被禁用")
+                return state
+            }
+            if (!experimentalEnabled()) {
+                state = state.copy(
+                    status = STATUS_FAILED,
+                    errorMessage = "实验功能未开启：请先在设置中手动开启远程 spider 加载",
+                )
+                return state
+            }
+
+            val artifact = SpiderArtifact.parse(info.token)
+            if (artifact == null || artifact.url.isEmpty()) {
+                state = state.copy(status = STATUS_FAILED, errorMessage = "spider 地址无效")
+                return state
+            }
+            lastArtifact = artifact
+
+            try {
+                // MD5 unchanged && loader already created -> reuse, no download.
+                if (artifact.md5 != null && artifact.md5 == currentMd5 && loader != null) {
+                    state = state.copy(
+                        status = STATUS_READY,
+                        errorMessage = null,
+                        cached = true,
+                    )
+                    return state
+                }
+
+                state = state.copy(
+                    status = STATUS_DOWNLOADING,
+                    errorMessage = null,
+                    url = artifact.url,
+                    md5 = artifact.md5 ?: "",
+                )
+
+                val file = resolveFile(artifact)
+                state = state.copy(status = STATUS_VERIFYING)
+
+                if (artifact.md5 != null) {
+                    val actual = cache.md5(file)
+                    if (!actual.equals(artifact.md5!!, ignoreCase = true)) {
+                        throw SpiderLoadException("MD5 校验失败: expected=${artifact.md5}, actual=$actual")
+                    }
+                }
+
+                state = state.copy(status = STATUS_LOADING)
+                releaseLoader()
+
+                val jars = listOf(file)
+                val assetsDir = File(context.applicationContext.cacheDir, "guard_assets/${file.absolutePath.hashCode()}").apply { mkdirs() }
+                extractShellAssets(file, assetsDir, ::makeReadOnly)
+                val optimizedDir = File(context.applicationContext.cacheDir, "spider_dex").apply { mkdirs() }
+
+                val isShell = runCatching { ZipFileProbe.hasClass(file, SHELL_INIT_CLASS) }.getOrDefault(false)
+                val newLoader: ClassLoader = if (isShell) {
+                    ShellSpiderClassLoader(
+                        file.absolutePath,
+                        optimizedDir.absolutePath,
+                        null,
+                        context.classLoader,
+                        jars,
+                    )
+                } else {
+                    dalvik.system.DexClassLoader(
+                        file.absolutePath,
+                        optimizedDir.absolutePath,
+                        null,
+                        context.classLoader,
+                    )
+                }
+
+                // Initialize the hardened shell (Init.init(Application)) while the
+                // thread context classloader points at the jar, so DexNative can
+                // read assets/wexguard_v8.so and System.load the ARM lib.
+                val prevTccl = Thread.currentThread().contextClassLoader
+                Thread.currentThread().contextClassLoader = newLoader
+                try {
+                    if (isShell) initShell(newLoader)
+                } finally {
+                    Thread.currentThread().contextClassLoader = prevTccl
+                }
+
+                loader = newLoader
+                shellJar = file
+                shellReady = isShell
+                currentMd5 = artifact.md5
+                // Non-shell jars resolved eagerly; shell guards are created per site.
+                instance = if (!isShell) instantiate(newLoader, artifact, file) else null
+                state = state.copy(
+                    status = STATUS_READY,
+                    errorMessage = null,
+                    cached = true,
+                )
+                return state
+            } catch (e: Throwable) {
+                releaseLoader()
+                val message = errorChain(e)
+                state = state.copy(status = STATUS_FAILED, errorMessage = message)
+                return state
+            }
+        }
+    }
+
+    /** Initialize the WexGuard shell: find an init(...) overload and invoke it once. */
+    private fun initShell(loader: ClassLoader) {
+        val initCls = Class.forName(SHELL_INIT_CLASS, false, loader)
+        val methods = initCls.declaredMethods.filter { it.name == "init" }
+        val target = methods.firstOrNull { m ->
+            val ps = m.parameterTypes
+            ps.size == 1 && ps[0].isAssignableFrom(Application::class.java)
+        } ?: methods.firstOrNull { it.parameterTypes.isEmpty() }
+            ?: methods.firstOrNull { it.parameterTypes.size == 1 && it.parameterTypes[0] == Context::class.java }
+            ?: return // Init exists but no usable init: treat as plain jar.
+
+        val app = applicationObject()
+        target.isAccessible = true
+        if (target.parameterTypes.isEmpty()) {
+            if (Modifier.isStatic(target.modifiers)) target.invoke(null) else {
+                val holder = initCls.getDeclaredConstructor().newInstance()
+                target.invoke(holder)
+            }
+        } else {
+            val arg: Any = if (target.parameterTypes[0].isAssignableFrom(Application::class.java)) {
+                app ?: throw SpiderLoadException("无法取得 Application（加固壳 Init.init 需要它）")
+            } else {
+                context.applicationContext
+            }
+            if (Modifier.isStatic(target.modifiers)) target.invoke(null, arg) else {
+                val holder = initCls.getDeclaredConstructor().newInstance()
+                target.invoke(holder, arg)
+            }
+        }
+    }
+
+    /** Flutter's applicationContext is usually the Application itself. */
+    private fun applicationObject(): Application? {
+        (context.applicationContext as? Application)?.let { return it }
+        var c: Context? = context
+        val seen = HashSet<Context>()
+        while (c != null && seen.add(c)) {
+            (c as? Application)?.let { return it }
+            (c.applicationContext as? Application)?.let { return it }
+            c = (c as? android.content.ContextWrapper)?.baseContext
+        }
+        for (spec in arrayOf(
+            "android.app.ActivityThread" to "currentApplication",
+            "android.app.AppGlobals" to "getInitialApplication",
+        )) {
+            try {
+                val cls = Class.forName(spec.first)
+                val m = cls.getDeclaredMethod(spec.second).apply { isAccessible = true }
+                (m.invoke(null) as? Application)?.let { return it }
+            } catch (_: Throwable) {
+            }
+        }
+        return null
+    }
+
+    fun retry(): SpiderStateInfo {
+        val artifact = lastArtifact ?: run {
+            state = state.copy(status = STATUS_FAILED, errorMessage = "没有可重试的 spider")
+            return state
+        }
+        return prepare(
+            SpiderArtifactInfo(
+                url = artifact.url,
+                md5 = artifact.md5,
+                name = artifact.name,
+                token = artifact.token,
+            ),
+        )
+    }
+
+    fun clearCache(): SpiderStateInfo {
+        synchronized(lock) {
+            releaseLoader()
+            cache.clear()
+            currentMd5 = null
+            lastArtifact = null
+            state = idleState()
+            return state
+        }
+    }
+
+    fun setDisabled(value: Boolean): SpiderStateInfo {
+        synchronized(lock) {
+            disabled = value
+            if (value) releaseLoader()
+            state = state.copy(
+                status = if (value) STATUS_DISABLED else STATUS_IDLE,
+                disabled = value,
+            )
+            return state
+        }
+    }
+
+    fun call(method: String, siteContext: SpiderContext, extra: Map<String, String>): SpiderCallResult {
+        synchronized(lock) {
+            if (!experimentalEnabled()) {
+                return errorResult("实验功能未开启，禁止执行远程 spider")
+            }
+            if (disabled) return errorResult("Spider 源已被禁用")
+            val activeLoader = loader ?: return errorResult("Spider 尚未加载")
+
+            // Resolve the spider for this site.
+            val target: Any
+            val guardClass: Class<*>
+            if (shellReady) {
+                val apiRaw = siteContext.api.orEmpty()
+                val className = apiRaw.removePrefix("csp_").trim()
+                if (className.isEmpty()) return errorResult("站点缺少 spider 类名(api)")
+                val holder = guards.getOrPut(className) {
+                    val prevTccl = Thread.currentThread().contextClassLoader
+                    Thread.currentThread().contextClassLoader = activeLoader
+                    try {
+                        val clazz = Class.forName(className, true, activeLoader)
+                        val obj = clazz.getDeclaredConstructor().newInstance()
+                        // init(Context, ext) — shell spiders read cookies from ext.
+                        try {
+                            clazz.getMethod("init", Context::class.java, String::class.java)
+                                .invoke(obj, context.applicationContext, siteContext.ext)
+                        } catch (_: NoSuchMethodException) {
+                            try {
+                                clazz.getMethod("init", Context::class.java)
+                                    .invoke(obj, context.applicationContext)
+                            } catch (_: NoSuchMethodException) {
+                            }
+                        }
+                        GuardHolder(obj, clazz)
+                    } finally {
+                        Thread.currentThread().contextClassLoader = prevTccl
+                    }
+                }
+                target = holder.instance
+                guardClass = holder.clazz
+            } else {
+                val local = instance ?: return errorResult("Spider 尚未加载")
+                // Wrap the local Spider in a reflective adapter so both paths share
+                // the same method-dispatch code below.
+                return invokeLocal(local, method, siteContext, extra)
+            }
+
+            val params = siteContext.toParams(extra)
+            val prevTccl = Thread.currentThread().contextClassLoader
+            Thread.currentThread().contextClassLoader = activeLoader
+            try {
+                return dispatch(guardClass, target, method, params)
+            } catch (e: Throwable) {
+                return SpiderCallResult(data = null, errorMessage = errorChain(e))
+            } finally {
+                Thread.currentThread().contextClassLoader = prevTccl
+            }
+        }
+    }
+
+    private fun invokeLocal(
+        local: Spider,
+        method: String,
+        siteContext: SpiderContext,
+        extra: Map<String, String>,
+    ): SpiderCallResult {
+        val params = siteContext.toParams(extra)
+        return try {
+            val json = when (method) {
+                "home" -> local.home(params)
+                "category" -> local.category(params)
+                "search" -> local.search(params)
+                "detail" -> local.detail(params)
+                "play" -> local.play(params)
+                else -> throw SpiderLoadException("未知 spider 方法: $method")
+            }
+            SpiderCallResult(data = json, errorMessage = null)
+        } catch (e: Throwable) {
+            SpiderCallResult(data = null, errorMessage = errorChain(e))
+        }
+    }
+
+    /** Reflective dispatch aligning with MisaTV upstream / SpiderHost.java. */
+    private fun dispatch(
+        clazz: Class<*>,
+        target: Any,
+        method: String,
+        params: Map<String, String>,
+    ): SpiderCallResult {
+        fun str(name: String, types: Array<Class<*>>, args: Array<Any?>): String {
+            val m = clazz.getMethod(name, *types)
+            m.isAccessible = true
+            return m.invoke(target, *args) as? String ?: ""
+        }
+        val bool: Class<*> = java.lang.Boolean.TYPE
+        val S = String::class.java
+        val data = when (method) {
+            "home" -> runCatching {
+                str("homeContent", arrayOf(bool), arrayOf(true))
+            }.getOrElse { str("homeVideoContent", emptyArray(), emptyArray()) }
+            "category" -> {
+                val tid = params["tid"] ?: "1"
+                val page = params["page"] ?: "1"
+                val raw = params["filter"].orEmpty()
+                val extend = LinkedHashMap<String, String>()
+                if (raw.contains('=')) {
+                    raw.split('&').forEach { part ->
+                        val pair = part.split('=', limit = 2)
+                        if (pair.size == 2) extend[pair[0]] = pair[1]
+                    }
+                }
+                str(
+                    "categoryContent", arrayOf(S, S, bool, HashMap::class.java),
+                    arrayOf(tid, page, true, extend),
+                )
+            }
+            "search" -> {
+                val keyword = params["keyword"].orEmpty()
+                val page = params["page"] ?: "1"
+                runCatching {
+                    str("searchContent", arrayOf(S, bool, S), arrayOf(keyword, false, page))
+                }.getOrElse {
+                    str("searchContent", arrayOf(S, bool), arrayOf(keyword, false))
+                }
+            }
+            "detail" -> {
+                val id = params["id"].orEmpty()
+                runCatching {
+                    str("detailContent", arrayOf(List::class.java), arrayOf(listOf(id)))
+                }.getOrElse { str("detailContent", arrayOf(S), arrayOf(id)) }
+            }
+            "play" -> {
+                val flag = params["flag"].orEmpty()
+                val id = params["id"].orEmpty()
+                runCatching {
+                    str("playerContent", arrayOf(S, S, List::class.java),
+                        arrayOf(flag, id, emptyList<String>()))
+                }.getOrElse {
+                    str("playerContent", arrayOf(S, S), arrayOf(flag, id))
+                }
+            }
+            else -> throw SpiderLoadException("未知 spider 方法: $method")
+        }
+        return SpiderCallResult(data = data, errorMessage = null)
+    }
+
+    private fun resolveFile(artifact: SpiderArtifact): File {
+        val file = cache.validCached(artifact) ?: run {
+            val downloaded = downloader.download(
+                artifact.url,
+                File(context.applicationContext.cacheDir, "spider_dl").apply { mkdirs() },
+            )
+            cache.install(artifact, downloaded)
+        }
+        cache.makeReadOnly(file)
+        return file
+    }
+
+    private fun makeReadOnly(file: File): Boolean {
+        if (!file.exists()) return false
+        if (file.canWrite()) file.setReadOnly()
+        if (file.canWrite()) {
+            try {
+                Runtime.getRuntime().exec(arrayOf("/system/bin/chmod", "444", file.absolutePath)).waitFor()
+            } catch (_: Throwable) {
+            }
+        }
+        return !file.canWrite()
+    }
+
+    private fun instantiate(loader: ClassLoader, artifact: SpiderArtifact, file: File): Spider {
+        val candidates = mutableListOf<String>()
+        artifact.name?.takeIf { it.contains('.') }?.let { candidates.add(it) }
+        candidates.add("com.misatv.compose.spider.SpiderImpl")
+        candidates.add("com.github.catvod.spider.${artifact.name ?: ""}")
+
+        for (className in candidates) {
+            if (className.endsWith('.')) continue
+            try {
+                val clazz = loader.loadClass(className)
+                if (Spider::class.java.isAssignableFrom(clazz)) {
+                    return clazz.getDeclaredConstructor().newInstance() as Spider
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return CatVodSpiderLoader.load(loader, artifact, file, context)
+            ?: throw SpiderLoadException("未在 artifact 中找到实现 Spider 接口的类（含 CatVod/TVBox jar）")
+    }
+
+    private fun releaseLoader() {
+        instance = null
+        loader = null
+        shellJar = null
+        shellReady = false
+        guards.clear()
+        currentMd5 = null
+    }
+
+    private fun errorChain(t: Throwable): String {
+        val parts = mutableListOf<String>()
+        var cur: Throwable? = t
+        var hops = 0
+        while (cur != null && hops++ < 6) {
+            val msg = cur.message
+            parts.add(cur.javaClass.name + if (msg.isNullOrEmpty()) "" else ": $msg")
+            cur = cur.cause
+        }
+        return parts.joinToString(" <- ")
+    }
+
+    private fun idleState() = SpiderStateInfo(
+        status = STATUS_IDLE,
+        errorMessage = null,
+        url = "",
+        md5 = "",
+        cached = false,
+        disabled = disabled,
+    )
+
+    private fun errorResult(message: String) = SpiderCallResult(data = null, errorMessage = message)
+
+    companion object {
+        private const val SHELL_INIT_CLASS = "com.github.catvod.spider.Init"
+
+        const val STATUS_IDLE = "idle"
+        const val STATUS_DOWNLOADING = "downloading"
+        const val STATUS_VERIFYING = "verifying"
+        const val STATUS_LOADING = "loading"
+        const val STATUS_READY = "ready"
+        const val STATUS_FAILED = "failed"
+        const val STATUS_DISABLED = "disabled"
+    }
+}

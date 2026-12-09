@@ -1,0 +1,369 @@
+package com.misatv.compose.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
+
+val AppJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+    coerceInputValues = true
+    encodeDefaults = true
+}
+
+private fun JsonElement?.str(default: String = ""): String = when (this) {
+    is JsonPrimitive -> contentOrNull ?: default
+    is JsonObject -> toString()
+    is JsonArray -> toString()
+    null -> default
+}
+
+private fun JsonElement?.int(default: Int = 0): Int = when (this) {
+    is JsonPrimitive -> contentOrNull?.toIntOrNull() ?: default
+    else -> default
+}
+
+@Serializable
+data class SiteConfig(
+    val key: String = "",
+    val name: String = "",
+    val api: String = "",
+    val ext: String = "",
+    val type: Int = 0,
+    val searchable: Int = 1,
+    val quickSearch: Int = 0,
+    val filterable: Int = 0,
+    val jar: String = "",
+    val spider: String = "",
+    val categories: List<String> = emptyList(),
+) {
+    val displayName: String get() = name.ifBlank { key }
+    val spiderToken: String get() = spider.ifBlank { jar }
+    val canSearch: Boolean get() = searchable != 0
+}
+
+@Serializable
+data class Episode(val name: String, val url: String)
+
+@Serializable
+data class Vod(
+    val id: String = "",
+    val name: String = "",
+    val pic: String = "",
+    val remarks: String = "",
+    val type: String = "",
+    val year: String = "",
+    val area: String = "",
+    val actor: String = "",
+    val director: String = "",
+    val description: String = "",
+    val episodes: List<Episode> = emptyList(),
+    val siteKey: String = "",
+    val categoryId: String = "",
+) {
+    val score: String get() = if (remarks.isBlank()) "暂无评分" else remarks
+}
+
+data class Category(val id: String, val name: String)
+
+data class LiveChannel(
+    val name: String,
+    val url: String,
+    val group: String = "默认",
+    val logo: String = "",
+    val epg: String = "",
+)
+
+@Serializable
+data class HistoryItem(
+    val vod: Vod,
+    val episodeIndex: Int,
+    val position: Long,
+    val duration: Long,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class DownloadItem(
+    val title: String,
+    val url: String,
+    val progress: Float = 0f,
+    val state: String = "排队中",
+)
+
+data class FilterGroup(val name: String, val values: List<String>)
+
+data class HomeResult(
+    val items: List<Vod>,
+    val categories: List<Category>,
+    val filters: List<FilterGroup>,
+    val pageCount: Int = 1,
+)
+
+/** Tolerant TVBox/CMS JSON decoder: handles `list`, `class`, `filters` and
+ * `vod_play_url` / `vod_play_list` in one place. */
+object VodParser {
+
+    fun parseHome(json: String, siteKey: String): HomeResult {
+        val root = runCatching { AppJson.parseToJsonElement(json).jsonObject }.getOrElse { return HomeResult(emptyList(), emptyList(), emptyList()) }
+        val list = root["list"]?.jsonArray.orEmpty()
+        val items = list.mapNotNull { runCatching { parseVod(it.jsonObject, siteKey) }.getOrNull() }
+        val cats = root["class"]?.jsonArray.orEmpty().mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val id = o["type_id"].str()
+            val name = o["type_name"].str()
+            if (name.isBlank()) null else Category(id, name)
+        }
+        val filters = root["filters"]?.jsonObject?.entries?.mapNotNull { (key, value) ->
+            val group = value as? JsonObject ?: return@mapNotNull null
+            val name = group["key"].str(key)
+            val values = mutableListOf<String>()
+            group.forEach { (k, v) ->
+                if (k == "key") return@forEach
+                val arr = v as? JsonArray ?: return@forEach
+                arr.forEach { pair ->
+                    val p = pair as? JsonArray ?: return@forEach
+                    if (p.size >= 2) values += p[1].str()
+                }
+            }
+            if (values.isEmpty()) null else FilterGroup(name, values)
+        }.orEmpty()
+        val pageCount = root["pagecount"].int(1).coerceAtLeast(1)
+        return HomeResult(items, cats, filters, pageCount)
+    }
+
+    fun parseDetail(json: String, siteKey: String): List<Vod> {
+        val root = runCatching { AppJson.parseToJsonElement(json).jsonObject }.getOrElse { return emptyList() }
+        val list = root["list"]?.jsonArray
+            ?: root["detail"]?.jsonArray
+            ?: return emptyList()
+        return list.mapNotNull { runCatching { parseVod(it.jsonObject, siteKey) }.getOrNull() }
+    }
+
+    fun parseVod(o: JsonObject, siteKey: String = ""): Vod {
+        val episodes = parseEpisodes(o)
+        return Vod(
+            id = o["vod_id"].str(),
+            name = o["vod_name"].str("未命名"),
+            pic = o["vod_pic"].str(),
+            remarks = o["vod_remarks"].str(),
+            type = o["vod_type"].str(),
+            year = o["vod_year"].str(),
+            area = o["vod_area"].str(),
+            actor = o["vod_actor"].str(),
+            director = o["vod_director"].str(),
+            description = o["vod_content"].str(),
+            episodes = episodes,
+            siteKey = siteKey,
+            categoryId = o["type_id"].str(),
+        )
+    }
+
+    private fun parseEpisodes(o: JsonObject): List<Episode> {
+        val fromList = (o["vod_play_list"] as? JsonArray)?.flatMap { group ->
+            val g = group as? JsonObject ?: return@flatMap emptyList()
+            val urls = (g["urls"] as? JsonArray).orEmpty()
+            urls.mapNotNull { u ->
+                val ue = u as? JsonObject ?: return@mapNotNull null
+                Episode(ue["name"].str("播放"), ue["url"].str())
+            }
+        }.orEmpty()
+        if (fromList.isNotEmpty()) return fromList
+
+        val raw = o["vod_play_url"].str()
+        if (raw.isBlank()) return emptyList()
+        return raw.split('\u0024').flatMap { block ->
+            block.split('#').mapNotNull { part ->
+                val idx = part.indexOf('$')
+                if (idx > 0) Episode(part.substring(0, idx), part.substring(idx + 1))
+                else if (part.isNotBlank()) Episode("播放", part) else null
+            }
+        }
+    }
+
+    fun parsePlay(json: String): Episode? {
+        val root = runCatching { AppJson.parseToJsonElement(json).jsonObject }.getOrElse { return null }
+        val list = root["list"]?.jsonArray.orEmpty()
+        val first = list.firstOrNull() as? JsonObject ?: root
+        val url = first["url"].str()
+        if (url.isBlank()) return null
+        return Episode(first["flag"].str("播放"), url)
+    }
+}
+
+/** Local preferences. All data stays on this device. */
+class Prefs(context: Context) {
+    private val sp: SharedPreferences = context.applicationContext.getSharedPreferences("misatv_compose", Context.MODE_PRIVATE)
+
+    var seedColor: Int
+        get() = sp.getInt("seed_color", 0xFF8BC34A.toInt())
+        set(value) = sp.edit().putInt("seed_color", value).apply()
+
+    var themeMode: Int // 0=system, 1=dark, 2=light
+        get() = sp.getInt("theme_mode", 1)
+        set(value) = sp.edit().putInt("theme_mode", value).apply()
+
+    var immersiveMode: Boolean
+        get() = sp.getBoolean("immersive_mode", false)
+        set(value) = sp.edit().putBoolean("immersive_mode", value).apply()
+
+    var navAutoHide: Boolean
+        get() = sp.getBoolean("nav_auto_hide", false)
+        set(value) = sp.edit().putBoolean("nav_auto_hide", value).apply()
+
+    var navSize: Int
+        get() = sp.getInt("nav_size", 1)
+        set(value) = sp.edit().putInt("nav_size", value).apply()
+
+    var eulaAccepted: Boolean
+        get() = sp.getBoolean("eula_accepted", false)
+        set(value) = sp.edit().putBoolean("eula_accepted", value).apply()
+
+    var subscriptionUrl: String
+        get() = sp.getString("subscription_url", "").orEmpty()
+        set(value) = sp.edit().putString("subscription_url", value).apply()
+
+    var sitesJson: String
+        get() = sp.getString("sites_json", "").orEmpty()
+        set(value) = sp.edit().putString("sites_json", value).apply()
+
+    var favoritesJson: String
+        get() = sp.getString("favorites_json", "[]").orEmpty()
+        set(value) = sp.edit().putString("favorites_json", value).apply()
+
+    var historyJson: String
+        get() = sp.getString("history_json", "[]").orEmpty()
+        set(value) = sp.edit().putString("history_json", value).apply()
+
+    var remoteSpider: Boolean
+        get() = sp.getBoolean("remote_spider", true)
+        set(value) = sp.edit().putBoolean("remote_spider", value).apply()
+
+    var blockedWords: String
+        get() = sp.getString("blocked_words", "").orEmpty()
+        set(value) = sp.edit().putString("blocked_words", value).apply()
+
+    var playerSpeed: Float
+        get() = sp.getFloat("player_speed", 1f)
+        set(value) = sp.edit().putFloat("player_speed", value).apply()
+
+    var playerFit: Int
+        get() = sp.getInt("player_fit", 0)
+        set(value) = sp.edit().putInt("player_fit", value).apply()
+
+    var danmakuEnabled: Boolean
+        get() = sp.getBoolean("danmaku", false)
+        set(value) = sp.edit().putBoolean("danmaku", value).apply()
+
+    var subtitleSize: Int
+        get() = sp.getInt("subtitle_size", 18)
+        set(value) = sp.edit().putInt("subtitle_size", value).apply()
+
+    var liveSource: String
+        get() = sp.getString("live_source", "").orEmpty()
+        set(value) = sp.edit().putString("live_source", value).apply()
+
+    var driveCookie: String
+        get() = sp.getString("drive_cookie", "").orEmpty()
+        set(value) = sp.edit().putString("drive_cookie", value).apply()
+}
+
+/** Small HTTP helper with cleartext support for user-provided subscriptions. */
+object Net {
+    val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    suspend fun get(url: String, headers: Map<String, String> = emptyMap()): String = withContext(Dispatchers.IO) {
+        val builder = Request.Builder().url(url)
+        headers.forEach { (k, v) -> builder.header(k, v) }
+        client.newCall(builder.build()).execute().use { response ->
+            if (!response.isSuccessful) error("HTTP ${response.code}")
+            response.body?.string() ?: error("空响应")
+        }
+    }
+}
+
+/** Demo catalogue only: MisaTV ships with no built-in content source. */
+object DemoCatalog {
+    private val titles = listOf(
+        "星际漫游", "山海寻梦", "霓虹街区", "深蓝档案", "长夜将明", "风起洛阳",
+        "无声证言", "平行日落", "最后一班列车", "青苹果乐园", "迷雾灯塔", "荒野来信",
+        "春日序曲", "城市边缘", "银河旅店", "逆光奔跑", "旧城新事", "海街日记",
+        "云端之上", "沉默的证人", "远方来客", "时间的形状", "午夜剧场", "追光的人",
+    )
+    private val genres = listOf("科幻", "悬疑", "剧情", "动画", "纪录片", "喜剧", "动作", "爱情")
+    private val years = listOf("2026", "2025", "2024", "2023", "2022")
+    private val areas = listOf("中国大陆", "中国香港", "日本", "韩国", "美国")
+
+    fun categories(): List<Category> = listOf(
+        Category("推荐", "推荐"),
+        Category("电影", "电影"),
+        Category("电视剧", "电视剧"),
+        Category("综艺", "综艺"),
+        Category("动漫", "动漫"),
+        Category("纪录片", "纪录片"),
+    )
+
+    fun home(category: String, page: Int = 1): HomeResult {
+        val offset = (page - 1) * 12
+        val items = (0 until 12).map { i ->
+            val seed = (offset + i) % titles.size
+            val title = titles[seed]
+            Vod(
+                id = "demo-$seed",
+                name = title,
+                pic = "",
+                remarks = when (seed % 4) { 0 -> "更新至 24 集"; 1 -> "HD 1080P"; 2 -> "完结"; else -> "热播中" },
+                type = genres[seed % genres.size],
+                year = years[seed % years.size],
+                area = areas[seed % areas.size],
+                actor = "演员 ${(seed % 9) + 1}、演员 ${(seed % 7) + 2}",
+                director = "导演 ${(seed % 5) + 1}",
+                description = "《$title》是一部${genres[seed % genres.size]}题材作品。本条目为界面演示数据，导入你自己的订阅源后即可显示真实内容。",
+                episodes = (1..12).map { n -> Episode("第 $n 集", "demo://$seed/$n") },
+                categoryId = category,
+            )
+        }
+        return HomeResult(items, categories(), emptyList(), 12)
+    }
+
+    fun detail(id: String): Vod? {
+        val seed = id.removePrefix("demo-").toIntOrNull() ?: return null
+        return home("推荐", seed / 12 + 1).items.firstOrNull { it.id == id }
+            ?: home("推荐").items.firstOrNull { it.id == "demo-${seed % titles.size}" }
+    }
+
+    fun search(keyword: String): List<Vod> {
+        if (keyword.isBlank()) return emptyList()
+        return (0 until titles.size).mapNotNull { i ->
+            val item = home("推荐", i / 12 + 1).items.firstOrNull { it.id == "demo-$i" }
+            if (item != null && (item.name.contains(keyword, true) || item.type.contains(keyword, true))) item else null
+        }.take(40)
+    }
+
+    fun channels(): List<LiveChannel> = listOf(
+        "央视一套", "央视新闻", "央视体育", "北京卫视", "东方卫视", "湖南卫视",
+        "浙江卫视", "江苏卫视", "广东卫视", "深圳卫视", "影视频道", "纪实频道",
+    ).mapIndexed { i, name ->
+        LiveChannel(name, "demo://live/$i", if (i < 3) "央视" else "卫视")
+    }
+}
