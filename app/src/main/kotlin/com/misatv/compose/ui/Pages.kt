@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import com.misatv.compose.data.DemoCatalog
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun HomePage(vm: AppViewModel) {
     val actions = LocalAppActions.current
@@ -274,7 +275,7 @@ fun LivePage(vm: AppViewModel) {
 
     Column(Modifier.fillMaxSize()) {
         PageTitle("直播", "本地播放，不内置任何直播源")
-        ChipRow(groups, vm.liveGroup) { vm.liveGroup = it }
+        ChipRow(groups, vm.liveGroup, onSelect = { vm.liveGroup = it })
         LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp)) {
             items(shown) { channel ->
                 Surface(
@@ -346,7 +347,7 @@ fun LibraryPage(vm: AppViewModel) {
     }
 }
 
-private fun formatTime(ms: Long): String {
+fun formatTime(ms: Long): String {
     val total = ms / 1000
     return "%02d:%02d:%02d".format(total / 3600, (total % 3600) / 60, total % 60)
 }
