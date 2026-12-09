@@ -52,6 +52,9 @@ class SpiderManager(
     private var shellJar: File? = null
     @Volatile
     private var shellReady = false
+    /** 同一 md5 的壳正在解包中：native Init.init/System.load 绝不能并发执行，
+     *  多入口（冷启动 ensureSpider / afterImport / loadHome / home）同时解包会 SIGSEGV 闪退。 */
+    private var preparingMd5: String? = null
 
     /** Guard instances and their classes, keyed by site api class name. */
     private val guards = HashMap<String, GuardHolder>()
@@ -62,19 +65,49 @@ class SpiderManager(
 
     fun getState(): SpiderStateInfo = synchronized(lock) { state }
 
-    /** 上次冷启动加载加固壳是否留下了未清除的崩溃标记。 */
-    fun shellAutoLoadBlocked(): Boolean = runCatching { shellPendingMarker.exists() }.getOrDefault(false)
+    /** 本进程只判定一次崩溃屏蔽，避免多处查询各自消费标记造成状态漂移。 */
+    @Volatile
+    private var shellBlockChecked = false
+    @Volatile
+    private var shellBlockedThisLaunch = false
+
+    /**
+     * 上次冷启动加载加固壳是否留下了未清除的崩溃标记。
+     * 关键：只屏蔽「一次」启动。若永久屏蔽，用户重开 App 会一直停在 idle
+     * 且首页报错，必须手动去设置点加载——这是 v22 的体验问题。
+     * 策略：崩溃标记 -> 本次启动屏蔽并把标记改写为 blocked -> 下次启动自动重试。
+     */
+    fun shellAutoLoadBlocked(): Boolean {
+        if (shellBlockChecked) return shellBlockedThisLaunch
+        shellBlockChecked = true
+        val marker = shellPendingMarker
+        if (!marker.exists()) {
+            shellBlockedThisLaunch = false
+            return false
+        }
+        val value = runCatching { marker.readText().trim() }.getOrDefault("")
+        shellBlockedThisLaunch = if (value == "blocked") {
+            // 上一次已因崩溃屏蔽过一次，这次给用户一次自动恢复机会。
+            runCatching { marker.delete() }
+            false
+        } else {
+            // 首次发现 native 崩溃残留：本次跳过自动解包，记下已屏蔽。
+            runCatching { marker.writeText("blocked\n") }
+            true
+        }
+        return shellBlockedThisLaunch
+    }
 
     /** 用户在设置里手动点「加载 JAR」时解除屏蔽，允许再试一次。 */
     fun clearShellAutoLoadBlock() {
+        shellBlockChecked = true
+        shellBlockedThisLaunch = false
         runCatching { if (shellPendingMarker.exists()) shellPendingMarker.delete() }
     }
 
     private fun markShellLoading() {
         runCatching {
-            shellPendingMarker.writeText(
-                "spider shell init at ${System.currentTimeMillis()}\n",
-            )
+            shellPendingMarker.writeText("loading at ${System.currentTimeMillis()}\n")
         }
     }
 

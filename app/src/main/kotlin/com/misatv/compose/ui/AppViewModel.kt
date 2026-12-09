@@ -116,8 +116,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // 秒显上次缓存的首页内容，不等加固壳 native 解包（约 16 秒）。
         repo.cachedHome(site?.key)?.let { home = it }
         val shellBlocked = repo.shellAutoLoadBlocked()
-        if (shellBlocked && site?.api?.startsWith("csp_") == true) {
-            homeError = "上次加固壳解包导致闪退，已暂停自动加载。请到 设置 → Spider 手动重试。"
+        // 屏蔽只影响自动解包；有缓存就静默显示缓存，不用红色错误页吓人。
+        // 只有完全没有缓存时才给出可操作的温和提示。
+        if (shellBlocked && site?.api?.startsWith("csp_") == true && home.items.isEmpty()) {
+            homeError = "加固壳暂未就绪，点「重试」加载，或到 设置 → Spider 手动加载 JAR。"
         }
         // 冷启动：加固壳 native 解包放到后台，就绪后再静默刷新成最新内容。
         // 若上次解包把进程打挂，这次只显示缓存，不再自动解包造成闪退循环。
@@ -146,6 +148,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!repo.shellAutoLoadBlocked() && site?.api?.startsWith("csp_") == true &&
             repo.prefs.remoteSpider && !repo.spiderReady()
         ) {
+            spiderBusy = true
+            runCatching { repo.ensureSpider() }
+            spiderBusy = false
+        }
+        loadHome(force = true)
+    }
+
+    /** 首页「重试」：用户主动要求 = 解除屏蔽并重新解包（单次屏蔽期间也需要能恢复）。 */
+    fun retryShell() = viewModelScope.launch {
+        repo.allowShellAutoLoad()
+        homeError = null
+        if (site?.api?.startsWith("csp_") == true && repo.prefs.remoteSpider && !repo.spiderReady()) {
             spiderBusy = true
             runCatching { repo.ensureSpider() }
             spiderBusy = false
@@ -192,9 +206,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val cached = repo.cachedHome(site?.key)
         if (!force && shellPending && cached != null) {
             home = cached
-            homeError = if (repo.shellAutoLoadBlocked()) {
-                "上次加固壳解包导致闪退，已暂停自动加载。请到 设置 → Spider 手动重试。"
-            } else null
+            homeError = null // 有缓存就是正常内容，不显示红色错误
             return@launch
         }
         homeLoading = true

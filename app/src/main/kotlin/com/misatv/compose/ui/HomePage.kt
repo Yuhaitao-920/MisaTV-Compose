@@ -121,7 +121,7 @@ fun HomePage(vm: AppViewModel) {
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f))
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(onClick = { vm.loadHome() }) { Text("重试") }
+                        Button(onClick = { vm.retryShell() }) { Text("重试") }
                         OutlinedButton(onClick = { showSitePicker = true }) { Text("切换站点") }
                         OutlinedButton(onClick = { actions.go("settings") }) { Text("去设置") }
                     }

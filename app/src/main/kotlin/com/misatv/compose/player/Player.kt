@@ -13,6 +13,8 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.misatv.compose.RuntimeLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URI
@@ -105,6 +107,9 @@ object PlayerHub {
             putAll(extraHeaders)
         }
         val url = withContext(Dispatchers.IO) { resolveFinalUrl(raw, headers) }
+        // 返回主页时 LaunchedEffect 会被取消；若解析期间页面已退出，不要再启动播放，
+        // 否则全局单例播放器会在主页继续出声。
+        if (!currentCoroutineContext().isActive) return
         RuntimeLog.log("Live", "播放取址 raw=${raw.take(120)} final=${url.take(160)} headers=${headers.keys}")
 
         val player = get(context)

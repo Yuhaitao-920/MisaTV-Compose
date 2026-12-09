@@ -204,6 +204,9 @@ class Repository private constructor(context: Context) {
             name = token.split(';').getOrNull(1)?.takeIf { !it.equals("md5", true) && it.length != 32 },
             token = token,
         )
+        // 与冷启动 ensureSpider 共用互斥：手动点加载时后台可能正在解包，
+        // 两个 System.load 并发会崩溃。复用 SpiderManager 的 synchronized(lock) 已串行，
+        // 这里额外同步状态流，避免 _spiderState 被旧结果覆盖。
         spider.prepare(info).also { _spiderState.value = it }
     }
 
@@ -221,12 +224,23 @@ class Repository private constructor(context: Context) {
      * 用持久化的 artifact（缓存命中则无需重新下载）自动 prepare，
      * 让加固壳站点无需用户每次手动点"加载 JAR"。
      */
+    /** 加固壳解包互斥：native Init.init 不能并发，多个入口共享同一次准备结果。 */
+    private val spiderPrepareMutex = kotlinx.coroutines.sync.Mutex()
+
     suspend fun ensureSpider(): SpiderStateInfo? = withContext(Dispatchers.IO) {
         if (!prefs.remoteSpider || spiderReady()) return@withContext null
         if (spider.shellAutoLoadBlocked()) {
             RuntimeLog.warn("Spider", "上次加固壳 native 解包导致闪退，已暂停自动恢复；请在设置 → Spider 手动重试")
             return@withContext null
         }
+        spiderPrepareMutex.withLock {
+            // 排队期间别的入口可能已完成解包，直接复用，避免第二次 System.load。
+            if (spiderReady()) return@withLock null
+            ensureSpiderLocked()
+        }
+    }
+
+    private suspend fun ensureSpiderLocked(): SpiderStateInfo? {
         var token = prefs.spiderArtifact
         // 旧版本导入时未持久化 artifact：用已保存的订阅 URL 重新解析一次顶层 JAR。
         if (token.isBlank() && prefs.subscriptionUrl.isNotBlank()) {
@@ -241,7 +255,7 @@ class Repository private constructor(context: Context) {
                 if (token.isNotBlank()) prefs.spiderArtifact = token
             }
         }
-        if (token.isBlank()) return@withContext null
+        if (token.isBlank()) return null
         runCatching { prepareSpider(token) }.getOrNull()
     }
 

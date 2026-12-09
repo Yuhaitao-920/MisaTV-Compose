@@ -371,6 +371,15 @@ fun PlayerPage(vm: AppViewModel) {
         onDispose {
             val index = vod?.episodes?.indexOfFirst { it.url == episode?.url }?.coerceAtLeast(0) ?: 0
             if (vod != null) vm.saveProgress(vod, index, player.currentPosition, player.duration.takeIf { it != C.TIME_UNSET } ?: 0)
+            // 同直播页：PlayerHub 是全局单例，离开播放器（非画中画）必须 stop + 清空媒体项，
+            // 否则返回主页后声音继续。画中画模式下页面不会 dispose，不受影响。
+            if ((context as? Activity)?.isInPictureInPictureMode != true) {
+                runCatching {
+                    player.pause()
+                    player.stop()
+                    player.clearMediaItems()
+                }
+            }
             // 离开播放器时恢复竖屏与状态栏，避免其它页面卡在横屏/无状态栏。
             runCatching {
                 (context as? Activity)?.let { act ->
@@ -894,6 +903,14 @@ fun LivePlayerPage(vm: AppViewModel) {
         player.addListener(listener)
         onDispose {
             player.removeListener(listener)
+            // 离开直播页必须彻底停流：PlayerHub 是全局单例，只靠页面销毁不会停止播放，
+            // 返回主页后声音会一直持续。先移除监听再 stop，避免 stop 过程触发自动换线。
+            runCatching {
+                player.pause()
+                player.stop()
+                player.clearMediaItems()
+            }
+            com.misatv.compose.RuntimeLog.log("Live", "离开直播页，播放器已停止")
             runCatching {
                 (context as? Activity)?.let { act ->
                     act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
