@@ -63,12 +63,12 @@ internal class UdpMulticastDataSource : BaseDataSource(true) {
             bufPos = 0
             opened = true
             RuntimeLog.log("UdpLive", "加入组播 ${addr.hostAddress}:$port")
-            return androidx.media3.common.C.LENGTH_UNSET
+            return androidx.media3.common.C.LENGTH_UNSET.toLong()
         } catch (e: Throwable) {
             runCatching { socket?.close() }
             socket = null
             opened = false
-            throw androidx.media3.datasource.DataSourceException(e)
+            throw RuntimeException("加入 UDP 组播失败：${e.message}", e)
         }
     }
 
