@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -67,8 +68,9 @@ fun MainShell(vm: AppViewModel) {
     val prefs = remember { vm.repo.prefs }
     var eula by remember { mutableStateOf(!prefs.eulaAccepted) }
     var navVisible by remember { mutableStateOf(true) }
+    var navHideToken by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(prefs.navAutoHide) {
+    LaunchedEffect(prefs.navAutoHide, navHideToken) {
         if (prefs.navAutoHide) {
             delay(2600)
             navVisible = false
@@ -79,10 +81,7 @@ fun MainShell(vm: AppViewModel) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false)
             navVisible = true
-            if (prefs.navAutoHide) {
-                delay(2600)
-                navVisible = false
-            }
+            navHideToken++
         }
     }) {
         Scaffold(
