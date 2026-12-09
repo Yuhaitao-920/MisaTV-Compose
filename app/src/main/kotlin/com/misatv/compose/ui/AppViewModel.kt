@@ -183,8 +183,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         site = next
         category = "推荐"
         page = 1
-        // 不在这里调 loadHome()：HomePage 的 LaunchedEffect 监听 site/category/page 变化，
-        // 会统一触发一次加载，避免双重并发导致 homeLoading 状态竞态。
+        // v26：用户主动切站点属于明确授权——即使 v25 因 native 崩溃屏蔽了自动加载，
+        // 这里也要解除屏蔽并后台重试解包。否则切到 csp_ 站点时 JAR 永远是 idle，
+        // 首页抛「站点没有返回内容 · 加固壳 JAR 状态：idle」红色错误页（真实日志已复现）。
+        // 解包串行由 SpiderManager.prepare 的 synchronized(lock) 保证，不会并发 System.load。
+        // 不在此处直接调 loadHome()：HomePage 的 LaunchedEffect 监听 site/category/page 变化统一触发。
+        if (next != null && next.api.startsWith("csp_") && repo.prefs.remoteSpider && !repo.spiderReady()) {
+            repo.allowShellAutoLoad()
+            homeError = null
+            viewModelScope.launch {
+                spiderBusy = true
+                runCatching { repo.ensureSpider() }
+                spiderBusy = false
+                // JAR 就绪后强制刷新一次：LaunchedEffect 那次可能因 shellPending 命中缓存，
+                // force 确保拿到新站点的真实数据而不是停留在旧缓存。
+                loadHome(force = true)
+            }
+        }
     }
 
     fun switchCategory(next: String) {
