@@ -224,7 +224,7 @@ fun MediaLibraryPage() {
                 item {
                     Row(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Button(onClick = { scanning = !scanning }) {
-                            if (scanning) CircularProgressIndicator(MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
+                            if (scanning) CircularProgressIndicator(color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
                             else Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(if (scanning) "扫描中…" else "扫描文件夹")
@@ -392,7 +392,7 @@ fun SyncPage() {
     var lanEnabled by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     SubPage(title = "多端同步", actions = {
-        if (busy) CircularProgressIndicator(MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+        if (busy) CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
     }) {
         LazyColumn(Modifier.fillMaxSize()) {
             item {
@@ -766,6 +766,7 @@ fun SiteListPage(vm: AppViewModel) {
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun HistoryPage(vm: AppViewModel) {
+    val actions = LocalAppActions.current
     SubPage("观看历史", actions = {
         IconButton(onClick = { vm.repo.clearHistory() }) { Icon(Icons.Filled.Delete, "清空") }
     }) {
@@ -777,7 +778,7 @@ fun HistoryPage(vm: AppViewModel) {
                 items(history) { h ->
                     Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp).clickable {
-                            LocalAppActions.current.openDetail(h.vod)
+                            actions.openDetail(h.vod)
                         }) {
                         Column(Modifier.padding(14.dp)) {
                             Text(h.vod.name, style = MaterialTheme.typography.titleSmall)
@@ -796,6 +797,7 @@ fun HistoryPage(vm: AppViewModel) {
 
 @Composable
 fun FavoritesPage(vm: AppViewModel) {
+    val actions = LocalAppActions.current
     SubPage("我的收藏") {
         val favorites by vm.repo.favorites.collectAsState()
         if (favorites.isEmpty()) {
@@ -805,7 +807,7 @@ fun FavoritesPage(vm: AppViewModel) {
                 items(favorites) { fav ->
                     Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp).clickable {
-                            LocalAppActions.current.openDetail(fav)
+                            actions.openDetail(fav)
                         }) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.Favorite, null, tint = MaterialTheme.colorScheme.primary)
