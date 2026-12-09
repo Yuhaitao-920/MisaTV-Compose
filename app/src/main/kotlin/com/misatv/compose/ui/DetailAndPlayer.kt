@@ -259,6 +259,7 @@ fun PlayerPage(vm: AppViewModel) {
     var showDetailsSettings by remember { mutableStateOf(false) }
     var detailsVisible by remember { mutableStateOf(vm.repo.prefs.playerFit >= 0 && vm.repo.prefs.danmakuEnabled) }
     var error by remember { mutableStateOf<String?>(null) }
+    var fullscreen by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
     var volumeHudVisible by remember { mutableStateOf(false) }
     var seekHudVisible by remember { mutableStateOf(false) }
@@ -328,6 +329,15 @@ fun PlayerPage(vm: AppViewModel) {
         onDispose {
             val index = vod?.episodes?.indexOfFirst { it.url == episode?.url }?.coerceAtLeast(0) ?: 0
             if (vod != null) vm.saveProgress(vod, index, player.currentPosition, player.duration.takeIf { it != C.TIME_UNSET } ?: 0)
+            // 离开播放器时恢复竖屏与状态栏，避免其它页面卡在横屏/无状态栏。
+            runCatching {
+                (context as? Activity)?.let { act ->
+                    act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
+                    val p = act.window.attributes
+                    p.flags = p.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN.inv()
+                    act.window.attributes = p
+                }
+            }
         }
     }
 
@@ -357,14 +367,23 @@ fun PlayerPage(vm: AppViewModel) {
         player.seekTo((player.currentPosition + ms).coerceAtLeast(0))
     }
     fun toggleFullscreen() {
-        val win = (context as? Activity)?.window ?: return
-        val p = win.attributes
-        if (p.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN != 0) {
-            p.flags = p.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN.inv()
-        } else {
-            p.flags = p.flags or WindowManager.LayoutParams.FLAG_FULLSCREEN
+        val activity = context as? Activity ?: return
+        fullscreen = !fullscreen
+        try {
+            // 关键：真正请求横屏/竖屏，而不是只隐藏状态栏。configChanges 已声明
+            // orientation|screenSize，旋转不会重建 Activity。
+            activity.requestedOrientation = if (fullscreen)
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
+            val win = activity.window
+            val p = win.attributes
+            if (fullscreen) p.flags = p.flags or WindowManager.LayoutParams.FLAG_FULLSCREEN
+            else p.flags = p.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN.inv()
+            win.attributes = p
+        } catch (e: Throwable) {
+            com.misatv.compose.RuntimeLog.warn("Player", "切换横屏失败: ${e.message}")
         }
-        win.attributes = p
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {

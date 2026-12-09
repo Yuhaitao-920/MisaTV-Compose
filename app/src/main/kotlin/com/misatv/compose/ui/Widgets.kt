@@ -86,9 +86,10 @@ fun GlassPanel(
     content: @Composable () -> Unit,
 ) {
     val dark = !MaterialTheme.colorScheme.isLight
-    val bg = color ?: if (dark) Color(0xF21B2218) else Color(0xF7FFFFFF)
-    val top = if (dark) Color(0xF2292F26) else Color(0xFBFDFB)
-    val border = if (dark) Color(0x33FFFFFF) else Color(0xCCFFFFFF)
+    // 半透明玻璃质感：透出底层浅绿渐变背景，去掉不透明白底。
+    val bg = color ?: if (dark) Color(0xD61B2218) else Color(0x8CF7FAF4)
+    val top = if (dark) Color(0xE0292F26) else Color(0xB4FDFEFB)
+    val border = if (dark) Color(0x33FFFFFF) else Color(0x9EFFFFFF)
     val shape = RoundedCornerShape(radius.dp)
     Box(
         modifier
