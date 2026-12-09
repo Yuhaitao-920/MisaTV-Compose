@@ -78,8 +78,8 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- 最新版本 v24，commit 83ac7202，云端构建 run 48309999881 成功；APK 产物在 Actions 工件 `misatv-compose-arm64` 内（本地 APK 不入库）。
-- 版本演进：v8–v18 逐页还原与首页/详情修复；v19 订阅一次导入 + 去白块 + 详情播放按钮；v20 直播页改用订阅 lives/live 真实频道 + 自动横屏；v21 直播 Source error 修复 + 首页加载提速；v22 加固壳进程内取流代理 + native 解包闪退自动降级；v23 返回主页停播 + 加固壳解包防重入 + 崩溃标记单次化 + 首页缓存保留；v24 加固壳 native 随机崩溃治理（强制重解压 so + 崩溃清 native 缓存 + dexopt 改用 codeCacheDir）。
+- 最新版本 v25，commit c4ac9626，云端构建 run 48315576267 成功；APK 产物在 Actions 工件 `misatv-compose-arm64` 内（本地 APK 不入库）。
+- 版本演进：v8–v18 逐页还原与首页/详情修复；v19 订阅一次导入 + 去白块 + 详情播放按钮；v20 直播页改用订阅 lives/live 真实频道 + 自动横屏；v21 直播 Source error 修复 + 首页加载提速；v22 加固壳进程内取流代理 + native 解包闪退自动降级；v23 返回主页停播 + 加固壳解包防重入 + 崩溃标记单次化 + 首页缓存保留；v24 加固壳 native 随机崩溃治理（强制重解压 so + 崩溃清 native 缓存 + dexopt 改用 codeCacheDir）；v25 切断 native 崩溃死循环（连续崩溃计数退避，崩一次即停自动加载）。
 
 ### 已踩过的坑（改动前务必确认，避免重复踩）
 - 加固壳：订阅顶层 spider 是全局 JAR；站点 api 形如 csp_AiNewHuaJuanGuard，实际类名要补全前缀 com.github.catvod.spider.* 再 loadClass，否则 ClassNotFoundException。
@@ -89,7 +89,11 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 首页加载：加固壳 native 解包约 16 秒、home() 约 6 秒。已做首页结果缓存（缓存秒显、后台解包、静默刷新、失败回退缓存）；导入订阅不再同步等解包。
 - 网盘 Cookie：夸克/UC/百度等线路需要先在「网盘扫码登录」保存 Cookie 才能取地址；日志出现 [quark](auth) 还没有配置夸克 Cookie 属点播凭据问题，与直播无关。Cookie 写入 NewWexFnw_preferences / 裸 Cookie 文件 / Pizazz JSON，变更后重建 Guard 实例。
 - 加固壳 native 解包闪退：日志只到「JAR 就绪」、没有「prepare 成功」就重启，说明 Init.init/System.load 阶段把进程打挂（SIGSEGV/SIGABRT），Java 层 catch 不到。v22 在加载前写 `filesDir/spider_shell_pending` 标记、成功后清除；冷启动发现标记就跳过自动解包、只显示缓存。v23 修正标记语义为「单次屏蔽」：读到 loading 残留→本次跳过并改写 blocked，下次冷启动自动重试并删标记，避免永久卡 idle 必须手动加载。首页重试走 `vm.retryShell()`（清屏蔽 + ensureSpider + 强制刷新）；有缓存时静默显示缓存，不再弹红色错误。注意：Repository 层不要加 Mutex/sync（依赖与 return 标签易编译失败），SpiderManager.prepare 的 `synchronized(lock)` 已串行解包。
-- 加固壳 native **随机**崩溃（同一份 JAR 有时 16 秒成功、有时 8 秒崩）：关键判据是「JAR 就绪」耗时——全新解压约 0.26 秒且成功，复用缓存约 0.02 秒却崩溃，说明崩溃后残留的 so/payload 是半写文件，被 `length` 判断误判为完好而复用。v24 修复：`extractShellAssets` 不再按 length 跳过，每次 prepare 强制删除并重新解压所有 assets（含 lib 别名），保证交给 dlopen 的字节流与 jar 一致；崩溃标记首次发现时调 `clearNativeCache()` 删除 `cacheDir/guard_assets`、`spider_dex`、`codeCacheDir/spider_dex`；dexopt 目录从 cacheDir 改用 `codeCacheDir`，避免低存储设备上 odex 被清理导致版本错配。若 v24 仍崩，则是设备 ABI/.so 兼容或内存问题，需抓 logcat native backtrace 才能继续定位。
+- 加固壳 native **随机**崩溃（同一份 JAR 有时 16 秒成功、有时 8 秒崩）：崩在 `JAR 就绪` 之后的 `Init.init` native 阶段（System.load + 解密 guard），Java try/catch 抓不到，RuntimeLog 断在「JAR 就绪」。
+  - v24 曾假设「半写缓存被复用」，改强制重解压 + 清缓存 + codeCacheDir；实测无效——**推翻该假设**。「JAR 就绪」0.02s/0.25s 的差异只是首次解压与缓存命中的 IO 差异，不是崩溃诱因。
+  - JAR 结构：classes.dex(40KB, 混淆) + assets/wexguard_v7.so(32位ARM) + wexguard_v8.so(64位AArch64, 均标准 JNI: JNI_OnLoad/libDexNative.so) + assets/wexshinidie.guard(1MB 加密载荷)。壳经 TCCL `getResourceAsStream("assets/wexguard_v8.so")` 读字节自行 System.load，不依赖我们解压的目录。
+  - Java 层已穷尽（chmod 只读、避免重复 Init、清缓存、强制解压、dexopt 目录），均无效。**结论：这是设备侧 native/ABI/内存兼容问题，必须抓 logcat native backtrace（tombstone，signal 11 SIGSEGV 段落）才能定性，Java 日志看不到。**
+  - v25 止血：native 崩溃高概率时「单次屏蔽后自动重试」=崩溃死循环（自动加载→崩→重启→自动加载）。改为崩溃标记带计数 `loading:N`/`blocked:N`，`AUTO_LOAD_MAX_CRASHES=1`：崩一次即停止自动加载、显示缓存、把主动权交还用户（手动「重试」/「加载 JAR」清计数）。用户手动加载不受限。
 - 返回主页仍有直播/点播声音：PlayerHub 是全局单例 ExoPlayer，播放页 onDispose 必须 `pause()+stop()+clearMediaItems()`（点播页需排除画中画模式），否则退回主页继续出声；playLive 在 IO 解析地址后还要查 `currentCoroutineContext().isActive`，避免页面退出后残留任务又启动播放。
 - 布局：GlassPanel 渐变不能用 Offset.Infinite（会形成白色长方形）；用卡片自身高度的竖向渐变 + 淡墨绿半透明底 + 轻阴影。系统栏 padding 不要重复叠加。
 
