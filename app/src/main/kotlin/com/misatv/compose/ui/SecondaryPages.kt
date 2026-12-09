@@ -1038,11 +1038,13 @@ fun DriveLoginPage() {
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun PlayerSettingsPage() {
-    val prefs = LocalAppActions.current.vm.repo.prefs
+    val vm = LocalAppActions.current.vm
+    val prefs = vm.repo.prefs
     var speed by remember { mutableStateOf(prefs.playerSpeed) }
     var fit by remember { mutableStateOf(prefs.playerFit) }
-    var danmaku by remember { mutableStateOf(prefs.danmakuEnabled) }
+    var danmaku by remember { mutableStateOf(vm.danmakuSettings.enabled) }
     var subtitle by remember { mutableStateOf(prefs.subtitleSize) }
+    var assrtToken by remember { mutableStateOf(prefs.assrtToken) }
     SubPage("播放器设置") {
         LazyColumn(Modifier.fillMaxSize()) {
             item { PageTitle("播放", "默认播放参数", showTitle = false) }
@@ -1068,13 +1070,27 @@ fun PlayerSettingsPage() {
                     }
                 }
             }
-            item { SettingRow(Icons.Filled.FilterList, "弹幕", "默认开启弹幕层",
-                trailing = { Switch(checked = danmaku, onCheckedChange = { danmaku = it; prefs.danmakuEnabled = it }) }) }
+            item { SettingRow(Icons.Filled.FilterList, "弹幕", "开启后播放器显示滚动弹幕（字号/速度/源在播放页「弹幕」按钮里调）",
+                trailing = { Switch(checked = danmaku, onCheckedChange = {
+                    danmaku = it; vm.updateDanmakuSettings(vm.danmakuSettings.copy(enabled = it))
+                }) }) }
             item {
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                     Text("字幕字号：$subtitle", style = MaterialTheme.typography.titleSmall)
                     androidx.compose.material3.Slider(value = subtitle.toFloat(),
                         onValueChange = { subtitle = it.toInt(); prefs.subtitleSize = subtitle }, valueRange = 12f..32f)
+                }
+            }
+            item {
+                Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    Text("assrt token（伪射手，留空则只用免 token 的 SubtitleCat）", style = MaterialTheme.typography.titleSmall)
+                    androidx.compose.material3.OutlinedTextField(
+                        value = assrtToken,
+                        onValueChange = { assrtToken = it; prefs.assrtToken = it },
+                        label = { Text("assrt token") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
                 }
             }
         }

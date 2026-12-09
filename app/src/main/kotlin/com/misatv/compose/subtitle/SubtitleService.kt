@@ -1,0 +1,350 @@
+package com.misatv.compose.subtitle
+
+import com.misatv.compose.RuntimeLog
+import com.misatv.compose.data.AppJson
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.ByteArrayInputStream
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
+
+/** 多字幕源聚合服务（对齐上游 SubtitleService）：assrt（需 token）+ SubtitleCat（免 token）。 */
+class SubtitleService(
+    private val assrtTokenProvider: () -> String,
+) {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    private val searchCache = LinkedHashMap<String, List<SubtitleCandidate>>()
+    private val packageCache = LinkedHashMap<String, List<SubtitleChoice>>()
+
+    private fun httpGet(url: String, headers: Map<String, String> = emptyMap()): String? = runCatching {
+        val b = Request.Builder().url(url).header("User-Agent", UA)
+        headers.forEach { (k, v) -> b.header(k, v) }
+        client.newCall(b.build()).execute().use { r ->
+            if (!r.isSuccessful) return null
+            r.body?.string()
+        }
+    }.getOrNull()
+
+    private fun httpBytes(url: String, headers: Map<String, String> = emptyMap()): ByteArray? = runCatching {
+        val b = Request.Builder().url(url).header("User-Agent", UA)
+        headers.forEach { (k, v) -> b.header(k, v) }
+        client.newCall(b.build()).execute().use { r ->
+            if (!r.isSuccessful) return null
+            r.body?.bytes()
+        }
+    }.getOrNull()
+
+    private fun searchKey(q: SubtitleQuery): String =
+        "${q.title}|${q.episode}|${q.rawName}|${q.customKeyword}"
+
+    fun cachedSearch(q: SubtitleQuery): List<SubtitleCandidate>? = searchCache[searchKey(q)]
+
+    /** 并行检索两源，单源失败不影响其它。 */
+    suspend fun search(q: SubtitleQuery, refresh: Boolean = false): List<SubtitleCandidate> = withContext(Dispatchers.IO) {
+        val key = searchKey(q)
+        if (!refresh) searchCache[key]?.let { if (it.isNotEmpty()) return@withContext it }
+
+        val effective = q.effectiveTitle()
+        val ep = if (q.episode != null) q.episode.toString()
+                 else if (q.customKeyword.isNotBlank()) "" else SubtitleNormalizer.extractEp(q.rawName.ifBlank { q.title })
+        val keywords = LinkedHashSet<String>()
+        if (effective.isNotBlank() && !SubtitleNormalizer.isJunkKeyword(effective)) keywords.add(effective)
+        SubtitleNormalizer.titleVariants(effective).forEach { if (!SubtitleNormalizer.isJunkKeyword(it)) keywords.add(it) }
+        if (ep.isNotBlank()) {
+            keywords.add("$effective $ep")
+            SubtitleNormalizer.titleVariants(effective).forEach { keywords.add("$it $ep") }
+        }
+        val kwList = keywords.take(6).toList()
+        RuntimeLog.log("Subtitle", "检索 title=$effective ep=$ep kw=$kwList tokenLen=${assrtTokenProvider().trim().length}")
+
+        val jobs = mutableListOf<kotlinx.coroutines.Deferred<List<SubtitleCandidate>>>()
+        if (assrtTokenProvider().isNotBlank()) {
+            jobs.add(async { runCatching { searchAssrt(assrtTokenProvider().trim(), kwList) }.getOrElse {
+                RuntimeLog.warn("Subtitle", "assrt 检索失败: ${it.message.orEmpty()}"); emptyList()
+            } })
+        }
+        jobs.add(async { runCatching { searchCat(effective, ep) }.getOrElse {
+            RuntimeLog.warn("Subtitle", "SubtitleCat 检索失败: ${it.message.orEmpty()}"); emptyList()
+        } })
+
+        val all = jobs.awaitAll().flatten()
+        val result = sortCandidates(all, effective)
+        if (result.isNotEmpty()) searchCache[key] = result
+        result
+    }
+
+    /** 候选排序：中文优先 + 标题精确命中优先。 */
+    private fun sortCandidates(list: List<SubtitleCandidate>, title: String): List<SubtitleCandidate> {
+        val want = title.trim().lowercase().replace(Regex("\\s+"), "")
+        fun zhOf(c: SubtitleCandidate) = if (Regex("简|繁|中文|中英|双语|zh", RegexOption.IGNORE_CASE)
+                .containsMatchIn("${c.language} ${c.detail} ${c.subname}")) 0 else 1
+        fun exactOf(c: SubtitleCandidate) = if (want.isNotEmpty() && c.title.trim().lowercase().replace(Regex("\\s+"), "") == want) 0 else 1
+        return list.sortedWith(compareBy<SubtitleCandidate> { zhOf(it) }.thenBy { exactOf(it) })
+    }
+
+    // ── assrt ──
+    private fun searchAssrt(token: String, keywords: List<String>): List<SubtitleCandidate> {
+        val tried = HashSet<String>()
+        val out = mutableListOf<SubtitleCandidate>()
+        for (rawKw in keywords) {
+            val kw = rawKw.trim()
+            if (kw.isEmpty() || !tried.add(kw.lowercase())) continue
+            var body = assrtSearchOnce(token, kw)
+            if (body == null) continue
+            if (out.isEmpty()) {
+                // 主关键词空结果重试一次（避开瞬时抖动/首次限流）
+                val parsed0 = parseAssrtSearch(body)
+                if (parsed0.isEmpty()) {
+                    Thread.sleep(800)
+                    body = assrtSearchOnce(token, kw)
+                    if (body == null) continue
+                }
+            }
+            val parsed = parseAssrtSearch(body)
+            if (parsed.isNotEmpty()) { out.addAll(parsed); break }
+        }
+        return out
+    }
+
+    private fun assrtSearchOnce(token: String, kw: String): String? {
+        val url = "https://api.assrt.net/v1/sub/search?q=${enc(kw)}&token=${enc(token)}"
+        return httpGet(url)
+    }
+
+    private fun parseAssrtSearch(body: String): List<SubtitleCandidate> {
+        val root = runCatching { AppJson.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return emptyList()
+        val status = (root["status"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 0
+        if (status != 0) {
+            val errmsg = (root["errmsg"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+            throw SubtitleException(errmsg.ifBlank { "assrt 错误码 $status" })
+        }
+        val sub = root["sub"] as? JsonObject ?: return emptyList()
+        val subs = sub["subs"] as? JsonArray ?: return emptyList()
+        val out = mutableListOf<SubtitleCandidate>()
+        for (el in subs) {
+            if (el !is JsonObject) continue
+            val id = str(el["id"]).ifBlank { str(el["fileid"]) }
+            if (id.isEmpty()) continue
+            val nativeName = str(el["native_name"])
+            val mTitleBot = str(el["m_title_bot"])
+            val mTitle = str(el["m_title"])
+            val videoName = str(el["videoname"]).ifBlank { str(el["m_videoname"]) }
+            val subName = str(el["sub_name"])
+            val display = listOf(nativeName, mTitleBot, mTitle, videoName, subName).firstOrNull { it.isNotBlank() && it != "不知道" }
+            if (display.isNullOrBlank()) continue
+            val langObj = el["lang"] as? JsonObject
+            val lang = (langObj?.get("desc") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                ?.ifBlank { str(el["m_lang"]) } ?: str(el["m_lang"])
+            val site = str(el["release_site"]).ifBlank { str(el["m_rl_name"]) }
+            val subType = str(el["subtype"])
+            val mSubType = str(el["m_subtype"])
+            val format = if (subType.matches(Regex("^\\d+$"))) mSubType else subType.ifBlank { mSubType }
+            out.add(SubtitleCandidate(
+                providerId = "assrt", providerName = "assrt（伪射手，需 token）",
+                id = id, title = display, language = lang,
+                format = format.lowercase(), downloadUrl = "",
+                subname = videoName.ifBlank { display }, detail = site,
+                videoName = videoName, episodeHint = SubtitleParser.epOf(videoName.ifBlank { display }),
+            ))
+        }
+        return out
+    }
+
+    private fun assrtDetail(token: String, id: String): AssrtDetail {
+        val url = "https://api.assrt.net/v1/sub/detail?id=${enc(id)}&token=${enc(token)}"
+        val body = httpGet(url) ?: return AssrtDetail()
+        val root = runCatching { AppJson.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return AssrtDetail()
+        val sub = root["sub"] as? JsonObject ?: return AssrtDetail()
+        val subs = sub["subs"] as? JsonArray ?: return AssrtDetail()
+        val first = subs.firstOrNull() as? JsonObject ?: return AssrtDetail()
+        var direct = ""
+        var directName = ""
+        (first["filelist"] as? JsonArray)?.forEach { f ->
+            if (f !is JsonObject || direct.isNotEmpty()) return@forEach
+            val fn = str(f["f"]); val fu = str(f["url"])
+            if (!Regex("\\.(srt|ass|ssa|vtt|sub)$", RegexOption.IGNORE_CASE).containsMatchIn(fn.ifBlank { fu })) return@forEach
+            if (fu.isNotEmpty()) { direct = fu; directName = fn.ifBlank { fu.substringAfterLast('/') } }
+        }
+        return AssrtDetail(str(first["url"]), str(first["filename"]), direct, directName)
+    }
+
+    // ── SubtitleCat（网页源）──
+    private fun searchCat(title: String, ep: String): List<SubtitleCandidate> {
+        val url = "https://www.subtitlecat.com/index.php?search=${enc(title)}"
+        val html = httpGet(url) ?: return emptyList()
+        val rows = mutableListOf<SubtitleCandidate>()
+        val anchor = Regex("""<a[^>]*?href\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+        for (m in anchor.findAll(html)) {
+            val href = (m.groupValues.getOrNull(1)?.ifBlank { m.groupValues.getOrNull(2) } ?: "").trim()
+            if (!href.contains("subs/") || !Regex("\\.html?(\\?|#|$)", RegexOption.IGNORE_CASE).containsMatchIn(href)) continue
+            val name = cleanHtml(m.groupValues.getOrNull(3).orEmpty())
+            if (name.isBlank()) continue
+            val abs = if (href.startsWith("http")) href else "https://www.subtitlecat.com${if (href.startsWith("/")) "" else "/"}$href"
+            if (rows.any { it.id == abs }) continue
+            rows.add(SubtitleCandidate(
+                providerId = "subtitlecat", providerName = "SubtitleCat（免 token）",
+                id = abs, title = name, language = "多语（下载时优先简中）", format = "srt",
+                downloadUrl = abs, subname = name, detail = "", videoName = name, episodeHint = ep,
+            ))
+            if (rows.size >= 12) break
+        }
+        return rankCat(rows, title)
+    }
+
+    private fun rankCat(rows: List<SubtitleCandidate>, title: String): List<SubtitleCandidate> {
+        val kws = listOf(SubtitleParser.normText(title)).filter { it.length >= 2 }
+        data class R(val c: SubtitleCandidate, val exact: Int)
+        val scored = rows.map { r ->
+            val n = SubtitleParser.normText(r.title)
+            val exact = if (kws.any { n == it }) 0 else if (kws.any { n.startsWith(it) }) 1 else 2
+            R(r, exact)
+        }.filter { r -> kws.any { SubtitleParser.normText(r.c.title).contains(it) } }
+            .sortedBy { it.exact }
+        return scored.take(6).map { it.c }
+    }
+
+    private fun cleanHtml(html: String): String = html.replace(Regex("<[^>]*>"), " ")
+        .replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+        .replace("&quot;", "\"").replace("&#39;", "'").replace(Regex("\\s+"), " ").trim()
+
+    /** 下载并解出字幕。包内多条时：返回第一条；choices 回调里带回全部供 UI 选。 */
+    suspend fun download(c: SubtitleCandidate, videoName: String = "", ep: String = ""): SubtitleFile = withContext(Dispatchers.IO) {
+        val cacheKey = "${c.providerId}|${c.id}"
+        packageCache[cacheKey]?.let { if (it.isNotEmpty()) return@withContext it.first().toFile() }
+
+        val bytes: ByteArray
+        val fileName: String
+        if (c.providerId == "assrt") {
+            val token = assrtTokenProvider().trim()
+            if (token.isEmpty()) throw SubtitleException("尚未配置 assrt token，请先在「播放设置 → 外挂字幕」填写")
+            val detail = assrtDetail(token, c.id)
+            if (detail.direct.isNotBlank()) {
+                val db = httpBytes(detail.direct)
+                if (db != null && detectArchive(db) == null) {
+                    val text = SubtitleParser.decode(db)
+                    if (SubtitleParser.looksLikeSubtitle(text)) {
+                        val name = detail.directName.ifBlank { c.subname }
+                        val choice = SubtitleChoice(name, SubtitleParser.extOf(name), text)
+                        packageCache[cacheKey] = listOf(choice)
+                        return@withContext choice.toFile()
+                    }
+                }
+            }
+            val pkgUrl = detail.url.ifBlank { detail.direct }
+            if (pkgUrl.isBlank()) throw SubtitleException("未取得字幕下载地址（assrt detail 为空）")
+            bytes = httpBytes(pkgUrl) ?: throw SubtitleException("字幕包下载失败")
+            fileName = detail.filename.ifBlank { c.subname }
+        } else {
+            val detailUrl = c.downloadUrl.ifBlank { c.id }
+            if (detailUrl.isBlank()) throw SubtitleException("SubtitleCat 候选缺少详情页地址")
+            val html = httpGet(detailUrl, mapOf("Referer" to "https://www.subtitlecat.com"))
+                ?: throw SubtitleException("SubtitleCat 详情页打开失败")
+            val srtUrl = pickCatSrt(html) ?: throw SubtitleException("该条目没有可直接下载的字幕")
+            bytes = httpBytes(srtUrl, mapOf("Referer" to detailUrl)) ?: throw SubtitleException("字幕文件下载失败")
+            fileName = srtUrl.substringAfterLast('/').substringBefore('?')
+        }
+
+        val choices = unpack(bytes, fileName, videoName.ifBlank { c.videoName.ifBlank { c.subname } }, ep.ifBlank { c.episodeHint })
+        if (choices.isEmpty()) throw SubtitleException("字幕包内未找到可识别的字幕")
+        packageCache[cacheKey] = choices
+        // 多条时抛异常让 UI 弹出选择；单条直接返回。
+        if (choices.size > 1) throw SubtitleChoicesException(choices)
+        choices.first().toFile()
+    }
+
+    fun cachedChoices(c: SubtitleCandidate): List<SubtitleChoice>? = packageCache["${c.providerId}|${c.id}"]
+
+    private fun pickCatSrt(html: String): String? {
+        val anchor = Regex("""<a[^>]*?href\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>[\s\S]*?</a>""", RegexOption.IGNORE_CASE)
+        val links = mutableListOf<String>()
+        anchor.findAll(html).forEach { m ->
+            val href = (m.groupValues.getOrNull(1)?.ifBlank { m.groupValues.getOrNull(2) } ?: "").trim()
+            if (!Regex("\\.srt(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(href)) return@forEach
+            val abs = if (href.startsWith("http")) href else "https://www.subtitlecat.com${if (href.startsWith("/")) "" else "/"}$href"
+            if (!links.contains(abs)) links.add(abs)
+        }
+        // 简中 > 繁中 > 中文 > 英文 > 第一条
+        val order = listOf(
+            Regex("zh-cn|chinese.?simplified|简体|简中", RegexOption.IGNORE_CASE),
+            Regex("zh-tw|chinese.?traditional|繁體|繁体|繁中", RegexOption.IGNORE_CASE),
+            Regex("-zh([-_.]|$)|chinese|中文", RegexOption.IGNORE_CASE),
+            Regex("-en([-_.]|$)|english|英文", RegexOption.IGNORE_CASE),
+        )
+        for (re in order) links.firstOrNull { re.containsMatchIn(it) }?.let { return it }
+        return links.firstOrNull()
+    }
+
+    private fun detectArchive(bytes: ByteArray): String? {
+        if (bytes.size < 4) return null
+        if (bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) return "zip"
+        if (bytes[0] == 0x52.toByte() && bytes[1] == 0x61.toByte() && bytes[2] == 0x72.toByte()) return "rar"
+        return null
+    }
+
+    /** zip 解压出所有字幕条目；非 zip 当作单个字幕文本。 */
+    private fun unpack(bytes: ByteArray, fileName: String, videoName: String, ep: String): List<SubtitleChoice> {
+        if (detectArchive(bytes) != "zip") {
+            val text = SubtitleParser.decode(bytes)
+            if (!SubtitleParser.looksLikeSubtitle(text)) return emptyList()
+            return listOf(SubtitleChoice(fileName.ifBlank { "字幕.srt" }, SubtitleParser.extOf(fileName), text))
+        }
+        val out = mutableListOf<SubtitleChoice>()
+        runCatching {
+            ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        val name = entry.name.substringAfterLast('/')
+                        val ext = SubtitleParser.extOf(name)
+                        if (ext in setOf("srt", "ass", "ssa", "vtt")) {
+                            val text = SubtitleParser.decode(zis.readBytes())
+                            if (SubtitleParser.looksLikeSubtitle(text) || text.isNotBlank()) {
+                                out.add(SubtitleChoice(name, ext, text))
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+        }
+        // 优先简中条目排序
+        if (out.size > 1) {
+            out.sortWith(compareBy { c ->
+                val s = "${c.name} ${c.text.take(200)}"
+                when {
+                    Regex("简中|简体|zh-cn|chs|sc", RegexOption.IGNORE_CASE).containsMatchIn(s) -> 0
+                    Regex("繁中|繁体|zh-tw|cht|tc", RegexOption.IGNORE_CASE).containsMatchIn(s) -> 1
+                    Regex("中文|chinese", RegexOption.IGNORE_CASE).containsMatchIn(s) -> 2
+                    else -> 3
+                }
+            })
+        }
+        return out
+    }
+
+    private fun str(e: kotlinx.serialization.json.JsonElement?): String =
+        (e as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
+
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
+    fun close() { client.dispatcher.executorService.shutdown() }
+
+    private data class AssrtDetail(
+        val url: String = "", val filename: String = "", val direct: String = "", val directName: String = "",
+    )
+
+    companion object { const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36" }
+}

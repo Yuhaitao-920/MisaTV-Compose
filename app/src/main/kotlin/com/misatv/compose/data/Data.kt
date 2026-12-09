@@ -127,7 +127,9 @@ fun parseLiveList(text: String, sourceName: String = ""): List<LiveChannel> {
         } else {
             "" to line
         }
-        if (!url.startsWith("http", true) && !url.startsWith("rtmp", true) && !url.startsWith("rtsp", true)) continue
+        val supportedScheme = url.startsWith("http", true) || url.startsWith("rtmp", true) ||
+            url.startsWith("rtsp", true) || url.startsWith("udp://", true)
+        if (!supportedScheme) continue
         val finalName = name.ifBlank { pendingName.ifBlank { url.substringAfterLast('/').take(24) } }
         out += LiveChannel(
             name = finalName,
@@ -385,6 +387,26 @@ class Prefs(context: Context) {
     var subtitleSize: Int
         get() = sp.getInt("subtitle_size", 18)
         set(value) = sp.edit().putInt("subtitle_size", value).apply()
+
+    /** 弹幕设置 JSON（DanmakuSettings），对齐上游 danmaku 配置。 */
+    var danmakuSettingsJson: String
+        get() = sp.getString("danmaku_settings_json", "").orEmpty()
+        set(value) = sp.edit().putString("danmaku_settings_json", value).apply()
+
+    /** 当前字幕正文（已选字幕），空表示未挂载。 */
+    var subtitleContent: String
+        get() = sp.getString("subtitle_content", "").orEmpty()
+        set(value) = sp.edit().putString("subtitle_content", value).apply()
+
+    /** 当前字幕文件名/来源名，用于显示与「记住上次选择」。 */
+    var subtitleName: String
+        get() = sp.getString("subtitle_name", "").orEmpty()
+        set(value) = sp.edit().putString("subtitle_name", value).apply()
+
+    /** assrt（伪射手）API token，留空则跳过该源。 */
+    var assrtToken: String
+        get() = sp.getString("assrt_token", "").orEmpty()
+        set(value) = sp.edit().putString("assrt_token", value).apply()
 
     var liveSource: String
         get() = sp.getString("live_source", "").orEmpty()

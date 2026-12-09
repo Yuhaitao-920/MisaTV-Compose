@@ -77,6 +77,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -115,6 +117,12 @@ import androidx.media3.ui.PlayerView
 import com.misatv.compose.data.Episode
 import com.misatv.compose.data.LiveChannel
 import com.misatv.compose.data.Vod
+import com.misatv.compose.danmaku.DanmakuCandidate
+import com.misatv.compose.danmaku.DanmakuOverlay
+import com.misatv.compose.danmaku.DanmakuSettings
+import com.misatv.compose.danmaku.DanmakuUtil
+import com.misatv.compose.subtitle.SubtitleQuery
+import com.misatv.compose.subtitle.SubtitleOverlay
 import com.misatv.compose.player.PlayerHub
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -327,6 +335,8 @@ fun PlayerPage(vm: AppViewModel) {
     var showLines by remember { mutableStateOf(false) }
     var showSpeed by remember { mutableStateOf(false) }
     var showDetailsSettings by remember { mutableStateOf(false) }
+    var showDanmakuSettings by remember { mutableStateOf(false) }
+    var showSubtitlePanel by remember { mutableStateOf(false) }
     var detailsVisible by remember { mutableStateOf(vm.repo.prefs.playerFit >= 0 && vm.repo.prefs.danmakuEnabled) }
     var error by remember { mutableStateOf<String?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
@@ -339,6 +349,16 @@ fun PlayerPage(vm: AppViewModel) {
     var holdFastForward by remember { mutableStateOf(false) }
 
     val pip = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
+
+    // 弹幕：切换剧集/影片时按片名搜索并加载（对齐上游 player 的弹幕编排）。
+    // 只在设置启用时加载；未找到源时保持空列表，不影响播放。
+    LaunchedEffect(vod?.id, episode?.url, vm.danmakuSettings.enabled) {
+        if (vm.danmakuSettings.enabled && !vod?.name.isNullOrBlank()) {
+            vm.loadDanmaku(vod.name, episode?.name.orEmpty())
+        } else {
+            vm.clearDanmaku()
+        }
+    }
 
     // 延迟横屏：只有解析出真实播放地址、确认要真正播放时才横屏。
     // 之前「进入播放器立即横屏」会导致需要网盘登录的线路先横屏、再跳登录页，
@@ -607,10 +627,25 @@ fun PlayerPage(vm: AppViewModel) {
             },
         )
 
-        // ── 弹幕层（简化，仅在开启时显示滚动样例） ──
-        if (vm.repo.prefs.danmakuEnabled && playing) {
-            DanmakuLayer(position = position, speed = speed)
+        // ── 弹幕层（对齐上游：时间轴排轨 + 平滑滚动 + 倍速 + 密度/区域） ──
+        if (vm.danmakuSettings.enabled) {
+            DanmakuOverlay(
+                items = vm.danmakuItems,
+                positionMs = player.currentPosition,
+                playing = playing,
+                rate = speed,
+                settings = vm.danmakuSettings,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
+
+        // ── 字幕层（外挂字幕，SRT/ASS/VTT 统一 cue，跟随字号设置） ──
+        SubtitleOverlay(
+            cues = vm.subtitleCues,
+            positionMs = player.currentPosition,
+            fontSizeSp = vm.repo.prefs.subtitleSize,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         // ── 缓冲指示 ──
         if (buffering && error == null) {
@@ -754,9 +789,20 @@ fun PlayerPage(vm: AppViewModel) {
                             Icon(if (volume <= 0.001f) Icons.Default.VolumeMute else Icons.Default.VolumeUp, "音量", tint = Color.White)
                         }
                         Box(Modifier.weight(1f))
-                        BarAction(icon = Icons.Default.ChatBubbleOutline, label = "弹幕", active = vm.repo.prefs.danmakuEnabled,
-                            onClick = { vm.repo.prefs.danmakuEnabled = !vm.repo.prefs.danmakuEnabled })
-                        BarAction(icon = Icons.Default.Subtitles, label = "字幕", onClick = { /* 字幕面板：MDK 内核不可用，占位 */ })
+                        BarAction(icon = Icons.Default.ChatBubbleOutline, label = "弹幕", active = vm.danmakuSettings.enabled,
+                            onClick = { showDanmakuSettings = true })
+                        BarAction(icon = Icons.Default.Subtitles, label = "字幕", onClick = {
+                            showSubtitlePanel = true
+                            if (vm.subtitleCandidates.isEmpty()) {
+                                val se = episode?.name?.let { runCatching {
+                                    com.misatv.compose.subtitle.SubtitleNormalizer.extractEp(it).toIntOrNull()
+                                }.getOrNull() }
+                                vm.searchSubtitles(SubtitleQuery(
+                                    title = vod?.name.orEmpty(), episode = se,
+                                    rawName = vod?.name.orEmpty() + " " + episode?.name.orEmpty(),
+                                ))
+                            }
+                        })
                         BarAction(icon = Icons.Default.Info, label = "详情", active = detailsVisible,
                             onClick = { detailsVisible = !detailsVisible })
                         IconButton(onClick = { showSettings = true }) {
@@ -890,6 +936,44 @@ fun PlayerPage(vm: AppViewModel) {
                 confirmButton = { TextButton(onClick = { showSpeed = false }) { Text("完成") } },
             )
         }
+
+        if (showDanmakuSettings) {
+            DanmakuSettingsDialog(
+                settings = vm.danmakuSettings,
+                candidates = vm.danmakuCandidates,
+                status = vm.danmakuStatus,
+                loading = vm.danmakuLoading,
+                onSettingsChange = { vm.updateDanmakuSettings(it) },
+                onPickCandidate = { vm.selectDanmakuCandidate(it) },
+                onDismiss = { showDanmakuSettings = false },
+            )
+        }
+
+        if (showSubtitlePanel) {
+            val subEp = episode?.name?.let { runCatching {
+                com.misatv.compose.subtitle.SubtitleNormalizer.extractEp(it).toIntOrNull()
+            }.getOrNull() }
+            val subQuery = SubtitleQuery(
+                title = vod?.name.orEmpty(),
+                episode = subEp,
+                rawName = vod?.name.orEmpty() + " " + (episode?.name.orEmpty()),
+            )
+            SubtitlePanelDialog(
+                query = subQuery,
+                candidates = vm.subtitleCandidates,
+                choices = vm.subtitlePackageChoices,
+                currentName = vm.subtitleName,
+                status = vm.subtitleStatus,
+                loading = vm.subtitleLoading,
+                currentToken = vm.repo.prefs.assrtToken,
+                onSearch = { q, refresh -> vm.searchSubtitles(q, refresh) },
+                onTokenChange = { vm.repo.prefs.assrtToken = it },
+                onDownload = { c -> vm.downloadSubtitle(c, vod?.name.orEmpty(), episode?.name.orEmpty()) },
+                onPickChoice = { vm.pickSubtitleChoice(it) },
+                onClear = { vm.clearSubtitle() },
+                onDismiss = { showSubtitlePanel = false },
+            )
+        }
     }
 }
 
@@ -929,30 +1013,6 @@ private fun DetailsOverlay(
         }
         Column(Modifier.align(Alignment.BottomEnd), horizontalAlignment = Alignment.End) {
             if (buffered > 0) Text("缓冲 +${(buffered - position).coerceAtLeast(0) / 1000}s", style = metricStyle)
-        }
-    }
-}
-
-/** 简化弹幕层：从右向左滚动的文字轨迹。 */
-@Composable
-private fun DanmakuLayer(position: Long, speed: Float) {
-    val samples = listOf("前方高能！", "哈哈哈哈哈", "这画质绝了", "打卡打卡", "太好看了", "爷青回", "awsl", " symmetry")
-    val t = position / 1000f * speed
-    Box(Modifier.fillMaxSize()) {
-        samples.forEachIndexed { i, text ->
-            val lane = i % 6
-            val yOffset = 0.12f + lane * 0.06f
-            val travel = (t * (60f + (i % 3) * 20f) + i * 320f) % (1600f)
-            val x = 1000f - travel
-            Text(
-                text,
-                color = Color.White.copy(alpha = 0.85f),
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = x.dp, top = (yOffset * 100).dp),
-            )
         }
     }
 }
@@ -1045,6 +1105,8 @@ fun LivePlayerPage(vm: AppViewModel) {
                 player.clearMediaItems()
             }
             com.misatv.compose.RuntimeLog.log("Live", "离开直播页，播放器已停止")
+            // UDP 组播用独立播放器实例，也要一起停掉。
+            PlayerHub.stopUdp()
             runCatching {
                 (context as? Activity)?.let { act ->
                     act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
@@ -1222,4 +1284,208 @@ fun LivePlayerPage(vm: AppViewModel) {
             )
         }
     }
+}
+
+/**
+ * 弹幕设置面板（对齐上游弹幕源面板 + DanmakuSettings）：
+ * 总开关、字号/速度/透明度/显示区域/密度、屏蔽词、内置弹幕源开关、自定义源、候选切换。
+ */
+@Composable
+private fun DanmakuSettingsDialog(
+    settings: DanmakuSettings,
+    candidates: List<DanmakuCandidate>,
+    status: String,
+    loading: Boolean,
+    onSettingsChange: (DanmakuSettings) -> Unit,
+    onPickCandidate: (DanmakuCandidate) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var customEndpointsText by remember {
+        mutableStateOf(DanmakuUtil.customEndpointsText(settings.endpoints))
+    }
+    var blockWordsText by remember { mutableStateOf(settings.blockWords.joinToString("\n")) }
+
+    fun commitEndpointToggle(url: String, enabled: Boolean) {
+        val next = settings.endpoints.map { if (it.url == url) it.copy(enabled = enabled) else it }
+        onSettingsChange(settings.copy(endpoints = next))
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("弹幕设置") },
+        text = {
+            LazyColumn {
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("显示弹幕", modifier = Modifier.weight(1f))
+                        Switch(checked = settings.enabled, onCheckedChange = {
+                            onSettingsChange(settings.copy(enabled = it))
+                        })
+                    }
+                }
+                item {
+                    Text("字号：${settings.fontSize.toInt()}", style = MaterialTheme.typography.bodySmall)
+                    Slider(value = settings.fontSize, valueRange = 12f..48f,
+                        onValueChange = { onSettingsChange(settings.copy(fontSize = it)) })
+                }
+                item {
+                    Text("速度：${settings.speed.toInt()}", style = MaterialTheme.typography.bodySmall)
+                    Slider(value = settings.speed, valueRange = 20f..400f,
+                        onValueChange = { onSettingsChange(settings.copy(speed = it)) })
+                }
+                item {
+                    Text("不透明度：${(settings.opacity * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                    Slider(value = settings.opacity, valueRange = 0.1f..1f,
+                        onValueChange = { onSettingsChange(settings.copy(opacity = it)) })
+                }
+                item {
+                    Text("显示区域：${(settings.regionRatio * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                    Slider(value = settings.regionRatio, valueRange = 0.1f..1f,
+                        onValueChange = { onSettingsChange(settings.copy(regionRatio = it)) })
+                }
+                item {
+                    Text("密度：${(settings.density * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                    Slider(value = settings.density, valueRange = 0.1f..1f,
+                        onValueChange = { onSettingsChange(settings.copy(density = it)) })
+                }
+                item {
+                    OutlinedTextField(
+                        value = blockWordsText,
+                        onValueChange = { blockWordsText = it; onSettingsChange(settings.copy(blockWords = DanmakuUtil.normalizeBlockWords(it))) },
+                        label = { Text("屏蔽词（每行一个，/正则/）") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = customEndpointsText,
+                        onValueChange = { customEndpointsText = it },
+                        label = { Text("自定义弹幕源（名字@地址，每行一个）") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                    )
+                    TextButton(onClick = {
+                        onSettingsChange(settings.copy(endpoints = DanmakuUtil.mergeEndpoints(settings.endpoints, customEndpointsText)))
+                    }) { Text("应用自定义源") }
+                }
+                item { Text("弹幕源：", style = MaterialTheme.typography.titleSmall) }
+                items(settings.endpoints) { ep ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${ep.name}  ${ep.url}", style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Switch(checked = ep.enabled, onCheckedChange = { commitEndpointToggle(ep.url, it) })
+                    }
+                }
+                if (status.isNotBlank()) {
+                    item {
+                        Text(if (loading) "加载中…" else status, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                if (candidates.isNotEmpty()) {
+                    item { Text("切换弹幕（${candidates.size} 个候选）：", style = MaterialTheme.typography.titleSmall) }
+                    items(candidates.take(30)) { c ->
+                        TextButton(onClick = { onPickCandidate(c) }) {
+                            Text("${c.title} · ${c.episodeTitle.ifBlank { c.episodeNumber }} · ${c.sourceName}",
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+    )
+}
+
+/**
+ * 在线字幕面板（对齐上游 subtitle_panel.dart）：
+ * 可编辑检索词、assrt token、来源列表、下载/多条选择、关闭字幕。
+ */
+@Composable
+private fun SubtitlePanelDialog(
+    query: SubtitleQuery,
+    candidates: List<com.misatv.compose.subtitle.SubtitleCandidate>,
+    choices: List<com.misatv.compose.subtitle.SubtitleChoice>,
+    currentName: String,
+    status: String,
+    loading: Boolean,
+    currentToken: String,
+    onSearch: (SubtitleQuery, Boolean) -> Unit,
+    onTokenChange: (String) -> Unit,
+    onDownload: (com.misatv.compose.subtitle.SubtitleCandidate) -> Unit,
+    onPickChoice: (com.misatv.compose.subtitle.SubtitleChoice) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var keyword by remember { mutableStateOf(query.effectiveTitle()) }
+    var token by remember { mutableStateOf(currentToken) }
+    var showToken by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("在线字幕") },
+        text = {
+            LazyColumn {
+                item {
+                    OutlinedTextField(
+                        value = keyword,
+                        onValueChange = { keyword = it },
+                        label = { Text("检索词（可改，回车搜索）") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                    Row {
+                        TextButton(onClick = { onSearch(query.withCustomKeyword(keyword.trim()), true) }) {
+                            Text("搜索字幕")
+                        }
+                        if (currentName.isNotBlank()) {
+                            TextButton(onClick = onClear) { Text("关闭字幕") }
+                        }
+                    }
+                }
+                item {
+                    TextButton(onClick = { showToken = !showToken }) {
+                        Text(if (showToken) "隐藏 assrt token" else "设置 assrt token（${if (token.isBlank()) "未填" else "已填"}）")
+                    }
+                    if (showToken) {
+                        OutlinedTextField(
+                            value = token,
+                            onValueChange = { token = it; onTokenChange(it) },
+                            label = { Text("assrt token（留空跳过该源）") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                        Text("SubtitleCat 免 token；assrt 需在 assrt.net 申请。", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                when {
+                    loading -> item { Text("加载中…", color = MaterialTheme.colorScheme.primary) }
+                    choices.isNotEmpty() -> {
+                        item { Text("压缩包内有 ${choices.size} 条字幕，选择一条：", style = MaterialTheme.typography.titleSmall) }
+                        items(choices) { ch ->
+                            TextButton(onClick = { onPickChoice(ch) }) {
+                                Text("${ch.name} · ${ch.format.uppercase()} · ${ch.byteLength / 1024}KB", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    candidates.isNotEmpty() -> items(candidates) { c ->
+                        TextButton(onClick = { onDownload(c) }) {
+                            Column {
+                                Text(c.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${c.providerName} · ${c.language.ifBlank { "未知语言" }} · ${c.format.uppercase()}" +
+                                    if (c.episodeHint.isNotBlank()) " · 第${c.episodeHint}集" else " · 整片",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    else -> item { Text(status.ifBlank { "点「搜索字幕」开始" }, style = MaterialTheme.typography.bodySmall) }
+                }
+                if (status.isNotBlank() && !loading) {
+                    item { Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+    )
 }

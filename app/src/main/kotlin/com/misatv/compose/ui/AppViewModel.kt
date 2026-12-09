@@ -15,6 +15,16 @@ import com.misatv.compose.data.LiveChannel
 import com.misatv.compose.data.Repository
 import com.misatv.compose.data.SiteConfig
 import com.misatv.compose.data.Vod
+import com.misatv.compose.danmaku.DanmakuCandidate
+import com.misatv.compose.danmaku.DanmakuItem
+import com.misatv.compose.danmaku.DanmakuService
+import com.misatv.compose.danmaku.DanmakuSettings
+import com.misatv.compose.subtitle.SubtitleCandidate
+import com.misatv.compose.subtitle.SubtitleChoicesException
+import com.misatv.compose.subtitle.SubtitleCue
+import com.misatv.compose.subtitle.SubtitleParser
+import com.misatv.compose.subtitle.SubtitleQuery
+import com.misatv.compose.subtitle.SubtitleService
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 
@@ -111,6 +121,129 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     var subscriptionAutoImport: Boolean by mutableStateOf(false)
 
+    // ── 弹幕（对齐上游 DanmakuService + DanmakuSettings）──
+    private val danmakuService by lazy { DanmakuService { danmakuSettings } }
+    var danmakuSettings: DanmakuSettings by mutableStateOf(
+        DanmakuSettings.fromJsonString(repo.prefs.danmakuSettingsJson)
+    )
+        private set
+    /** 当前影片加载出来的弹幕条目（喂给播放器 DanmakuOverlay）。 */
+    var danmakuItems: List<DanmakuItem> by mutableStateOf(emptyList())
+    /** 当前影片的弹幕搜索候选（弹幕源选择面板用）。 */
+    var danmakuCandidates: List<DanmakuCandidate> by mutableStateOf(emptyList())
+    var danmakuLoading: Boolean by mutableStateOf(false)
+    var danmakuStatus: String by mutableStateOf("")
+
+    fun updateDanmakuSettings(newSettings: DanmakuSettings) {
+        danmakuSettings = newSettings
+        repo.prefs.danmakuSettingsJson = newSettings.toJsonString()
+    }
+
+    /** 按片名搜索弹幕候选：成功取第一条候选直接拉弹幕。 */
+    fun loadDanmaku(title: String, ep: String = "") = viewModelScope.launch {
+        if (title.isBlank()) return@launch
+        danmakuLoading = true
+        danmakuStatus = "正在搜索弹幕…"
+        danmakuItems = emptyList()
+        val candidates = danmakuService.search(title, ep)
+        danmakuCandidates = candidates
+        if (candidates.isEmpty()) {
+            danmakuStatus = "未找到弹幕源"
+            danmakuLoading = false
+            return@launch
+        }
+        danmakuStatus = "正在加载弹幕…"
+        val items = danmakuService.fetch(candidates.first())
+        danmakuItems = items
+        danmakuStatus = if (items.isEmpty()) "弹幕加载失败" else "已加载 ${items.size} 条弹幕"
+        danmakuLoading = false
+    }
+
+    /** 用户手动选择某条弹幕候选。 */
+    fun selectDanmakuCandidate(candidate: DanmakuCandidate) = viewModelScope.launch {
+        danmakuLoading = true
+        danmakuStatus = "正在加载弹幕…"
+        val items = danmakuService.fetch(candidate)
+        danmakuItems = items
+        danmakuStatus = if (items.isEmpty()) "弹幕加载失败" else "已加载 ${items.size} 条弹幕"
+        danmakuLoading = false
+    }
+
+    fun clearDanmaku() {
+        danmakuItems = emptyList()
+        danmakuStatus = ""
+    }
+
+    // ── 外挂字幕（对齐上游 SubtitleService + subtitle_panel）──
+    private val subtitleService by lazy { SubtitleService { repo.prefs.assrtToken } }
+    var subtitleCues: List<SubtitleCue> by mutableStateOf(emptyList())
+    var subtitleName: String by mutableStateOf(repo.prefs.subtitleName)
+    var subtitleCandidates: List<SubtitleCandidate> by mutableStateOf(emptyList())
+    var subtitlePackageChoices: List<com.misatv.compose.subtitle.SubtitleChoice> by mutableStateOf(emptyList())
+    var subtitleLoading: Boolean by mutableStateOf(false)
+    var subtitleStatus: String by mutableStateOf("")
+    /** 待用户从包内多条里选择的候选（选择时回填）。 */
+    private var pendingSubtitleCandidate: SubtitleCandidate? = null
+
+    /** 冷启动恢复上次字幕正文。 */
+    fun restoreSubtitle() {
+        val content = repo.prefs.subtitleContent
+        if (content.isNotBlank() && subtitleCues.isEmpty()) {
+            subtitleCues = SubtitleParser.parse(repo.prefs.subtitleName, content)
+        }
+    }
+
+    fun searchSubtitles(query: SubtitleQuery, refresh: Boolean = false) = viewModelScope.launch {
+        subtitleLoading = true
+        subtitleStatus = "正在搜索字幕…"
+        val result = subtitleService.search(query, refresh)
+        subtitleCandidates = result
+        subtitleStatus = if (result.isEmpty()) "没有搜到字幕（assrt 未配置 token 时会跳过该源）" else "找到 ${result.size} 条字幕"
+        subtitleLoading = false
+    }
+
+    /** 下载并应用字幕；包内多条时弹出选择列表。 */
+    fun downloadSubtitle(c: SubtitleCandidate, videoName: String, ep: String) = viewModelScope.launch {
+        subtitleLoading = true
+        subtitleStatus = "正在下载字幕…"
+        try {
+            val file = subtitleService.download(c, videoName, ep)
+            applySubtitleFile(file.name, file.text)
+            subtitlePackageChoices = emptyList()
+            subtitleStatus = "已挂载字幕：${file.name}"
+        } catch (e: SubtitleChoicesException) {
+            pendingSubtitleCandidate = c
+            subtitlePackageChoices = e.choices
+            subtitleStatus = "压缩包内有 ${e.choices.size} 条字幕，请选择"
+        } catch (e: Exception) {
+            subtitleStatus = e.message ?: "字幕下载失败"
+        }
+        subtitleLoading = false
+    }
+
+    /** 用户从包内多条里选中一条。 */
+    fun pickSubtitleChoice(choice: com.misatv.compose.subtitle.SubtitleChoice) {
+        applySubtitleFile(choice.name, choice.text)
+        subtitlePackageChoices = emptyList()
+        pendingSubtitleCandidate = null
+        subtitleStatus = "已挂载字幕：${choice.name}"
+    }
+
+    private fun applySubtitleFile(name: String, text: String) {
+        subtitleCues = SubtitleParser.parse(name, text)
+        subtitleName = name
+        repo.prefs.subtitleName = name
+        repo.prefs.subtitleContent = text
+    }
+
+    fun clearSubtitle() {
+        subtitleCues = emptyList()
+        subtitleName = ""
+        repo.prefs.subtitleName = ""
+        repo.prefs.subtitleContent = ""
+        subtitleStatus = ""
+    }
+
     init {
         // 一次性迁移：v11 起默认浅色绿主题以对齐上游首页视觉，只应用一次。
         if (!repo.prefs.lightThemeMigrated) {
@@ -142,6 +275,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // 冷启动恢复网盘凭据并注入加固壳（Guard 首次取链时读到正确 Cookie）。
             runCatching { repo.applyStoredDriveCookies() }
         }
+        // 恢复上次挂载的外挂字幕正文。
+        restoreSubtitle()
     }
 
     /**

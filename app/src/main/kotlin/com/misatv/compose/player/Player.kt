@@ -44,6 +44,43 @@ object PlayerHub {
         }
     }
 
+    // UDP 组播用独立播放器实例（DataSource 与普通 http 不同），避免污染全局单例。
+    @Volatile
+    private var udpPlayer: ExoPlayer? = null
+
+    /** UDP 组播直播（框架实现）：udp://host:port → MulticastSocket 收 TS 流。 */
+    fun playUdp(context: Context, url: String, title: String, subtitle: String = "直播") {
+        if (url.isBlank()) return
+        // 先停掉普通单例，避免两路同时出声。
+        instance?.pause()
+        RuntimeLog.log("UdpLive", "UDP 组播播放 $url multicast=${UdpMulticastDataSource.looksLikeMulticast(url)}")
+        runCatching { udpPlayer?.release() }
+        val dsFactory = UdpMulticastDataSource.Factory()
+        val sourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context.applicationContext)
+            .setDataSourceFactory(dsFactory)
+        val player = ExoPlayer.Builder(context.applicationContext)
+            .setMediaSourceFactory(sourceFactory)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .also { udpPlayer = it }
+        val item = MediaItem.Builder()
+            .setUri(url)
+            .setMimeType(MimeTypes.APPLICATION_MPEGTS)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(subtitle).build())
+            .build()
+        player.setMediaItem(item)
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    /** 停止 UDP 组播播放（返回主页时调用）。 */
+    fun stopUdp() {
+        runCatching { udpPlayer?.stop(); udpPlayer?.release() }
+        udpPlayer = null
+    }
+
+    fun isUdpPlaying(): Boolean = udpPlayer != null
+
     /** 普通点播播放。 */
     fun play(context: Context, url: String, title: String, subtitle: String = "") {
         if (url.isBlank()) return
@@ -101,6 +138,11 @@ object PlayerHub {
         extraHeaders: Map<String, String> = emptyMap(),
     ) {
         if (rawUrl.isBlank()) return
+        // UDP 组播直播走独立 DataSource（框架：MulticastSocket 收 TS 流）。
+        if (UdpMulticastDataSource.isUdpUrl(rawUrl)) {
+            playUdp(context, rawUrl.trim(), title, subtitle)
+            return
+        }
         val (raw, inlineHeaders) = splitUrlHeaders(rawUrl.trim())
         val headers = LinkedHashMap<String, String>().apply {
             putAll(inlineHeaders)
@@ -170,6 +212,7 @@ object PlayerHub {
     }
 
     fun release() {
+        stopUdp()
         instance?.release()
         instance = null
     }
