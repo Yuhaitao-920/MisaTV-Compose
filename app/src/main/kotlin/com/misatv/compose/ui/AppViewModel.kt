@@ -16,6 +16,7 @@ import com.misatv.compose.data.Repository
 import com.misatv.compose.data.SiteConfig
 import com.misatv.compose.data.Vod
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val repo = Repository.get(app)
@@ -43,10 +44,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val k = keyword.trim()
         if (k.isEmpty()) return
         searchHistory = (listOf(k) + searchHistory.filter { it != k }).distinct().take(12)
-        repo.prefs.searchHistoryJson = kotlinx.serialization.json.Json.encodeToString(
-            kotlinx.serialization.builtins.ListSerializer(kotlinx.serialization.builtins.serializer<String>()),
-            searchHistory,
-        )
+        repo.prefs.searchHistoryJson = kotlinx.serialization.json.Json.encodeToString(searchHistory)
     }
 
     fun clearSearchHistory() {
