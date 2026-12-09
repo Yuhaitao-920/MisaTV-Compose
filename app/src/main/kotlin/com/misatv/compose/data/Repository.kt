@@ -295,7 +295,7 @@ class Repository private constructor(context: Context) {
     data class PlayOutcome(val url: String = "", val needLogin: String = "", val message: String = "")
 
     /** 线路名/错误文案 -> 网盘 provider（对齐上游 driveHintFromMessage）。 */
-    private fun detectDriveProvider(hint: String): String {
+    fun detectDriveProvider(hint: String): String {
         val h = hint.lowercase()
         return when {
             h.contains("quark") || h.contains("夸克") -> "quark"

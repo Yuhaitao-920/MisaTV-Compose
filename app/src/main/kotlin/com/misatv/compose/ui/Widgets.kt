@@ -87,14 +87,16 @@ fun GlassPanel(
 ) {
     val dark = !MaterialTheme.colorScheme.isLight
     // 半透明玻璃质感：透出底层浅绿渐变背景，去掉不透明白底。
-    val bg = color ?: if (dark) Color(0xD61B2218) else Color(0x8CF7FAF4)
-    val top = if (dark) Color(0xE0292F26) else Color(0xB4FDFEFB)
-    val border = if (dark) Color(0x33FFFFFF) else Color(0x9EFFFFFF)
+    // 注意：不能用 Offset.Infinite 作渐变终点——那会让卡片内几乎只显示 top 近白色，
+    // 形成截图里刺眼的白色长方形。改用 verticalGradient 在卡片自身高度内正常过渡。
+    val bg = color ?: if (dark) Color(0xB01B2218) else Color(0x4DF7FAF4)
+    val top = if (dark) Color(0xC0292F26) else Color(0x70FDFEFB)
+    val border = if (dark) Color(0x33FFFFFF) else Color(0x8CFFFFFF)
     val shape = RoundedCornerShape(radius.dp)
     Box(
         modifier
             .shadow(22.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
-            .background(Brush.linearGradient(listOf(top, bg), start = Offset.Zero, end = Offset.Infinite), shape)
+            .background(Brush.verticalGradient(listOf(top, bg)), shape)
             .border(1.dp, border, shape)
             .padding(padding),
         content = { content() },

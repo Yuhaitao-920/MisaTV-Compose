@@ -2,6 +2,9 @@ package com.misatv.compose.ui
 
 import android.app.Activity
 import android.view.WindowManager
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -279,14 +282,30 @@ fun PlayerPage(vm: AppViewModel) {
                 val p = w.attributes
                 p.flags = p.flags or WindowManager.LayoutParams.FLAG_FULLSCREEN
                 w.attributes = p
+                // 隐藏系统状态栏 + 三键导航栏（FLAG_FULLSCREEN 只藏状态栏，三键栏需 InsetsController）。
+                WindowCompat.getInsetsController(w, w.decorView)?.let { c ->
+                    c.hide(WindowInsetsCompat.Type.systemBars())
+                    c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
             }
             fullscreen = true
         }.onFailure { com.misatv.compose.RuntimeLog.warn("Player", "自动横屏失败: ${it.message}") }
     }
 
-    // 加载播放地址
-    LaunchedEffect(episode, vod?.id) {
-        val current = vod ?: return@LaunchedEffect
+    // 加载播放地址。key 加入剧集数：用户点播放过早时详情仍在异步加载（episodes=0），
+    // 详情返回后剧集数变化会重新触发本 effect，避免错误状态卡死。
+    LaunchedEffect(episode, vod?.id, vod?.episodes?.size) {
+        var current = vod ?: return@LaunchedEffect
+        // 关键修复：剧集为空时，主动等待详情加载完成（日志证实 episodes=0 早于 detail 结果返回）。
+        if (current.episodes.isEmpty() && current.siteKey.isNotBlank()) {
+            com.misatv.compose.RuntimeLog.log("Play", "剧集为空，等待详情加载: name=${current.name} siteKey=${current.siteKey}")
+            val fresh = withContext(kotlinx.coroutines.Dispatchers.IO) { vm.repo.detail(current) }
+            if (fresh.episodes.isNotEmpty()) {
+                com.misatv.compose.RuntimeLog.log("Play", "详情补齐剧集: ${fresh.episodes.size} 集")
+                vm.detail = fresh
+                current = fresh
+            }
+        }
         // 兜底：某些入口（历史/追片/收藏）传入的 episode 可能为空，自动取第一集，避免静默黑屏。
         val ep: Episode = episode ?: current.episodes.firstOrNull() ?: run {
             com.misatv.compose.RuntimeLog.warn("Play", "播放页无可播剧集: name=${current.name} episodes=${current.episodes.size} siteKey=${current.siteKey}")
@@ -358,6 +377,7 @@ fun PlayerPage(vm: AppViewModel) {
                     val p = act.window.attributes
                     p.flags = p.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN.inv()
                     act.window.attributes = p
+                    WindowCompat.getInsetsController(act.window, act.window.decorView)?.show(WindowInsetsCompat.Type.systemBars())
                 }
             }
         }
@@ -403,6 +423,12 @@ fun PlayerPage(vm: AppViewModel) {
             if (fullscreen) p.flags = p.flags or WindowManager.LayoutParams.FLAG_FULLSCREEN
             else p.flags = p.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN.inv()
             win.attributes = p
+            WindowCompat.getInsetsController(win, win.decorView)?.let { c ->
+                if (fullscreen) {
+                    c.hide(WindowInsetsCompat.Type.systemBars())
+                    c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                } else c.show(WindowInsetsCompat.Type.systemBars())
+            }
         } catch (e: Throwable) {
             com.misatv.compose.RuntimeLog.warn("Player", "切换横屏失败: ${e.message}")
         }
