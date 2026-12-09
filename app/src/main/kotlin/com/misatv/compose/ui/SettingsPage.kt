@@ -108,7 +108,7 @@ fun SettingsPage(vm: AppViewModel) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(icon, null, size = 18.dp, tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(icon, null, modifier = Modifier.size(18.dp), tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.width(6.dp))
                             Text(label, fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -121,20 +121,19 @@ fun SettingsPage(vm: AppViewModel) {
             Spacer(Modifier.height(16.dp))
         }
         when (page) {
-            0 -> contentPage(vm, url, { url = it }, spider.status, scope, actions, this)
-            1 -> playPage(vm, prefs, actions, this)
-            2 -> accountPage(vm, actions, this)
+            0 -> contentPage(vm, url, { url = it }, spider.status, scope, actions)
+            1 -> playPage(vm, prefs, actions)
+            2 -> accountPage(vm, actions)
         }
     }
 }
 
 @Composable
-private fun contentPage(
+private fun androidx.compose.foundation.lazy.LazyListScope.contentPage(
     vm: AppViewModel, url: String, onUrl: (String) -> Unit, spiderStatus: String,
     scope: kotlinx.coroutines.CoroutineScope, actions: com.misatv.compose.ui.AppActions,
-    list: androidx.compose.foundation.lazy.LazyListScope,
 ) {
-    list.item {
+    item {
         SettingsCard {
             SectionHead(Icons.Default.PlaylistAddCheck, "订阅配置", "${vm.repo.sites.value.size} 个")
             Text("导入 TVBox JSON 订阅开始使用", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
@@ -155,8 +154,8 @@ private fun contentPage(
             }
         }
     }
-    list.item { Spacer(Modifier.height(14.dp)) }
-    list.item {
+    item { Spacer(Modifier.height(14.dp)) }
+    item {
         SettingsCard {
             SectionHead(Icons.Default.Dns, "站点", "${vm.repo.sites.value.size} 个")
             SettingItem(Icons.Default.Dns, "管理站点", "查看与切换所有可用站点") { actions.go("siteList") }
@@ -165,15 +164,15 @@ private fun contentPage(
             }
         }
     }
-    list.item { Spacer(Modifier.height(14.dp)) }
-    list.item {
+    item { Spacer(Modifier.height(14.dp)) }
+    item {
         SettingsCard {
             SectionHead(Icons.Default.LiveTv, "直播源")
             SettingItem(Icons.Default.LiveTv, "直播线路", "管理与切换直播订阅") { actions.go("live") }
         }
     }
-    list.item { Spacer(Modifier.height(14.dp)) }
-    list.item {
+    item { Spacer(Modifier.height(14.dp)) }
+    item {
         SettingsCard {
             SectionHead(Icons.Default.Refresh, "导入诊断")
             Text("查看订阅导入过程中的错误与诊断信息", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
@@ -184,18 +183,17 @@ private fun contentPage(
 }
 
 @Composable
-private fun playPage(
+private fun androidx.compose.foundation.lazy.LazyListScope.playPage(
     vm: AppViewModel, prefs: com.misatv.compose.data.Prefs, actions: com.misatv.compose.ui.AppActions,
-    list: androidx.compose.foundation.lazy.LazyListScope,
 ) {
-    list.item {
+    item {
         SettingsCard {
             SectionHead(Icons.Default.Palette, "外观")
             SettingItem(Icons.Default.Palette, "主题色与深浅色", "自定义种子色、明暗主题") { actions.go("appearance") }
         }
     }
-    list.item { Spacer(Modifier.height(14.dp)) }
-    list.item {
+    item { Spacer(Modifier.height(14.dp)) }
+    item {
         SettingsCard {
             SectionHead(Icons.Default.PlayArrow, "播放行为")
             SettingItem(Icons.Default.Tune, "播放器设置", "倍速、画面比例、字幕、手势") { actions.go("playerSettings") }
@@ -205,16 +203,16 @@ private fun playPage(
             SwitchItem("弹幕", "播放页显示弹幕层", danmaku) { danmaku = it; prefs.danmakuEnabled = it }
         }
     }
-    list.item { Spacer(Modifier.height(14.dp)) }
-    list.item {
+    item { Spacer(Modifier.height(14.dp)) }
+    item {
         SettingsCard {
             SectionHead(Icons.Default.Download, "下载与网盘")
             SettingItem(Icons.Default.Download, "下载管理", "查看本地下载与缓存任务") { actions.go("downloads") }
             SettingItem(Icons.Default.Cloud, "网盘扫码登录", "支持主流网盘的扫码 / Cookie 登录") { actions.go("driveLogin") }
         }
     }
-    list.item { Spacer(Modifier.height(14.dp)) }
-    list.item {
+    item { Spacer(Modifier.height(14.dp)) }
+    item {
         SettingsCard {
             SectionHead(Icons.Default.Shield, "字幕与弹幕")
             Text("字幕字号、弹幕样式与接口设置", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
@@ -223,19 +221,18 @@ private fun playPage(
 }
 
 @Composable
-private fun accountPage(
+private fun androidx.compose.foundation.lazy.LazyListScope.accountPage(
     vm: AppViewModel, actions: com.misatv.compose.ui.AppActions,
-    list: androidx.compose.foundation.lazy.LazyListScope,
 ) {
-    list.item {
+    item {
         SettingsCard {
             SectionHead(Icons.Default.Sync, "数据")
             SettingItem(Icons.Default.Sync, "数据同步", "在多台设备间同步订阅、收藏与历史") { actions.go("sync") }
             SettingItem(Icons.Default.Download, "导出设置备份", "订阅、收藏、历史与播放设置") { actions.go("subscription") }
         }
     }
-    list.item { Spacer(Modifier.height(14.dp)) }
-    list.item {
+    item { Spacer(Modifier.height(14.dp)) }
+    item {
         SettingsCard {
             SectionHead(Icons.Default.Info, "关于")
             SettingItem(Icons.Default.Info, "关于与免责声明", "版本信息与免责条款") { actions.go("about") }
