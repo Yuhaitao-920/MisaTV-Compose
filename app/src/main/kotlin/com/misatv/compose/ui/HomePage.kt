@@ -269,7 +269,7 @@ private fun SitePickerDialog(
                     onValueChange = { query = it; if (importMsg.isNotBlank() && !importing) importMsg = "" },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    placeholder = { Text("搜索站点名称，或粘贴订阅地址") },
+                    placeholder = { Text("搜索站点 / 粘贴订阅地址", maxLines = 1) },
                     leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)) },
                     shape = RoundedCornerShape(12.dp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -460,30 +460,49 @@ private fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) 
     }
 }
 
-/** 页码条：上一页 / 页码输入 / 下一页 / 跳转。 */
+/** 页码条：上一页 / 当前页（点击跳转）/ 下一页。 */
 @Composable
 private fun PageBar(vm: AppViewModel) {
-    var jump by remember { mutableStateOf(vm.page.toString()) }
+    var showJump by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 30.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
         OutlinedButton(onClick = { vm.switchPage(vm.page - 1) }, enabled = vm.page > 1 && !vm.homeLoading, shape = RoundedCornerShape(999.dp)) {
             Text("上一页", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
-        Spacer(Modifier.width(10.dp))
-        OutlinedTextField(
-            value = jump,
-            onValueChange = { jump = it },
-            modifier = Modifier.width(56.dp).height(38.dp),
-            singleLine = true,
-            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
-            shape = RoundedCornerShape(12.dp),
+        Spacer(Modifier.width(16.dp))
+        // 当前页码纯文本显示；点击弹出对话框跳页。避免常驻 OutlinedTextField 聚焦后出现绿色光标手柄遮挡数字（用户截图反馈）。
+        Text(
+            "${vm.page} / ${if (vm.home.pageCount > 0) vm.home.pageCount else "?"}",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.clickable { showJump = true },
         )
-        Spacer(Modifier.width(6.dp))
-        Text("/ ${if (vm.home.pageCount > 0) vm.home.pageCount else "?"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(16.dp))
         OutlinedButton(onClick = { vm.switchPage(vm.page + 1) }, enabled = !vm.homeLoading, shape = RoundedCornerShape(999.dp)) {
             Text("下一页", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
-        Spacer(Modifier.width(10.dp))
-        TextButton(onClick = { jump.toIntOrNull()?.let { vm.switchPage(it) } }) { Text("跳转", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+    }
+    if (showJump) {
+        var target by remember { mutableStateOf(vm.page.toString()) }
+        AlertDialog(
+            onDismissRequest = { showJump = false },
+            title = { Text("跳转到页码") },
+            text = {
+                OutlinedTextField(
+                    value = target,
+                    onValueChange = { target = it },
+                    label = { Text("页码（1 - ${if (vm.home.pageCount > 0) vm.home.pageCount else 999}）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number, imeAction = ImeAction.Done),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    target.toIntOrNull()?.let { if (it >= 1) vm.switchPage(it) }
+                    showJump = false
+                }) { Text("跳转") }
+            },
+            dismissButton = { TextButton(onClick = { showJump = false }) { Text("取消") } },
+        )
     }
 }
