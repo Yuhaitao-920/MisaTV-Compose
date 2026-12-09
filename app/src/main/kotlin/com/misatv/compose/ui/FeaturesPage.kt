@@ -23,12 +23,14 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Divider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +56,8 @@ fun FeaturesPage() {
     var flowReceive by remember { mutableStateOf(false) }
     var jsWorker by remember { mutableStateOf(prefs.remoteSpider) }
     var keepHosts by remember { mutableStateOf(prefs.danmakuEnabled) }
+    var bossKey by remember { mutableStateOf("未设置") }
+    var showBossKeyDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -92,8 +96,8 @@ fun FeaturesPage() {
         }
         item { Spacer(Modifier.height(16.dp)) }
         item {
-            FeatureCard(title = "老板键", icon = Icons.Default.Block, trailing = "未设置") {
-                FeatureClickRow("老板键", "未设置 · 默认不占用任何全局热键，点此选择组合") {}
+            FeatureCard(title = "老板键", icon = Icons.Default.Block, trailing = bossKey) {
+                FeatureClickRow("老板键", "$bossKey · 点此选择组合键") { showBossKeyDialog = true }
             }
         }
         item { Spacer(Modifier.height(16.dp)) }
@@ -116,6 +120,25 @@ fun FeaturesPage() {
                 FeatureClickRow("视频下载", "查看与管理下载任务") { actions.go("videoDownloads") }
             }
         }
+    }
+
+    if (showBossKeyDialog) {
+        AlertDialog(
+            onDismissRequest = { showBossKeyDialog = false },
+            title = { Text("设置老板键") },
+            text = {
+                Column {
+                    Text("选择一个组合键，快速隐藏播放界面：", style = MaterialTheme.typography.bodySmall)
+                    listOf("Alt + Q", "Ctrl + H", "双击返回键", "未设置").forEach { key ->
+                        Row(Modifier.clickable { bossKey = key }, verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.RadioButton(selected = bossKey == key, onClick = { bossKey = key })
+                            Text(key, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showBossKeyDialog = false }) { Text("确定") } },
+        )
     }
 }
 
