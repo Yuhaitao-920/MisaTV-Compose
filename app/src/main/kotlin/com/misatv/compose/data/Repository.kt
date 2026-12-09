@@ -8,6 +8,8 @@ import com.misatv.compose.spider.SpiderContext
 import com.misatv.compose.spider.SpiderManager
 import com.misatv.compose.spider.SpiderStateInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -225,7 +227,7 @@ class Repository private constructor(context: Context) {
      * 让加固壳站点无需用户每次手动点"加载 JAR"。
      */
     /** 加固壳解包互斥：native Init.init 不能并发，多个入口共享同一次准备结果。 */
-    private val spiderPrepareMutex = kotlinx.coroutines.sync.Mutex()
+    private val spiderPrepareMutex = Mutex()
 
     suspend fun ensureSpider(): SpiderStateInfo? = withContext(Dispatchers.IO) {
         if (!prefs.remoteSpider || spiderReady()) return@withContext null
