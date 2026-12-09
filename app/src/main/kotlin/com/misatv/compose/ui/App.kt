@@ -18,6 +18,9 @@ data class AppActions(
     val nav: NavHostController,
     val vm: AppViewModel,
 ) {
+    // 底部主壳（MainShell）的内层导航器。search/home/library/features 等 tab 页注册在这里，
+    // 顶层 NavHost 未注册这些路由；由 MainShell 在创建 inner 后注入，go() 据此跳转，避免导航到不存在路由而闪退。
+    var bottomNav: NavHostController? = null
     fun openDetail(vod: Vod) {
         vm.detail = vod
         vm.currentEpisode = null
@@ -36,6 +39,13 @@ data class AppActions(
     }
 
     fun go(route: String) {
+        // 底部 tab 页只注册在 MainShell 的内层 NavHost；优先用内层导航器，避免顶层 navigate 未注册路由闪退。
+        if (route in setOf("home", "search", "library", "features")) {
+            bottomNav?.let { inner ->
+                if (inner.currentDestination?.route != route) inner.navigate(route)
+                return
+            }
+        }
         if (nav.currentDestination?.route != route) nav.navigate(route)
     }
 
@@ -79,6 +89,8 @@ fun AppRoot() {
                 // 避免 navigate 到未注册路由导致崩溃。
                 composable("settings") { SettingsPage(vm) }
                 composable("live") { LivePage(vm) }
+                // 兜底：沉浸式模式/异常路径下顶部「搜索」按钮 go("search") 不因路由缺失而闪退。
+                composable("search") { SearchPage(vm) }
             }
         }
     }

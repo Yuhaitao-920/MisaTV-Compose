@@ -91,6 +91,14 @@ private val tabs = listOf(
 @Composable
 fun MainShell(vm: AppViewModel) {
     val inner = rememberNavController()
+    // 把内层导航器注入到顶层 AppActions：首页顶部「搜索」等按钮调用 go("search")，
+    // 该路由只注册在这个 inner NavHost，必须走它，否则顶层 navigate 会崩溃。
+    androidx.compose.runtime.DisposableEffect(inner) {
+        LocalAppActions.current.bottomNav = inner
+        onDispose {
+            if (LocalAppActions.current.bottomNav === inner) LocalAppActions.current.bottomNav = null
+        }
+    }
     val prefs = remember { vm.repo.prefs }
     var eula by remember { mutableStateOf(!prefs.eulaAccepted) }
     var navVisible by remember { mutableStateOf(true) }
