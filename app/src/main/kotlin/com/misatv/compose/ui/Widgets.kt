@@ -110,16 +110,20 @@ fun PageTitle(
     title: String,
     subtitle: String? = null,
     modifier: Modifier = Modifier,
+    /** SubPage 顶部栏已经显示页面标题，内容区不要再重复一个大标题（避免顶部重叠/被裁切）。 */
+    showTitle: Boolean = true,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = if (showTitle) 14.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.headlineSmall)
+            if (showTitle) {
+                Text(title, style = MaterialTheme.typography.headlineSmall)
+                if (!subtitle.isNullOrBlank()) Spacer(Modifier.height(3.dp))
+            }
             if (!subtitle.isNullOrBlank()) {
-                Spacer(Modifier.height(3.dp))
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.66f))
             }
         }

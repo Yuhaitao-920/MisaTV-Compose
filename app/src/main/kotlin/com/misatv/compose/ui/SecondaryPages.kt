@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -71,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -213,7 +215,7 @@ fun MediaLibraryPage() {
                         }
                     }
                 } else {
-                    item { PageTitle("媒体库", "服务器：${selected!!.url}") }
+                    item { PageTitle("媒体库", "服务器：${selected!!.url}", showTitle = false) }
                     item { SectionHeader("最近添加") }
                     item { EmptyState(Icons.Filled.VideoLibrary, "媒体库为空", "服务器连接配置已保存，浏览功能需服务端可访问。") }
                 }
@@ -495,7 +497,7 @@ fun DavBrowsePage() {
     var message by remember { mutableStateOf("") }
     SubPage("DAV 浏览") {
         LazyColumn(Modifier.fillMaxSize()) {
-            item { PageTitle("WebDAV", "连接你自己的网盘服务") }
+            item { PageTitle("WebDAV", "连接你自己的网盘服务", showTitle = false) }
             item {
                 GlassPanel(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -530,7 +532,7 @@ fun SubscriptionPage(vm: AppViewModel) {
     val scope = rememberCoroutineScope()
     SubPage("订阅与站点") {
         LazyColumn(Modifier.fillMaxSize()) {
-            item { PageTitle("导入订阅", "MisaTV 不内置任何影视源") }
+            item { PageTitle("导入订阅", "MisaTV 不内置任何影视源", showTitle = false) }
             item {
                 GlassPanel(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -566,7 +568,7 @@ fun ContentFilterPage() {
     var words by remember { mutableStateOf(prefs.blockedWords) }
     SubPage("内容过滤") {
         LazyColumn(Modifier.fillMaxSize()) {
-            item { PageTitle("内容过滤", "命中屏蔽词的内容将不会显示") }
+            item { PageTitle("内容过滤", "命中屏蔽词的内容将不会显示", showTitle = false) }
             item {
                 OutlinedTextField(words, { words = it }, label = { Text("屏蔽词，每行一个") }, minLines = 8,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
@@ -586,24 +588,39 @@ fun ContentFilterPage() {
 @Composable
 fun LogsPage() {
     val vm = LocalAppActions.current.vm
+    val context = LocalContext.current
     val spider by vm.repo.spiderState.collectAsState()
     var logText by remember { mutableStateOf(com.misatv.compose.RuntimeLog.readRecent()) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
     val files = com.misatv.compose.RuntimeLog.logFiles()
+    fun copyLogs() {
+        val text = com.misatv.compose.RuntimeLog.readRecent()
+        logText = text
+        runCatching {
+            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("MisaTV 运行日志", text))
+            copied = true
+            android.widget.Toast.makeText(context, "运行日志已复制到剪贴板", android.widget.Toast.LENGTH_SHORT).show()
+        }.onFailure {
+            android.widget.Toast.makeText(context, "复制失败：${it.message}", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
     SubPage("运行日志") {
         LazyColumn(Modifier.fillMaxSize()) {
-            item { PageTitle("运行日志", "按天记录 · 自动保留 15 天") }
+            item { PageTitle("运行日志", "按天记录 · 自动保留 15 天", showTitle = false) }
             item { SettingRow(Icons.Filled.FilterList, "Spider 加载状态", spider.status) {} }
             item { SettingRow(Icons.Filled.Cloud, "当前站点", vm.site?.displayName ?: "未选择") {} }
             item {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("日志文件：${files.size} 个", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     TextButton(onClick = { logText = com.misatv.compose.RuntimeLog.readRecent() }) { Text("刷新") }
+                    TextButton(onClick = { copyLogs() }) { Text(if (copied) "已复制" else "复制") }
                     TextButton(onClick = { showClearConfirm = true }) { Text("清空") }
                 }
             }
             item {
-                InfoLine("日志保存在本机，只保留最近 15 天；反馈问题时可截图或复制错误行。")
+                InfoLine("日志保存在本机，只保留最近 15 天；点「复制」可复制到剪贴板，或长按文本选择复制。")
             }
             item {
                 Surface(
@@ -611,12 +628,14 @@ fun LogsPage() {
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                 ) {
-                    Text(
-                        logText,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(14.dp),
-                    )
+                    SelectionContainer {
+                        Text(
+                            logText,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
                 }
             }
         }
@@ -645,7 +664,7 @@ fun LogsPage() {
 fun AboutPage() {
     SubPage("关于") {
         LazyColumn(Modifier.fillMaxSize()) {
-            item { PageTitle("MisaTV Compose", "Kotlin + Jetpack Compose + Media3") }
+            item { PageTitle("MisaTV Compose", "Kotlin + Jetpack Compose + Media3", showTitle = false) }
             item {
                 Text(
                     "本软件是本地播放器与信息聚合客户端，仅用于个人学习、研究与技术交流，不提供、不存储、不分发任何音视频内容。\n\n" +
@@ -670,7 +689,7 @@ fun DriveLoginPage() {
     var message by remember { mutableStateOf("") }
     SubPage("网盘扫码登录") {
         LazyColumn(Modifier.fillMaxSize()) {
-            item { PageTitle("网盘登录", "扫码或粘贴 Cookie") }
+            item { PageTitle("网盘登录", "扫码或粘贴 Cookie", showTitle = false) }
             item {
                 GlassPanel(modifier = Modifier.padding(20.dp)) {
                     Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -715,7 +734,7 @@ fun PlayerSettingsPage() {
     var subtitle by remember { mutableStateOf(prefs.subtitleSize) }
     SubPage("播放器设置") {
         LazyColumn(Modifier.fillMaxSize()) {
-            item { PageTitle("播放", "默认播放参数") }
+            item { PageTitle("播放", "默认播放参数", showTitle = false) }
             item {
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                     Text("默认倍速", style = MaterialTheme.typography.titleSmall)
@@ -764,7 +783,7 @@ fun AppearancePage(vm: AppViewModel) {
     val colors = listOf(0xFF8BC34A.toInt(), 0xFF4CAF50.toInt(), 0xFF2196F3.toInt(), 0xFFFF9800.toInt(), 0xFFE91E63.toInt(), 0xFF9C27B0.toInt())
     SubPage("外观") {
         LazyColumn(Modifier.fillMaxSize()) {
-            item { PageTitle("外观", "主题、深浅色与导航栏") }
+            item { PageTitle("外观", "主题、深浅色与导航栏", showTitle = false) }
             item {
                 Column(Modifier.padding(20.dp)) {
                     Text("主题色", style = MaterialTheme.typography.titleSmall)
