@@ -15,10 +15,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -165,9 +167,9 @@ private fun GlassNavBar(nav: NavHostController, size: Int) {
     val route = currentRoute?.destination?.route
     val selectedIndex = tabs.indexOfFirst { it.route == route }.coerceAtLeast(0)
 
-    val barHeight = when (size) { 0 -> 50; 2 -> 66; 3 -> 78; else -> 58 }
-    val iconSize = when (size) { 0 -> 19; 2 -> 24; 3 -> 27; else -> 21 }
-    val labelSize = when (size) { 0 -> 11; 2 -> 13; 3 -> 14; else -> 12 }
+    val barHeight = when (size) { 0 -> 56; 2 -> 72; 3 -> 84; else -> 64 }
+    val iconSize = when (size) { 0 -> 22; 2 -> 27; 3 -> 30; else -> 24 }
+    val labelSize = when (size) { 0 -> 12; 2 -> 14; 3 -> 15; else -> 13 }
     val barMaxWidth = when (size) { 0 -> 560; 2 -> 720; 3 -> 820; else -> 640 }
     val navRadius = if (size >= 3) 26 else 22
     val itemRadius = if (size >= 3) 20 else 17
@@ -178,18 +180,23 @@ private fun GlassNavBar(nav: NavHostController, size: Int) {
         label = "navIndicator",
     )
 
-    Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 14.dp), Alignment.Center) {
+    Box(
+        Modifier.fillMaxWidth().navigationBarsPadding()
+            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+        Alignment.Center,
+    ) {
         Box(
             Modifier
-                .width(barMaxWidth.dp)
+                .widthIn(max = barMaxWidth.dp)
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(navRadius.dp))
                 .background(brush = androidx.compose.ui.graphics.Brush.linearGradient(
-                    listOf(Color(0xF2292F26), Color(0xF21B2218)),
+                    listOf(Color(0xFF2C3529), Color(0xFF1A2118)),
                     start = androidx.compose.ui.geometry.Offset.Zero,
                     end = androidx.compose.ui.geometry.Offset.Infinite,
                 ))
-                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(navRadius.dp))
-                .padding(5.dp)
+                .border(1.5.dp, Color(0x66FFFFFF), RoundedCornerShape(navRadius.dp))
+                .padding(6.dp)
         ) {
             var barWidth by remember { mutableIntStateOf(barMaxWidth - 10) }
             val slot = barWidth / tabs.size.toFloat()
@@ -206,7 +213,7 @@ private fun GlassNavBar(nav: NavHostController, size: Int) {
                         .width((slot - 4).dp)
                         .height((barHeight - 4).dp)
                         .clip(RoundedCornerShape(itemRadius.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.17f))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
                 )
                 Row(Modifier.fillMaxWidth()) {
                     tabs.forEachIndexed { i, tab ->
@@ -239,7 +246,7 @@ private fun NavButton(
     onClick: () -> Unit,
 ) {
     val color = if (selected) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                else Color.White.copy(alpha = 0.92f)
     val scale by animateFloatAsState(
         targetValue = if (selected) 1.08f else 1f,
         animationSpec = tween(220, easing = EaseOutBack),
