@@ -64,7 +64,7 @@ fun LivePage(vm: AppViewModel) {
                 Spacer(Modifier.height(3.dp))
                 Text("1 条线路 · ${channels.groupBy { it.group }.size} 个分组", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
             }
-            IconButton(onClick = {}) { Icon(Icons.Default.Refresh, "刷新") }
+            IconButton(onClick = { vm.liveGroup = "全部" }) { Icon(Icons.Default.Refresh, "刷新") }
         }
         // 线路 Chips
         Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, bottom = 10.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

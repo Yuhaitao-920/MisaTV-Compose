@@ -65,8 +65,10 @@ import com.misatv.compose.data.Vod
 @Composable
 fun DetailPage(vm: AppViewModel) {
     val actions = LocalAppActions.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val vod = vm.detail
     var favorite by remember { mutableStateOf(vod?.let { vm.repo.isFavorite(it.id) } ?: false) }
+    var copied by remember { mutableStateOf(false) }
 
     LaunchedEffect(vod?.id) {
         val current = vod ?: return@LaunchedEffect
@@ -106,7 +108,11 @@ fun DetailPage(vm: AppViewModel) {
                         IconButton(onClick = { favorite = !favorite; vm.repo.toggleFavorite(vod) }) {
                             Icon(if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "收藏", tint = if (favorite) Color(0xFFFF6B6B) else Color.White)
                         }
-                        IconButton(onClick = {}) { Icon(Icons.Default.ContentCopy, "复制", tint = Color.White) }
+                        IconButton(onClick = {
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("片名", "${vod.name} ${vod.id}"))
+                            copied = true
+                        }) { Icon(Icons.Default.ContentCopy, "复制", tint = if (copied) MaterialTheme.colorScheme.primary else Color.White) }
                     }
                     // 详情头
                     Row(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 16.dp)) {
