@@ -72,7 +72,15 @@ class SpiderManager(
 
     private class GuardHolder(val instance: Any, val clazz: Class<*>)
 
-    fun getState(): SpiderStateInfo = synchronized(lock) { state }
+    /**
+     * v28 ANR 根因修复：绝不能用 synchronized(lock) 读状态。
+     * lock 在 prepare() 里被加固壳 Init.init 的 native 解包持有 7~16 秒，
+     * 主线程 loadHome -> spiderReady -> getState() 一旦抢这把锁就会阻塞 >5 秒，
+     * 触发系统 ANR "Input dispatching timed out" 并杀进程——这就是用户看到的"闪退"，
+     * 与 native SIGSEGV 无关（实测 logcat: Killing ... after error: Input dispatching timed out）。
+     * state 是 @Volatile，读单个引用天然线程安全，无需加锁。
+     */
+    fun getState(): SpiderStateInfo = state
 
     /** 本进程只判定一次崩溃屏蔽，避免多处查询各自消费标记造成状态漂移。 */
     @Volatile
