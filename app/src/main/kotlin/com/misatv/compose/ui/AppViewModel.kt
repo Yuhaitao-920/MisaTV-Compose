@@ -113,15 +113,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             repo.prefs.lightThemeMigrated = true
         }
         site = repo.sites.value.firstOrNull()
-        // 冷启动自动恢复加固壳 JAR（内存态丢失），恢复完成后再加载首页。
+        // 秒显上次缓存的首页内容，不等加固壳 native 解包（约 16 秒）。
+        repo.cachedHome(site?.key)?.let { home = it }
+        // 冷启动：加固壳 native 解包放到后台，就绪后再静默刷新成最新内容。
+        // 这样首屏是缓存内容「秒开」，用户不再对着进度圈干等 16 秒。
         viewModelScope.launch {
-            spiderBusy = true
-            runCatching { repo.ensureSpider() }
+            if (site?.api?.startsWith("csp_") == true && repo.prefs.remoteSpider && !repo.spiderReady()) {
+                spiderBusy = true
+                runCatching { repo.ensureSpider() }
+                spiderBusy = false
+                // JAR 就绪后静默刷新首页（此时 shellPending 已解除）。
+                loadHome(force = true)
+            }
             // 冷启动恢复网盘凭据并注入加固壳（Guard 首次取链时读到正确 Cookie）。
             runCatching { repo.applyStoredDriveCookies() }
-            spiderBusy = false
-            loadHome()
         }
+    }
+
+    /**
+     * 导入订阅后：先把站点切到第一个并秒显缓存，加固壳解包放到后台，
+     * 就绪后静默刷新成最新内容。导入按钮不再被 16 秒解包卡住。
+     */
+    fun afterImport() = viewModelScope.launch {
+        site = repo.sites.value.firstOrNull()
+        repo.cachedHome(site?.key)?.let { home = it }
+        if (site?.api?.startsWith("csp_") == true && repo.prefs.remoteSpider && !repo.spiderReady()) {
+            spiderBusy = true
+            runCatching { repo.ensureSpider() }
+            spiderBusy = false
+        }
+        loadHome(force = true)
     }
 
     /** 设置页手动加载 JAR：统一在这里管理忙碌状态与刷新，避免 UI 直接调 repo。 */
@@ -152,12 +173,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         loadHome()
     }
 
-    fun loadHome() = viewModelScope.launch {
+    fun loadHome(force: Boolean = false) = viewModelScope.launch {
+        // 加固壳站点未就绪且已有缓存：先显示缓存，跳过会阻塞 ~16 秒的 home() 调用。
+        // 真正的刷新由冷启动/导入后 prepare 完成时的 loadHome(force=true) 触发。
+        val shellPending = site != null && site!!.api.startsWith("csp_") &&
+            repo.prefs.remoteSpider && !repo.spiderReady()
+        val cached = repo.cachedHome(site?.key)
+        if (!force && shellPending && cached != null) {
+            home = cached
+            homeError = null
+            return@launch
+        }
         homeLoading = true
         homeError = null
         runCatching { repo.home(site, category, page) }
-            .onSuccess { home = it }
-            .onFailure { homeError = it.message ?: "加载失败" }
+            .onSuccess {
+                home = it
+                repo.cacheHome(site?.key, category, page, it)
+            }
+            .onFailure { error ->
+                // 网络失败时回退到缓存，不让用户对着空白页。
+                cached?.let {
+                    home = it
+                    homeError = null
+                } ?: run { homeError = error.message ?: "加载失败" }
+            }
         homeLoading = false
     }
 

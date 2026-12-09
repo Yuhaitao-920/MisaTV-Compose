@@ -3,12 +3,19 @@ package com.misatv.compose.player
 import android.content.Context
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.misatv.compose.RuntimeLog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URI
+import java.util.Locale
 
 /** Single Media3 player shared by the Compose page and the background session. */
 object PlayerHub {
@@ -28,6 +35,7 @@ object PlayerHub {
         }
     }
 
+    /** 普通点播播放。 */
     fun play(context: Context, url: String, title: String, subtitle: String = "") {
         if (url.isBlank()) return
         val player = get(context)
@@ -44,6 +52,111 @@ object PlayerHub {
         player.setMediaItem(item)
         player.prepare()
         player.playWhenReady = true
+    }
+
+    /** 常见流媒体扩展名；无扩展名的地址（如 live.php?id=x）需要特殊处理。 */
+    private val STREAM_EXTS = listOf(
+        ".m3u8", ".m3u", ".mpd", ".flv", ".ts", ".mp4", ".mkv",
+        ".avi", ".mov", ".m4a", ".mp3", ".aac", ".ism", ".wmv",
+    )
+
+    /**
+     * 从 URL 里拆出内联请求头（TVBox m3u 常见写法 `地址@Referer=xxx@User-Agent=yyy`），
+     * 返回 (纯地址, headers)。没有 @ 时原样返回。
+     */
+    fun splitUrlHeaders(raw: String): Pair<String, Map<String, String>> {
+        val at = raw.indexOf('@')
+        if (at <= 0) return raw to emptyMap()
+        val url = raw.substring(0, at)
+        if (!url.startsWith("http", ignoreCase = true)) return raw to emptyMap()
+        val headers = linkedMapOf<String, String>()
+        raw.substring(at + 1).split('@').forEach { part ->
+            val eq = part.indexOf('=')
+            if (eq > 0) headers[part.substring(0, eq).trim()] = part.substring(eq + 1).trim()
+        }
+        return url to headers
+    }
+
+    /**
+     * 直播专用：无扩展名的 http(s) 地址（live.php?id=...）通常 302 到真正的 .m3u8。
+     * ExoPlayer 按原始 URL 后缀推断容器类型，会把 live.php 当成渐进式文件，
+     * 拿到 HLS 清单后立刻报 "Source error"。这里先在 IO 侧跟完 3 跳重定向拿到最终
+     * 地址，并对 HLS 显式 setMimeType，确保被识别为 HLS 而不是渐进式文件。
+     * 任何异常静默回退原地址，不改变原有播放路径。
+     */
+    suspend fun playLive(
+        context: Context,
+        rawUrl: String,
+        title: String,
+        subtitle: String = "直播",
+        extraHeaders: Map<String, String> = emptyMap(),
+    ) {
+        if (rawUrl.isBlank()) return
+        val (raw, inlineHeaders) = splitUrlHeaders(rawUrl.trim())
+        val headers = LinkedHashMap<String, String>().apply {
+            putAll(inlineHeaders)
+            putAll(extraHeaders)
+        }
+        val url = withContext(Dispatchers.IO) { resolveFinalUrl(raw, headers) }
+        RuntimeLog.log("Live", "播放取址 raw=${raw.take(120)} final=${url.take(160)} headers=${headers.keys}")
+
+        val player = get(context)
+        val itemBuilder = MediaItem.Builder()
+            .setUri(url)
+            .setMediaMetadata(
+                MediaMetadata.Builder().setTitle(title).setArtist(subtitle).setArtworkUri(null).build()
+            )
+        // 显式声明 HLS，避免无扩展名地址被当成渐进式文件导致 Source error。
+        val lower = url.substringBefore('?').lowercase(Locale.ROOT)
+        if (lower.endsWith(".m3u8") || lower.endsWith(".m3u") || STREAM_EXTS.none { lower.endsWith(it) }) {
+            itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+        // 自定义请求头（UA/Referer）随 MediaItem 下发，HLS 各分片请求都会带上。
+        if (headers.isNotEmpty()) itemBuilder.setRequestHeaders(headers)
+        player.setMediaItem(itemBuilder.build())
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    /** 跟随最多 3 跳 302，把无扩展名地址解析成最终的流地址。 */
+    private fun resolveFinalUrl(url: String, headers: Map<String, String>): String {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return url
+        if (uri.scheme != "http" && uri.scheme != "https") return url
+        val path = uri.path.lowercase(Locale.ROOT)
+        // 已是已知流媒体后缀，无需跟跳转。
+        if (STREAM_EXTS.any { path.endsWith(it) }) return url
+        var current = url
+        val skip = setOf("host", "connection", "content-length")
+        resolveLoop@ for (hop in 0 until 3) {
+            val conn = runCatching {
+                (URI(current).toURL().openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
+                    requestMethod = "GET"
+                    headers.forEach { (k, v) ->
+                        if (k.lowercase(Locale.ROOT) !in skip) runCatching { setRequestProperty(k, v) }
+                    }
+                }
+            }.getOrNull() ?: break@resolveLoop
+            try {
+                val code = conn.responseCode
+                val location = conn.getHeaderField("Location")
+                if (code !in 300..399 || location.isNullOrBlank()) break@resolveLoop
+                val next = runCatching { URI(location) }.getOrNull()
+                val resolved = if (next != null && next.isAbsolute) next.toString()
+                    else URI(current).resolve(location).toString()
+                if (resolved == current) break@resolveLoop
+                current = resolved
+                val p = URI(current).path.lowercase(Locale.ROOT)
+                if (STREAM_EXTS.any { p.endsWith(it) }) break@resolveLoop
+            } catch (_: Throwable) {
+                break@resolveLoop
+            } finally {
+                runCatching { conn.disconnect() }
+            }
+        }
+        return current
     }
 
     fun release() {

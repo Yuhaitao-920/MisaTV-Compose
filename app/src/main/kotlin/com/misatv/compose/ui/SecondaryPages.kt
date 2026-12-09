@@ -551,11 +551,10 @@ fun SubscriptionPage(vm: AppViewModel) {
         message = "正在导入…"
         scope.launch {
             message = vm.repo.importSubscription(target).fold(
-                onSuccess = { "已导入 $it 个站点" },
+                onSuccess = { "已导入 $it 个站点，正在后台加载内容…" },
                 onFailure = { "导入失败：${it.message}" },
             )
-            vm.site = vm.repo.sites.value.firstOrNull()
-            vm.loadHome()
+            vm.afterImport()
             importing = false
         }
     }

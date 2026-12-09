@@ -78,6 +78,7 @@ data class Vod(
     val score: String get() = if (remarks.isBlank()) "暂无评分" else remarks
 }
 
+@Serializable
 data class Category(val id: String, val name: String)
 
 data class LiveChannel(
@@ -157,8 +158,10 @@ data class DownloadItem(
     val state: String = "排队中",
 )
 
+@Serializable
 data class FilterGroup(val name: String, val values: List<String>)
 
+@Serializable
 data class HomeResult(
     val items: List<Vod>,
     val categories: List<Category>,
@@ -330,6 +333,16 @@ class Prefs(context: Context) {
     var sitesJson: String
         get() = sp.getString("sites_json", "").orEmpty()
         set(value) = sp.edit().putString("sites_json", value).apply()
+
+    /** 首页缓存（JSON）：冷启动先秒显上次内容，Spider 后台就绪后再静默刷新。 */
+    var homeCacheJson: String
+        get() = sp.getString("home_cache_json", "").orEmpty()
+        set(value) = sp.edit().putString("home_cache_json", value).apply()
+
+    /** 首页缓存归属的站点 key，站点切换后缓存作废。 */
+    var homeCacheSite: String
+        get() = sp.getString("home_cache_site", "").orEmpty()
+        set(value) = sp.edit().putString("home_cache_site", value).apply()
 
     /** 订阅里自带的直播源（lives/live），用于直播页加载真实频道。 */
     var liveSourcesJson: String

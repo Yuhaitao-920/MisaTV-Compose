@@ -111,6 +111,7 @@ import androidx.media3.common.Player
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.misatv.compose.data.Episode
+import com.misatv.compose.data.LiveChannel
 import com.misatv.compose.data.Vod
 import com.misatv.compose.player.PlayerHub
 import kotlinx.coroutines.delay
@@ -831,6 +832,35 @@ fun LivePlayerPage(vm: AppViewModel) {
     var fit by remember { mutableIntStateOf(vm.repo.prefs.playerFit) }
     var showInfo by remember { mutableStateOf(false) }
     var playError by remember { mutableStateOf<String?>(null) }
+    var autoSwitchTried by remember { mutableStateOf(false) }
+    val liveScope = rememberCoroutineScope()
+
+    // 上游友好错误提示：原生错误信息是英文且不可操作，转成能直接照做的中文提示。
+    fun friendlyLiveError(error: androidx.media3.common.PlaybackException): String {
+        val raw = error.message.orEmpty()
+        if (raw.contains("Source error", true) || raw.contains("VideoError", true)) {
+            return "该线路无法播放：源已失效或地址格式不被识别。\n已尝试自动换线，可点「重试」或返回换一个频道。"
+        }
+        return "打开直播失败：$raw"
+    }
+
+    // 上游逻辑：当前线路打不开时自动换下一条（每次进入最多一次，避免循环重切）。
+    fun scheduleNextLine(current: LiveChannel): Boolean {
+        if (autoSwitchTried) return false
+        val channels = vm.liveChannels
+        // 优先切到「同名频道 + 不同线路」（你的订阅里 CCTV1 有两条：live.php 与 .m3u8）；
+        // 没有同名备选时退回列表相邻的下一条。
+        val next = channels.firstOrNull { it.name == current.name && it.url != current.url }
+            ?: channels.let { list ->
+                val idx = list.indexOfFirst { it.url == current.url }
+                if (idx >= 0 && idx + 1 < list.size) list[idx + 1] else null
+            }
+        if (next == null || next.url == current.url) return false
+        autoSwitchTried = true
+        com.misatv.compose.RuntimeLog.log("Live", "线路失败自动切换 ${current.name} -> ${next.name} (${next.group}) url=${next.url.take(120)}")
+        vm.liveChannel = next
+        return true
+    }
 
     // 直播页同样一进入就横屏全屏，并隐藏三键栏；退出时恢复竖屏与系统栏。
     LaunchedEffect(Unit) {
@@ -851,8 +881,14 @@ fun LivePlayerPage(vm: AppViewModel) {
     DisposableEffect(Unit) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                playError = error.message ?: "直播流播放失败"
                 com.misatv.compose.RuntimeLog.warn("Live", "播放失败: ${error.message}")
+                val current = vm.liveChannel
+                if (current != null && scheduleNextLine(current)) {
+                    // 成功切到下一条线路，LaunchedEffect(channel) 会重新播放；本次不弹错误框。
+                    playError = null
+                    return
+                }
+                playError = friendlyLiveError(error)
             }
         }
         player.addListener(listener)
@@ -874,7 +910,7 @@ fun LivePlayerPage(vm: AppViewModel) {
         if (channel != null) {
             playError = null
             com.misatv.compose.RuntimeLog.log("Live", "播放频道 name=${channel.name} url=${channel.url.take(160)}")
-            PlayerHub.play(context, channel.url, channel.name, "直播")
+            PlayerHub.playLive(context, channel.url, channel.name, "直播")
         }
     }
     LaunchedEffect(volumeHudVisible) {
@@ -961,7 +997,7 @@ fun LivePlayerPage(vm: AppViewModel) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TextButton(onClick = {
                             playError = null
-                            channel?.let { PlayerHub.play(context, it.url, it.name, "直播") }
+                            channel?.let { ch -> liveScope.launch { PlayerHub.playLive(context, ch.url, ch.name, "直播") } }
                         }) { Text("重试", color = Color.White) }
                         TextButton(onClick = { actions.back() }) { Text("返回", color = Color.White) }
                     }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -187,8 +188,9 @@ class Repository private constructor(context: Context) {
                 ?: topSpider ?: topJar
             if (artifact != null) {
                 // 持久化，供应用冷启动后自动恢复（Spider 状态是内存态，重启必为 idle）。
+                // 不再在此同步等待加固壳解包（native 解包约 16 秒会卡住导入按钮）；
+                // 由 ViewModel 在后台 prepare 完成后再静默刷新首页。
                 prefs.spiderArtifact = artifact
-                if (prefs.remoteSpider) runCatching { prepareSpider(artifact) }
             }
             parsed.size
         }
@@ -231,6 +233,24 @@ class Repository private constructor(context: Context) {
         }
         if (token.isBlank()) return@withContext null
         runCatching { prepareSpider(token) }.getOrNull()
+    }
+
+    /** 读取首页缓存；站点不匹配或解析失败返回 null。冷启动用它秒显，避免等待加固壳 16 秒。 */
+    fun cachedHome(siteKey: String?): HomeResult? {
+        if (siteKey.isNullOrBlank() || prefs.homeCacheSite != siteKey) return null
+        return runCatching {
+            val json = prefs.homeCacheJson
+            if (json.isBlank()) null else AppJson.decodeFromString<HomeResult>(json)
+        }.getOrNull()?.takeIf { it.items.isNotEmpty() }
+    }
+
+    /** 首页加载成功后写缓存（仅「推荐」第一页，避免分页/分类覆盖首页预览）。 */
+    fun cacheHome(siteKey: String?, category: String, page: Int, result: HomeResult) {
+        if (siteKey.isNullOrBlank() || category != "推荐" || page != 1 || result.items.isEmpty()) return
+        runCatching {
+            prefs.homeCacheJson = AppJson.encodeToString(result)
+            prefs.homeCacheSite = siteKey
+        }.onFailure { RuntimeLog.warn("Home", "缓存首页失败: ${it.message}") }
     }
 
     suspend fun home(site: SiteConfig?, category: String, page: Int): HomeResult = withContext(Dispatchers.IO) {
