@@ -48,7 +48,7 @@ val LocalAppActions = compositionLocalOf<AppActions> { error("AppActions not pro
 fun AppRoot() {
     val context = LocalContext.current
     val nav = rememberNavController()
-    val vm: AppViewModel = viewModel(factory = viewModelFactory { initializer { AppViewModel(context.applicationContext as android.app.Application) } })
+    val vm: AppViewModel = viewModel(factory = viewModelFactory { AppViewModel(context.applicationContext as android.app.Application) })
     val actions = remember(nav, vm) { AppActions(nav, vm) }
     val prefs = remember { vm.repo.prefs }
 
