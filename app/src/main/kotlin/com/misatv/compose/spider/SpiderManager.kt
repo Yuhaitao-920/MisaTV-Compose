@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import com.misatv.compose.RuntimeLog
 import java.io.File
+import java.io.InputStream
 import java.lang.reflect.Modifier
 
 /**
@@ -49,6 +50,8 @@ class SpiderManager(
 
     /** Guard instances and their classes, keyed by site api class name. */
     private val guards = HashMap<String, GuardHolder>()
+    @Volatile
+    private var activeHolder: GuardHolder? = null
 
     private class GuardHolder(val instance: Any, val clazz: Class<*>)
 
@@ -63,6 +66,7 @@ class SpiderManager(
         synchronized(lock) {
             DriveCookieSync.sync(context, cookies, seed)
             guards.clear()
+            activeHolder = null
             RuntimeLog.log("Drive", "凭据已同步，Guard 实例已重建（下次取链使用新 Cookie）")
         }
     }
@@ -169,7 +173,10 @@ class SpiderManager(
                 currentMd5 = artifact.md5
                 // Non-shell jars resolved eagerly; shell guards are created per site.
                 instance = if (!isShell) instantiate(newLoader, artifact, file) else null
-                RuntimeLog.log("Spider", "prepare 成功 isShell=$isShell")
+                // 加固壳 playerContent 可能返回 127.0.0.1/.../proxy 回放地址，必须先有
+                // 进程内宿主代理承接它，否则播放器拿到的是壳已退出的旧端口 -> Source error。
+                LocalSpiderProxy.start { params -> proxyRequest(params) }
+                RuntimeLog.log("Spider", "prepare 成功 isShell=$isShell proxyPort=${LocalSpiderProxy.port()}")
                 state = state.copy(
                     status = STATUS_READY,
                     errorMessage = null,
@@ -357,7 +364,9 @@ class SpiderManager(
                 }
                 target = holder.instance
                 guardClass = holder.clazz
+                activeHolder = holder
             } else {
+                activeHolder = null
                 val local = instance ?: return errorResult("Spider 尚未加载")
                 // Wrap the local Spider in a reflective adapter so both paths share
                 // the same method-dispatch code below.
@@ -369,14 +378,86 @@ class SpiderManager(
             Thread.currentThread().contextClassLoader = activeLoader
             try {
                 val result = dispatch(guardClass, target, method, params)
-                RuntimeLog.log("Spider", "call 结果 method=$method class=${guardClass.name} dataLen=${result.data?.length ?: -1} error=${result.errorMessage ?: "-"}".take(300))
-                return result
+                // 把壳返回的 127.0.0.1:<壳端口>/proxy... 改写到本进程代理端口。
+                // 壳自身的 /chunk 多线程分片地址保持原样（上游同口径）。
+                val rewritten = result.copy(data = LocalSpiderProxy.rewrite(result.data))
+                RuntimeLog.log("Spider", "call 结果 method=$method class=${guardClass.name} dataLen=${rewritten.data?.length ?: -1} error=${rewritten.errorMessage ?: "-"}".take(300))
+                return rewritten
             } catch (e: Throwable) {
                 RuntimeLog.error("Spider", "call 分发失败 method=$method class=${guardClass.name}", e)
                 return SpiderCallResult(data = null, errorMessage = errorChain(e))
             } finally {
                 Thread.currentThread().contextClassLoader = prevTccl
             }
+        }
+    }
+
+    /**
+     * 进程内宿主代理：把 /proxy?do=... 转给加固壳的 proxy(Map)。
+     * 与上游一致：带 do 参数优先查全局 com.github.catvod.spider.Proxy，
+     * 否则先查蜘蛛实例的 proxy/proxyLocal；返回 Object[]{status, contentType, body, headers}。
+     */
+    private fun proxyRequest(params: Map<String, String>): SpiderProxyResponse {
+        val active = activeLoader
+        val holder = activeHolder
+        val spider = holder?.instance ?: instance
+        val clazz = holder?.clazz ?: spider?.javaClass
+        if (active == null || spider == null || clazz == null) {
+            return SpiderProxyResponse(
+                500, "text/plain; charset=utf-8",
+                "spider not loaded".toByteArray(Charsets.UTF_8), null, emptyMap(),
+            )
+        }
+        val prev = Thread.currentThread().contextClassLoader
+        Thread.currentThread().contextClassLoader = active
+        try {
+            fun globalProxy(): Any? = runCatching {
+                Class.forName("com.github.catvod.spider.Proxy", true, active)
+                    .getMethod("proxy", Map::class.java)
+                    .invoke(null, params)
+            }.getOrNull()
+
+            fun spiderProxy(): Any? {
+                var result = runCatching {
+                    clazz.getMethod("proxy", Map::class.java).invoke(spider, params)
+                }.getOrNull()
+                if (result == null) {
+                    result = runCatching {
+                        clazz.getMethod("proxyLocal", Map::class.java).invoke(spider, params)
+                    }.getOrNull()
+                }
+                return result
+            }
+
+            val returned = if (params.containsKey("do")) globalProxy() ?: spiderProxy()
+            else spiderProxy() ?: globalProxy()
+            val array = returned as? Array<*>
+                ?: return SpiderProxyResponse(
+                    500, "text/plain; charset=utf-8",
+                    "bad proxy return".toByteArray(Charsets.UTF_8), null, emptyMap(),
+                )
+            val status = (array.getOrNull(0) as? Number)?.toInt() ?: 200
+            val contentType = (array.getOrNull(1) as? String)?.takeIf { it.isNotBlank() }
+            val headers = LinkedHashMap<String, String>()
+            (array.getOrNull(3) as? Map<*, *>)?.forEach { (key, value) ->
+                val k = key?.toString()?.trim()
+                val v = value?.toString()?.trim()
+                if (!k.isNullOrEmpty() && v != null) headers[k] = v
+            }
+            return when (val body = array.getOrNull(2)) {
+                is InputStream -> SpiderProxyResponse(status, contentType, null, body, headers)
+                is ByteArray -> SpiderProxyResponse(status, contentType, body, null, headers)
+                is String -> SpiderProxyResponse(status, contentType, body.toByteArray(Charsets.UTF_8), null, headers)
+                else -> SpiderProxyResponse(status, contentType, ByteArray(0), null, headers)
+            }
+        } catch (t: Throwable) {
+            RuntimeLog.warn("SpiderProxy", "代理调用失败：${errorChain(t)}")
+            return SpiderProxyResponse(
+                500, "text/plain; charset=utf-8",
+                errorChain(t).toByteArray(Charsets.UTF_8), null, emptyMap(),
+            )
+        } finally {
+            Thread.currentThread().contextClassLoader = prev
         }
     }
 
@@ -396,7 +477,7 @@ class SpiderManager(
                 "play" -> local.play(params)
                 else -> throw SpiderLoadException("未知 spider 方法: $method")
             }
-            SpiderCallResult(data = json, errorMessage = null)
+            SpiderCallResult(data = LocalSpiderProxy.rewrite(json), errorMessage = null)
         } catch (e: Throwable) {
             SpiderCallResult(data = null, errorMessage = errorChain(e))
         }
@@ -516,6 +597,8 @@ class SpiderManager(
         shellJar = null
         shellReady = false
         guards.clear()
+        activeHolder = null
+        LocalSpiderProxy.stop()
         currentMd5 = null
     }
 
