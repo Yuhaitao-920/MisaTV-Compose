@@ -1,8 +1,10 @@
 package com.misatv.compose.ui
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.EaseOutBack
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -13,11 +15,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VideoLibrary
@@ -26,9 +37,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,8 +48,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
@@ -51,15 +64,20 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import kotlinx.coroutines.delay
 
-private data class Tab(val route: String, val label: String, val icon: @Composable () -> androidx.compose.ui.graphics.vector.ImageVector)
+private data class Tab(
+    val route: String,
+    val label: String,
+    val filled: ImageVector,
+    val outline: ImageVector,
+)
 
 private val tabs = listOf(
-    Tab("home", "首页", { Icons.Outlined.Home }),
-    Tab("search", "搜索", { Icons.Outlined.Search }),
-    Tab("live", "直播", { Icons.Outlined.VideoLibrary }),
-    Tab("library", "追片", { Icons.Outlined.VideoLibrary }),
-    Tab("features", "功能", { Icons.Outlined.Widgets }),
-    Tab("settings", "设置", { Icons.Outlined.Settings }),
+    Tab("home", "首页", Icons.Filled.Home, Icons.Outlined.Home),
+    Tab("search", "搜索", Icons.Filled.Search, Icons.Outlined.Search),
+    Tab("live", "直播", Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
+    Tab("library", "追片", Icons.Filled.VideoLibrary, Icons.Outlined.VideoLibrary),
+    Tab("features", "功能", Icons.Filled.Widgets, Icons.Outlined.Widgets),
+    Tab("settings", "设置", Icons.Filled.Settings, Icons.Outlined.Settings),
 )
 
 @Composable
@@ -72,45 +90,46 @@ fun MainShell(vm: AppViewModel) {
 
     LaunchedEffect(prefs.navAutoHide, navHideToken) {
         if (prefs.navAutoHide) {
-            delay(2600)
+            delay(1600)
             navVisible = false
         } else navVisible = true
     }
 
-    Box(Modifier.fillMaxSize().pointerInput(Unit) {
-        awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false)
-            navVisible = true
-            navHideToken++
-        }
-    }) {
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            bottomBar = {
-                AnimatedVisibility(
-                    visible = navVisible,
-                    enter = slideInVertically { it },
-                    exit = slideOutVertically { it },
-                ) {
-                    GlassNavBar(inner, prefs.navSize)
+    val dark = !MaterialTheme.colorScheme.isLightCompat
+    Box(Modifier.fillMaxSize()) {
+        AppBackdrop(dark)
+        Box(Modifier.fillMaxSize().pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                navVisible = true
+                navHideToken++
+            }
+        }) {
+            Scaffold(
+                containerColor = Color.Transparent,
+                bottomBar = {
+                    if (navVisible) GlassNavBar(inner, prefs.navSize)
+                },
+            ) { padding ->
+                NavHost(inner, startDestination = "home", modifier = Modifier.padding(padding)) {
+                    composable("home") { HomePage(vm) }
+                    composable("search") { SearchPage(vm) }
+                    composable("live") { LivePage(vm) }
+                    composable("library") { LibraryPage(vm) }
+                    composable("features") { FeaturesPage() }
+                    composable("settings") { SettingsPage(vm) }
                 }
-            },
-        ) { padding ->
-            NavHost(inner, startDestination = "home", modifier = Modifier.padding(padding)) {
-                composable("home") { HomePage(vm) }
-                composable("search") { SearchPage(vm) }
-                composable("live") { LivePage(vm) }
-                composable("library") { LibraryPage(vm) }
-                composable("features") { FeaturesPage() }
-                composable("settings") { SettingsPage(vm) }
             }
         }
         if (eula) {
             AlertDialog(
                 onDismissRequest = {},
+                icon = { Icon(Icons.Filled.Widgets, null, tint = MaterialTheme.colorScheme.primary) },
                 title = { Text("用户协议与免责声明") },
                 text = {
                     Column {
+                        Text("欢迎使用 MisaTV。开始使用前，请阅读并同意以下条款：", style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(12.dp))
                         val terms = listOf(
                             "本软件是本地播放器与信息聚合客户端，仅用于个人学习、研究与技术交流，不提供、不存储、不分发任何音视频内容。",
                             "软件不内置任何影视源、解析接口或直播源。所有订阅源、直播源均由你自行提供，其内容与合法性由你自行负责。",
@@ -119,7 +138,11 @@ fun MainShell(vm: AppViewModel) {
                             "软件无账号、无遥测，数据只保存在本机。",
                         )
                         terms.forEachIndexed { i, t ->
-                            Text("${i + 1}. $t", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 8.dp))
+                            Row(Modifier.padding(bottom = 8.dp)) {
+                                Text("${i + 1}.", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary))
+                                Spacer(Modifier.width(6.dp))
+                                Text(t, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 },
@@ -131,51 +154,117 @@ fun MainShell(vm: AppViewModel) {
     }
 }
 
+private val ColorScheme.isLightCompat: Boolean
+    get() = (0.299f * background.red + 0.587f * background.green + 0.114f * background.blue) > 0.5f
+
+/** 1:1 对应上游 app_shell：玻璃横条 + 单一滑动指示条 + 双图标 + 缩放动画。 */
 @Composable
 private fun GlassNavBar(nav: NavHostController, size: Int) {
     val currentRoute by nav.currentBackStackEntryAsState()
     val route = currentRoute?.destination?.route
-    val height = when (size) { 0 -> 50.dp; 2 -> 66.dp; 3 -> 78.dp; else -> 58.dp }
-    val iconSize = when (size) { 0 -> 19.dp; 2 -> 23.dp; 3 -> 26.dp; else -> 21.dp }
-    val labelSize = when (size) { 0 -> 11; 2 -> 13; 3 -> 14; else -> 12 }
+    val selectedIndex = tabs.indexOfFirst { it.route == route }.coerceAtLeast(0)
 
-    GlassPanel(
-        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 14.dp).fillMaxWidth(),
-        radius = 22,
-    ) {
-        NavigationBar(
-            modifier = Modifier.height(height),
-            containerColor = androidx.compose.ui.graphics.Color.Transparent,
-            tonalElevation = 0.dp,
+    val barHeight = when (size) { 0 -> 50; 2 -> 66; 3 -> 78; else -> 58 }
+    val iconSize = when (size) { 0 -> 19; 2 -> 24; 3 -> 27; else -> 21 }
+    val labelSize = when (size) { 0 -> 11; 2 -> 13; 3 -> 14; else -> 12 }
+    val barMaxWidth = when (size) { 0 -> 560; 2 -> 720; 3 -> 820; else -> 640 }
+    val navRadius = if (size >= 3) 26 else 22
+    val itemRadius = if (size >= 3) 20 else 17
+
+    val indicator by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = tween(240),
+        label = "navIndicator",
+    )
+
+    Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 14.dp), Alignment.Center) {
+        Box(
+            Modifier
+                .width(barMaxWidth.dp)
+                .clip(RoundedCornerShape(navRadius.dp))
+                .background(brush = androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(Color(0xF2292F26), Color(0xF21B2218)),
+                    start = androidx.compose.ui.geometry.Offset.Zero,
+                    end = androidx.compose.ui.geometry.Offset.Infinite,
+                ))
+                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(navRadius.dp))
+                .padding(5.dp)
         ) {
-            tabs.forEach { tab ->
-                val selected = route == tab.route
-                NavigationBarItem(
-                    selected = selected,
-                    onClick = { if (route != tab.route) nav.navigate(tab.route) },
-                    icon = {
-                        Icon(
-                            tab.icon(),
-                            contentDescription = tab.label,
-                            modifier = Modifier.size(iconSize),
-                        )
-                    },
-                    label = {
-                        Text(
-                            tab.label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = labelSize.sp),
-                            textAlign = TextAlign.Center,
-                        )
-                    },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.17f),
-                        unselectedIconColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
-                        unselectedTextColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
-                    ),
+            var barWidth by remember { mutableIntStateOf(barMaxWidth - 10) }
+            val slot = barWidth / tabs.size.toFloat()
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(barHeight.dp)
+                    .onSizeChanged { barWidth = it.width }
+            ) {
+                // 滑动指示条：left = slot*value + 2，宽 = slot - 4，高 = barHeight - 4，top = 2
+                Box(
+                    Modifier
+                        .offset(x = (slot * indicator + 2).dp, y = 2.dp)
+                        .width((slot - 4).dp)
+                        .height((barHeight - 4).dp)
+                        .clip(RoundedCornerShape(itemRadius.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.17f))
                 )
+                Row(Modifier.fillMaxWidth()) {
+                    tabs.forEachIndexed { i, tab ->
+                        val selected = selectedIndex == i
+                        NavButton(
+                            item = tab,
+                            selected = selected,
+                            iconSize = iconSize,
+                            labelSize = labelSize,
+                            radius = itemRadius,
+                            height = barHeight,
+                            modifier = Modifier.weight(1f),
+                        ) { if (!selected) nav.navigate(tab.route) { launchSingleTop = true } }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun NavButton(
+    item: Tab,
+    selected: Boolean,
+    iconSize: Int,
+    labelSize: Int,
+    radius: Int,
+    height: Int,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val color = if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.08f else 1f,
+        animationSpec = tween(220, easing = EaseOutBack),
+        label = "navScale",
+    )
+    Column(
+        modifier = modifier
+            .height(height.dp)
+            .clip(RoundedCornerShape(radius.dp))
+            .clickable(onClick = onClick),
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            imageVector = if (selected) item.filled else item.outline,
+            contentDescription = item.label,
+            tint = color,
+            modifier = Modifier.size((iconSize * scale).dp),
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            item.label,
+            color = color,
+            fontSize = labelSize.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }

@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -29,36 +30,79 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.graphicsLayer
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.awaitPointerEventScope
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.misatv.compose.data.Vod
 
+/**
+ * 全窗口共享对角渐变背景，1:1 对应上游 AppBackdropPainter。
+ * 深色：0F130D → 121810 → 0D110C；浅色：F6FAF2 → F1F6ED → EDF3E9。
+ */
+@Composable
+fun AppBackdrop(dark: Boolean, modifier: Modifier = Modifier) {
+    val colors = if (dark) {
+        listOf(Color(0xFF0F130D), Color(0xFF121810), Color(0xFF0D110C))
+    } else {
+        listOf(Color(0xFFF6FAF2), Color(0xFFF1F6ED), Color(0xFFEDF3E9))
+    }
+    Box(
+        modifier
+            .fillMaxSize()
+            .background(Brush.linearGradient(colors, start = Offset.Zero, end = Offset.Infinite))
+    )
+}
+
+/**
+ * 半透明玻璃面板，1:1 对应上游 GlassPanel：对角渐变 + 1px 边框 + 22 模糊阴影。
+ * 刻意不用 BackdropFilter，与上游性能策略一致。
+ */
 @Composable
 fun GlassPanel(
     modifier: Modifier = Modifier,
-    radius: Int = 22,
-    alpha: Float = 0.78f,
+    radius: Int = 24,
+    padding: androidx.compose.foundation.layout.PaddingValues = androidx.compose.foundation.layout.PaddingValues(16.dp),
+    color: Color? = null,
     content: @Composable () -> Unit,
 ) {
+    val dark = !MaterialTheme.colorScheme.isLight
+    val bg = color ?: if (dark) Color(0xF21B2218) else Color(0xF7FFFFFF)
+    val top = if (dark) Color(0xF2292F26) else Color(0xFBFDFB)
+    val border = if (dark) Color(0x33FFFFFF) else Color(0xCCFFFFFF)
     val shape = RoundedCornerShape(radius.dp)
-    Surface(
-        modifier = modifier,
-        shape = shape,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = alpha),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-        shadowElevation = 8.dp,
-        content = content,
+    Box(
+        modifier
+            .shadow(22.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
+            .background(Brush.linearGradient(listOf(top, bg), start = Offset.Zero, end = Offset.Infinite), shape)
+            .border(1.dp, border, shape)
+            .padding(padding),
+        content = { content() },
     )
 }
+
+private val ColorScheme.isLight: Boolean
+    get() = background.luminance() > 0.5f
+
+private fun Color.luminance(): Float = (0.299f * red + 0.587f * green + 0.114f * blue)
 
 @Composable
 fun PageTitle(
@@ -181,23 +225,47 @@ private val posterGradients = listOf(
     Color(0xFF5B3648) to Color(0xFF1D1219),
 )
 
+/**
+ * 海报卡片，1:1 对应上游 PosterCard：
+ * 圆角16 封面 + 顶部到底部透明→黑渐变(stops 0.55→1) + 左上年份徽标 +
+ * 右上自定义徽标/来源 + 底部评分文字 + 卡片下方两行标题。
+ */
 @Composable
 fun PosterCard(
     vod: Vod,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     badge: String? = null,
+    showSource: Boolean = false,
 ) {
     val (start, end) = posterGradients[kotlin.math.abs(vod.name.hashCode()) % posterGradients.size]
-    Card(
+    var hover by remember { mutableStateOf(false) }
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (hover) 1.025f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(160),
+        label = "posterScale",
+    )
+    Column(
         modifier = modifier
-            .aspectRatio(0.68f)
-            .clickable { onClick() },
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clickable { onClick() }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        hover = event.type == androidx.compose.ui.input.pointer.PointerEventType.Enter ||
+                                (hover && event.type != androidx.compose.ui.input.pointer.PointerEventType.Exit)
+                        if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Exit) hover = false
+                    }
+                }
+            },
     ) {
-        Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.68f)
+                .clip(RoundedCornerShape(16.dp))
+        ) {
             if (vod.pic.isNotBlank()) {
                 AsyncImage(
                     model = vod.pic,
@@ -205,56 +273,86 @@ fun PosterCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
-            }
-            Box(
-                Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color(0xCC080A07), Color(0xEE080A07)),
-                        startY = 120f,
-                    )
-                )
-            )
-            if (vod.pic.isBlank()) {
+            } else {
                 Box(
-                    Modifier.fillMaxSize().background(Brush.linearGradient(listOf(start, end), start = androidx.compose.ui.geometry.Offset.Zero, end = androidx.compose.ui.geometry.Offset.Infinite)),
+                    Modifier.fillMaxSize().background(Brush.linearGradient(listOf(start, end))),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        vod.name.take(6),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = Color.White.copy(alpha = 0.22f),
-                        maxLines = 2,
-                        textAlign = TextAlign.Center,
+                        vod.name.take(1),
+                        fontSize = 34.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White.copy(alpha = 0.75f),
                     )
                 }
+            }
+            // 顶部透明 → 底部 60% 黑，stops 0.55→1
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color(0x99000000)),
+                        startY = 0f,
+                    )
+                )
+            )
+            if (vod.year.isNotBlank()) {
+                BadgeChip(text = vod.year, light = false, modifier = Modifier.padding(8.dp).align(Alignment.TopStart))
             }
             if (!badge.isNullOrBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.primary,
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.padding(6.dp).align(Alignment.TopStart),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.padding(8.dp).align(Alignment.TopStart),
                 ) {
-                    Text(badge, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                    Text(badge, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
                 }
+            } else if (showSource && vod.siteKey.isNotBlank()) {
+                BadgeChip(text = vod.siteKey, light = true, modifier = Modifier.padding(8.dp).align(Alignment.TopEnd))
             }
             if (vod.remarks.isNotBlank()) {
-                Surface(
-                    color = Color(0xAA000000),
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.padding(6.dp).align(Alignment.TopEnd),
-                ) {
-                    Text(vod.remarks, style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                }
+                Text(
+                    vod.remarks,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(start = 9.dp, end = 9.dp, bottom = 9.dp),
+                )
             }
-            Column(
-                modifier = Modifier.align(Alignment.BottomStart).padding(10.dp),
-            ) {
-                Text(vod.name, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (vod.type.isNotBlank()) {
-                    Text(vod.type, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.7f))
+            if (hover) {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)), Alignment.Center) {
+                    Surface(shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.24f), modifier = Modifier.size(44.dp)) {
+                        Box(Alignment.Center) { Icon(androidx.compose.material.icons.Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(30.dp)) }
+                    }
                 }
             }
         }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            vod.name,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun BadgeChip(text: String, light: Boolean, modifier: Modifier = Modifier) {
+    Surface(
+        color = if (light) Color.White.copy(alpha = 0.86f) else Color.Black.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(8.dp),
+        modifier = modifier,
+    ) {
+        Text(
+            text,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (light) Color(0xFF222222) else Color.White,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+        )
     }
 }
 

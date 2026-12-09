@@ -1,0 +1,279 @@
+package com.misatv.compose.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.misatv.compose.data.Vod
+
+/**
+ * 首页：1:1 对应上游 home_page.dart 的常规（非沉浸）布局。
+ * Header（品牌/台词/站点胶囊/站点搜索）→ 分类条 → 自适应海报网格 → 页码条。
+ */
+@Composable
+fun HomePage(vm: AppViewModel) {
+    val actions = LocalAppActions.current
+    val sites by vm.repo.sites.collectAsState()
+    val spider by vm.repo.spiderState.collectAsState()
+    var showFilter by remember { mutableStateOf(false) }
+    var selectedFilters by remember { mutableStateOf(emptyMap<String, String>()) }
+    var siteSearch by remember { mutableStateOf("") }
+
+    LaunchedEffect(vm.site?.key, vm.category, vm.page) { vm.loadHome() }
+
+    LazyColumn(Modifier.fillMaxSize()) {
+        item { HomeHeader(vm, sites.size, spider.status, siteSearch, { siteSearch = it }, { actions.go("subscription") }) }
+        item { CategoryBar(vm, hasFilters = vm.home.filters.isNotEmpty(), onFilter = { showFilter = true }) }
+        when {
+            vm.homeLoading -> item {
+                Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(10.dp))
+                    Text("正在加载「${vm.site?.displayName ?: "演示数据"}」…", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            vm.homeError != null -> item {
+                Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("加载失败：${vm.homeError}", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(10.dp))
+                    Button(onClick = { vm.loadHome() }) { Text("重试") }
+                }
+            }
+            vm.home.items.isEmpty() -> item {
+                EmptyState(Icons.Default.Search, "这个站点暂时没有内容", "换一个站点或分类看看，或导入你自己的 TVBox 订阅。", "导入订阅") { actions.go("subscription") }
+            }
+            else -> {
+                item {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 188.dp),
+                        modifier = Modifier.fillMaxWidth().height(2000.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 4.dp),
+                        userScrollEnabled = false,
+                    ) {
+                        items(vm.home.items) { vod ->
+                            PosterCard(
+                                vod = vod,
+                                modifier = Modifier.fillMaxWidth(),
+                                badge = if (vod.type == "分类") "分类" else null,
+                                onClick = { actions.openDetail(vod) },
+                            )
+                        }
+                    }
+                }
+                item { PageBar(vm) }
+            }
+        }
+        item { Spacer(Modifier.height(56.dp)) }
+    }
+
+    if (showFilter) {
+        AlertDialog(
+            onDismissRequest = { showFilter = false },
+            title = { Text("筛选") },
+            text = {
+                Column {
+                    if (vm.home.filters.isEmpty()) {
+                        Text("当前分类没有可用的筛选项", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        vm.home.filters.forEach { group ->
+                            Text(group.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                group.values.forEach { value ->
+                                    FilterChip(
+                                        selected = selectedFilters[group.name] == value,
+                                        onClick = { selectedFilters = selectedFilters + (group.name to value) },
+                                        label = { Text(value) },
+                                        modifier = Modifier.padding(end = 8.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showFilter = false; vm.loadHome() }) { Text("应用") } },
+            dismissButton = { TextButton(onClick = { selectedFilters = emptyMap(); showFilter = false }) { Text("清空") } },
+        )
+    }
+}
+
+/** 首页头部：品牌行（保留上游结构，TV 版无随包图标 → 用图形占位）+ 站点行。 */
+@Composable
+private fun HomeHeader(
+    vm: AppViewModel,
+    siteCount: Int,
+    spiderStatus: String,
+    siteSearch: String,
+    onSiteSearch: (String) -> Unit,
+    onImport: () -> Unit,
+) {
+    val site = vm.site
+    Column(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), modifier = Modifier.size(40.dp)) {
+                Box(Alignment.Center) { Text("M", fontWeight = FontWeight.ExtraBold, fontSize = 22.sp, color = MaterialTheme.colorScheme.primary) }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("MisaTV", fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("本地优先 · 无账号 · 无遥测", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.70f))
+            }
+            IconButton(onClick = onImport) { Icon(Icons.Default.AddCircleOutline, "导入配置") }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    modifier = Modifier.clickable { /* 站点选择：设置页站点管理 */ },
+                ) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Dns, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(site?.displayName ?: "未选择站点", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Default.UnfoldMore, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Text("$siteCount 个可用站点", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+            }
+            Spacer(Modifier.width(12.dp))
+            OutlinedTextField(
+                value = siteSearch,
+                onValueChange = onSiteSearch,
+                modifier = Modifier.width(280.dp),
+                singleLine = true,
+                placeholder = { Text(if (site?.canSearch == true) "搜索「${site.displayName}」" else "当前站点不支持搜索", fontSize = 12.sp) },
+                leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)) },
+                shape = RoundedCornerShape(999.dp),
+            )
+        }
+    }
+}
+
+/** 分类条：推荐 + 各分类 Chip（横向滚动）+ 右侧固定筛选按钮。 */
+@Composable
+private fun CategoryBar(vm: AppViewModel, hasFilters: Boolean, onFilter: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 10.dp, bottom = 10.dp).height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            CategoryChip("推荐", selected = vm.category == "推荐") { vm.switchCategory("推荐") }
+            vm.home.categories.forEach { c ->
+                Spacer(Modifier.width(8.dp))
+                CategoryChip(c.name, selected = vm.category == c.id) { vm.switchCategory(c.id) }
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        val enabled = hasFilters
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = if (enabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+            modifier = Modifier.clickable(enabled = enabled) { onFilter() },
+        ) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.FilterList, null, tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f), modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("筛选", fontSize = 13.sp, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Text(
+            label,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+        )
+    }
+}
+
+/** 页码条：上一页 / 页码输入 / 下一页 / 跳转。 */
+@Composable
+private fun PageBar(vm: AppViewModel) {
+    var jump by remember { mutableStateOf(vm.page.toString()) }
+    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 30.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        OutlinedButton(onClick = { vm.switchPage(vm.page - 1) }, enabled = vm.page > 1 && !vm.homeLoading, shape = RoundedCornerShape(999.dp)) {
+            Text("上一页", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.width(10.dp))
+        OutlinedTextField(
+            value = jump,
+            onValueChange = { jump = it },
+            modifier = Modifier.width(56.dp).height(38.dp),
+            singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+            shape = RoundedCornerShape(12.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text("/ ${if (vm.home.pageCount > 0) vm.home.pageCount else "?"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+        Spacer(Modifier.width(10.dp))
+        OutlinedButton(onClick = { vm.switchPage(vm.page + 1) }, enabled = !vm.homeLoading, shape = RoundedCornerShape(999.dp)) {
+            Text("下一页", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.width(10.dp))
+        TextButton(onClick = { jump.toIntOrNull()?.let { vm.switchPage(it) } }) { Text("跳转", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+    }
+}
