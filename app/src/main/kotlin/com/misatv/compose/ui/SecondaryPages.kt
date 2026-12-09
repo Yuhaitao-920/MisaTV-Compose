@@ -70,10 +70,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -530,10 +535,31 @@ fun DavBrowsePage() {
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun SubscriptionPage(vm: AppViewModel) {
-    var url by remember { mutableStateOf(vm.repo.prefs.subscriptionUrl) }
+    // rememberSaveable：输入法弹出/配置变化导致重组时保留已输入内容，避免"输一次就没了"。
+    var url by rememberSaveable { mutableStateOf(vm.repo.prefs.subscriptionUrl) }
     var message by remember { mutableStateOf("") }
+    var importing by remember { mutableStateOf(false) }
     val spider by vm.repo.spiderState.collectAsState()
     val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    fun doImport() {
+        val target = url.trim()
+        if (target.isBlank() || importing) return
+        keyboard?.hide()
+        importing = true
+        message = "正在导入…"
+        scope.launch {
+            message = vm.repo.importSubscription(target).fold(
+                onSuccess = { "已导入 $it 个站点" },
+                onFailure = { "导入失败：${it.message}" },
+            )
+            vm.site = vm.repo.sites.value.firstOrNull()
+            vm.loadHome()
+            importing = false
+        }
+    }
+
     SubPage("订阅与站点") {
         LazyColumn(Modifier.fillMaxSize()) {
             item { PageTitle("导入订阅", "MisaTV 不内置任何影视源", showTitle = false) }
@@ -541,18 +567,18 @@ fun SubscriptionPage(vm: AppViewModel) {
                 GlassPanel(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
                         OutlinedTextField(url, { url = it }, label = { Text("订阅地址") },
-                            placeholder = { Text("http://.../sub.json") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            placeholder = { Text("http://.../sub.json") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { doImport() }))
                         Spacer(Modifier.height(12.dp))
-                        Button(onClick = {
-                            scope.launch {
-                                message = vm.repo.importSubscription(url).fold(
-                                    onSuccess = { "已导入 $it 个站点" },
-                                    onFailure = { "导入失败：${it.message}" },
-                                )
-                                vm.site = vm.repo.sites.value.firstOrNull()
-                                vm.loadHome()
+                        Button(onClick = { doImport() }, enabled = !importing && url.isNotBlank()) {
+                            if (importing) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                Spacer(Modifier.width(8.dp)); Text("导入中…")
+                            } else {
+                                Icon(Icons.Filled.Download, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("导入")
                             }
-                        }) { Icon(Icons.Filled.Download, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("导入") }
+                        }
                     }
                 }
             }

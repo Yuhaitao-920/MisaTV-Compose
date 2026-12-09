@@ -115,7 +115,10 @@ class Repository private constructor(context: Context) {
 
     suspend fun importSubscription(url: String): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val text = Net.get(url)
+            // 粘贴的订阅地址常带首尾空格/换行，不 trim 会导致首次请求失败、重输才成功。
+            val cleanUrl = url.trim()
+            com.misatv.compose.RuntimeLog.log("Import", "导入订阅 url=$cleanUrl")
+            val text = Net.get(cleanUrl)
             val root = AppJson.parseToJsonElement(text).jsonObject
             val arr: JsonArray = root["sites"]?.jsonArray
                 ?: root["list"]?.jsonArray
@@ -124,7 +127,7 @@ class Repository private constructor(context: Context) {
                 runCatching { parseSite(el.jsonObject) }.getOrNull()?.takeIf { it.key.isNotBlank() }
             }
             saveSites(parsed)
-            prefs.subscriptionUrl = url
+            prefs.subscriptionUrl = cleanUrl
             // TVBox 订阅常在顶层放全局 spider/jar（加固壳 JAR 地址），站点自身 api 只是 csp_ 类名。
             // 优先用站点自己的 token；否则回退到订阅顶层的 spider/jar，否则从 api 里的 csp_ 类名推断。
             val topSpider = root["spider"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
