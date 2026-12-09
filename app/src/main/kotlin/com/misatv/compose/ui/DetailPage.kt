@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
@@ -31,7 +30,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,10 +68,10 @@ import com.misatv.compose.data.Vod
 @Composable
 fun DetailPage(vm: AppViewModel) {
     val actions = LocalAppActions.current
-    val context = androidx.compose.ui.platform.LocalContext.current
     val vod = vm.detail
     var favorite by remember { mutableStateOf(vod?.let { vm.repo.isFavorite(it.id) } ?: false) }
-    var copied by remember { mutableStateOf(false) }
+    // 详情头简介展开/收起（对齐参考样式：长简介先折叠，点「展开」看全文）
+    var descExpanded by remember(vod?.id) { mutableStateOf(false) }
 
     LaunchedEffect(vod?.id) {
         val current = vod ?: return@LaunchedEffect
@@ -118,11 +116,6 @@ fun DetailPage(vm: AppViewModel) {
                         IconButton(onClick = { favorite = !favorite; vm.repo.toggleFavorite(vod) }) {
                             Icon(if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "收藏", tint = if (favorite) Color(0xFFFF6B6B) else heroIcon)
                         }
-                        IconButton(onClick = {
-                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("片名", "${vod.name} ${vod.id}"))
-                            copied = true
-                        }) { Icon(Icons.Default.ContentCopy, "复制", tint = if (copied) MaterialTheme.colorScheme.primary else heroIcon) }
                     }
                     // 详情头
                     Row(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 16.dp)) {
@@ -144,7 +137,22 @@ fun DetailPage(vm: AppViewModel) {
                             if (vod.director.isNotBlank()) Text("导演 ${vod.director}", style = MaterialTheme.typography.bodySmall, color = heroBody)
                             if (vod.actor.isNotBlank()) Text("主演 ${vod.actor}", style = MaterialTheme.typography.bodySmall, color = heroBody, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(12.dp))
-                            Text(vod.description.ifBlank { "暂无简介" }, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp), color = heroBody, maxLines = 5, overflow = TextOverflow.Ellipsis)
+                            val desc = vod.description.ifBlank { "暂无简介" }
+                            Text(
+                                desc,
+                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                                color = heroBody,
+                                maxLines = if (descExpanded) Int.MAX_VALUE else 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (desc.length > 48) {
+                                Text(
+                                    if (descExpanded) "收起" else "展开",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.clickable { descExpanded = !descExpanded }.padding(vertical = 2.dp),
+                                )
+                            }
                         }
                     }
                     // 操作按钮（对齐上游：播放按钮宽一些，含网盘登录入口）
@@ -174,17 +182,21 @@ fun DetailPage(vm: AppViewModel) {
                                 Text("播放", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             }
                         }
-                        FilledTonalButton(onClick = {
-                            // 按当前线路推断需要登录的网盘，直达登录页（对齐上游"配置中心登录"）。
-                            val flag = vod.episodes.firstOrNull()?.flag ?: ""
-                            vm.pendingLoginProvider = vm.repo.detectDriveProvider(flag).ifBlank { "quark" }
-                            actions.go("driveLogin")
-                        }) {
-                            Icon(Icons.Default.Cloud, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("网盘登录")
-                        }
-                        FilledTonalButton(onClick = { vm.requestSearch(vod.name); actions.go("shell") }) {
-                            Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("搜索")
-                        }
+                        // 次要入口：网盘登录 / 搜索（小方按钮，不抢主播放按钮视觉）
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(48.dp).clickable {
+                                val flag = vod.episodes.firstOrNull()?.flag ?: ""
+                                vm.pendingLoginProvider = vm.repo.detectDriveProvider(flag).ifBlank { "quark" }
+                                actions.go("driveLogin")
+                            },
+                        ) { Box(Modifier.fillMaxSize(), Alignment.Center) { Icon(Icons.Default.Cloud, "网盘登录", tint = MaterialTheme.colorScheme.onSurface) } }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(48.dp).clickable { vm.requestSearch(vod.name); actions.go("shell") },
+                        ) { Box(Modifier.fillMaxSize(), Alignment.Center) { Icon(Icons.Default.Search, "搜索", tint = MaterialTheme.colorScheme.onSurface) } }
                     }
                 }
             }
@@ -194,7 +206,11 @@ fun DetailPage(vm: AppViewModel) {
                 var selectedFlag by remember(vod.id) { mutableStateOf(flags.firstOrNull() ?: "默认") }
                 val loggedCookies = vm.repo.driveCookies()
                 Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 12.dp)) {
-                    Text("选集 · ${vod.episodes.size} 集", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("选集", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+                        Spacer(Modifier.width(8.dp))
+                        Text("共 ${vod.episodes.size} 话", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    }
                     Spacer(Modifier.height(6.dp))
                     // 线路 Tab（横向滚动）
                     Row(
@@ -264,9 +280,59 @@ fun DetailPage(vm: AppViewModel) {
                     }
                 }
             }
-            // 相关推荐
+            // 演职员：导演 + 主演，横向圆形头像卡片（对齐参考样式）。
+            val staff = remember(vod.id) {
+                val directors = vod.director.split("，", ",", "/", "、").map { it.trim() }.filter { it.isNotBlank() }
+                val actors = vod.actor.split("，", ",", "/", "、").map { it.trim() }.filter { it.isNotBlank() }
+                (directors.map { "导演" to it } + actors.map { "演员" to it }).take(12)
+            }
+            if (staff.isNotEmpty()) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 12.dp)) {
+                    Text("演职员", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        staff.forEach { (role, name) ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(72.dp)) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                                    modifier = Modifier.size(64.dp),
+                                ) {
+                                    Box(Modifier.fillMaxSize(), Alignment.Center) {
+                                        Text(name.take(1), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(name, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
+                                Text(role, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                            }
+                        }
+                    }
+                }
+            }
+            // 相关推荐：Tab（视频 / 相关推荐），对齐参考样式。
+            var recommendTab by remember(vod.id) { mutableStateOf("相关推荐") }
             Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 12.dp)) {
-                Text("相关推荐", style = MaterialTheme.typography.titleLarge)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    listOf("视频", "相关推荐").forEach { tab ->
+                        val active = tab == recommendTab
+                        Column(horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.clickable { recommendTab = tab }) {
+                            Text(tab, fontSize = if (active) 17.sp else 15.sp,
+                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
+                                color = if (active) MaterialTheme.colorScheme.onSurface
+                                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                            if (active) {
+                                Spacer(Modifier.height(4.dp))
+                                Box(Modifier.size(width = 24.dp, height = 3.dp).clip(RoundedCornerShape(2.dp))
+                                    .background(MaterialTheme.colorScheme.primary))
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
             }
             androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
