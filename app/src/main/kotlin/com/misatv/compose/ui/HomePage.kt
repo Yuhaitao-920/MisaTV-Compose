@@ -163,7 +163,7 @@ private fun HomeHeader(
     Column(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), modifier = Modifier.size(40.dp)) {
-                Box(Alignment.Center) { Text("M", fontWeight = FontWeight.ExtraBold, fontSize = 22.sp, color = MaterialTheme.colorScheme.primary) }
+                Box(Modifier.fillMaxSize(), Alignment.Center) { Text("M", fontWeight = FontWeight.ExtraBold, fontSize = 22.sp, color = MaterialTheme.colorScheme.primary) }
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
