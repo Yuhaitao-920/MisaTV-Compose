@@ -78,8 +78,8 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- 最新版本 v26；APK 产物在 Actions 工件 `misatv-compose-arm64` 内（本地 APK 不入库）。
-- 版本演进：v8–v18 逐页还原与首页/详情修复；v19 订阅一次导入 + 去白块 + 详情播放按钮；v20 直播页改用订阅 lives/live 真实频道 + 自动横屏；v21 直播 Source error 修复 + 首页加载提速；v22 加固壳进程内取流代理 + native 解包闪退自动降级；v23 返回主页停播 + 加固壳解包防重入 + 崩溃标记单次化 + 首页缓存保留；v24 加固壳 native 随机崩溃治理（强制重解压 so + 崩溃清 native 缓存 + dexopt 改用 codeCacheDir）；v25 切断 native 崩溃死循环（连续崩溃计数退避，崩一次即停自动加载）；v26 切站点主动解锁恢复 JAR（修复屏蔽期间切 csp_ 站点停在 idle 红色错误页）。
+- 最新版本 v27；APK 产物在 Actions 工件 `misatv-compose-arm64` 内（本地 APK 不入库）。
+- 版本演进：v8–v18 逐页还原与首页/详情修复；v19 订阅一次导入 + 去白块 + 详情播放按钮；v20 直播页改用订阅 lives/live 真实频道 + 自动横屏；v21 直播 Source error 修复 + 首页加载提速；v22 加固壳进程内取流代理 + native 解包闪退自动降级；v23 返回主页停播 + 加固壳解包防重入 + 崩溃标记单次化 + 首页缓存保留；v24 加固壳 native 随机崩溃治理（强制重解压 so + 崩溃清 native 缓存 + dexopt 改用 codeCacheDir）；v25 切断 native 崩溃死循环（连续崩溃计数退避，崩一次即停自动加载）；v26 切站点主动解锁恢复 JAR（修复屏蔽期间切 csp_ 站点停在 idle 红色错误页）；v27 对齐上游做进程内去重（initializedShellLoader + 冷启动单次 autoEnsureAttempted + loader 复用），保留自动加载与 v25 退避。
 
 ### 已踩过的坑（改动前务必确认，避免重复踩）
 - 加固壳：订阅顶层 spider 是全局 JAR；站点 api 形如 csp_AiNewHuaJuanGuard，实际类名要补全前缀 com.github.catvod.spider.* 再 loadClass，否则 ClassNotFoundException。
@@ -92,10 +92,12 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 加固壳 native **随机**崩溃（同一份 JAR 有时 16 秒成功、有时 8 秒崩）：崩在 `JAR 就绪` 之后的 `Init.init` native 阶段（System.load + 解密 guard），Java try/catch 抓不到，RuntimeLog 断在「JAR 就绪」。
   - v24 曾假设「半写缓存被复用」，改强制重解压 + 清缓存 + codeCacheDir；实测无效——**推翻该假设**。「JAR 就绪」0.02s/0.25s 的差异只是首次解压与缓存命中的 IO 差异，不是崩溃诱因。
   - JAR 结构：classes.dex(40KB, 混淆) + assets/wexguard_v7.so(32位ARM) + wexguard_v8.so(64位AArch64, 均标准 JNI: JNI_OnLoad/libDexNative.so) + assets/wexshinidie.guard(1MB 加密载荷)。壳经 TCCL `getResourceAsStream("assets/wexguard_v8.so")` 读字节自行 System.load，不依赖我们解压的目录。
-  - Java 层已穷尽（chmod 只读、避免重复 Init、清缓存、强制解压、dexopt 目录），均无效。**结论：这是设备侧 native/ABI/内存兼容问题，必须抓 logcat native backtrace（tombstone，signal 11 SIGSEGV 段落）才能定性，Java 日志看不到。**
+  - Java 层已穷尽（chmod 只读、避免重复 Init、清缓存、强制解压、dexopt 目录），均无效。（早期曾误判为「设备侧 native/ABI/内存兼容问题」，后被提交历史推翻，见下方「崩溃真正根因」。）
+  - **崩溃真正根因（v27 前通过提交历史还原，推翻上面所有 native 兼容猜想）**：用户反馈「v20 之前从不闪退」。拉取全量提交对比发现分水岭是 `9ef4e32`（commit message 含 `auto-restore on cold start` + `use spiderReady() for csp_ sites`）——它把加固壳从「不自动解包」改成「每次冷启动无条件 ensureSpider」。铁证：`SpiderManager.kt` 在 v19/v20/v21 三个版本 **md5 完全相同**（native 加载代码一行没改），变的只有「何时调用它」。`9ef4e32` 之前 `init{}` 根本不 ensureSpider，csp_ 站点 token 为空所以也不走 JAR → 从不 System.load → 从不崩。上游 `yagami-hue/MisaTV` 的 Android 端 `SpiderHostPlugin.kt` 走同样的 System.load+Init.init，但它有 `initializedShells`（Init.init 全局只一次）+ `loaders.getOrPut`（ClassLoader 复用），且桌面端用 unidbg 模拟根本不 System.load。**所以崩溃是「反复自动解包」这个行为引入的，不是设备 ABI 问题。** 要继续深挖仍需 logcat native backtrace（tombstone / signal 11），Java 日志看不到 native 栈。
   - v25 止血：native 崩溃高概率时「单次屏蔽后自动重试」=崩溃死循环（自动加载→崩→重启→自动加载）。改为崩溃标记带计数 `loading:N`/`blocked:N`，`AUTO_LOAD_MAX_CRASHES=1`：崩一次即停止自动加载、显示缓存、把主动权交还用户（手动「重试」/「加载 JAR」清计数）。用户手动加载不受限。
   - 崩溃有两个不同阶段：**阶段A** 解包期（`JAR 就绪` 后无 `prepare 成功` 就重启，Java 标记能捕获）；**阶段B** 就绪后 (`prepare 成功` + `home` 已返回数据，约 2 秒后重启，疑似 Guard 后台线程/解码 native 崩溃，标记已 clear 故捕获不到)。日志出现「prepare 成功 + 多次 home 都返回数据，随后重启」即阶段B，Java 层同样无解，仍需 native backtrace。
   - v26：v25 屏蔽期内用户**主动切站点**时，JAR 一直是 idle，首页抛「站点没有返回内容 · 加固壳 JAR 状态：idle」红色错误页。修复：`AppViewModel.switchSite` 检测到切到未就绪的 csp_ 站点时 `allowShellAutoLoad()` 解屏蔽 + 后台 `ensureSpider()` + 就绪后 `loadHome(force=true)`。所有切站点统一走 `HomePage → vm.switchSite()`，常规/沉浸模式均覆盖。解包串行仍由 `SpiderManager.prepare` 的 `synchronized(lock)` 保证，不会并发 System.load。
+  - v27（按「自动加载 + 去重」方向，对齐上游工程细节，不碰 native 层）：① `SpiderManager.initShell` 加 `initializedShellLoader === loader` 去重——同一 ClassLoader 只跑一次 Init.init/System.load，Java 失败清标记允许重试（对齐上游 `initializedShells`）；② `releaseLoader()` 同步清去重标记；③ `prepare` 的 md5 复用短路加日志，同进程同 jar 不二次解包（对齐上游 `loaders.getOrPut`）；④ `Repository.ensureSpider` 加进程内一次性标志 `autoEnsureAttempted`，init/home/导入多入口只触发一次自动恢复，拿到 artifact 才置位（首次安装不误挡导入后加载）；⑤ `allowShellAutoLoad()` 统一重置该标志，用户主动重试/切站点/导入/手动加载不受限。**v25/v26 崩溃退避与切站点解锁全部保留。** 这是降低重复 System.load 概率的工程对齐，非 native 根治；若仍闪退需 tombstone。
 - 返回主页仍有直播/点播声音：PlayerHub 是全局单例 ExoPlayer，播放页 onDispose 必须 `pause()+stop()+clearMediaItems()`（点播页需排除画中画模式），否则退回主页继续出声；playLive 在 IO 解析地址后还要查 `currentCoroutineContext().isActive`，避免页面退出后残留任务又启动播放。
 - 布局：GlassPanel 渐变不能用 Offset.Infinite（会形成白色长方形）；用卡片自身高度的竖向渐变 + 淡墨绿半透明底 + 轻阴影。系统栏 padding 不要重复叠加。
 

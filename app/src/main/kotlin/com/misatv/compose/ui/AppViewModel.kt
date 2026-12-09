@@ -143,6 +143,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * 就绪后静默刷新成最新内容。导入按钮不再被 16 秒解包卡住。
      */
     fun afterImport() = viewModelScope.launch {
+        // 导入订阅是用户主动行为：放宽本进程的自动恢复限制（新订阅可能换了 JAR/md5）。
+        repo.allowShellAutoLoad()
         site = repo.sites.value.firstOrNull()
         repo.cachedHome(site?.key)?.let { home = it }
         if (!repo.shellAutoLoadBlocked() && site?.api?.startsWith("csp_") == true &&

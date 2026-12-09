@@ -55,6 +55,15 @@ class SpiderManager(
     /** 同一 md5 的壳正在解包中：native Init.init/System.load 绝不能并发执行，
      *  多入口（冷启动 ensureSpider / afterImport / loadHome / home）同时解包会 SIGSEGV 闪退。 */
     private var preparingMd5: String? = null
+    /**
+     * 对齐上游 SpiderHostPlugin.initializedShells（第 884 行）：Init.init(Application) 会触发
+     * DexNative.<clinit> 释放 ARM .so 并 System.load，再由 native 解密 .guard。
+     * 对同一个 ClassLoader 重复 System.load 同一份 .so / 重复 Init.init，是 native SIGSEGV
+     * 的经典诱因。这里记录「已成功跑过 Init.init 的那个 loader」，命中就直接复用、绝不二次解包。
+     * 进程被 native 打死时随进程一起清空；Java 层失败时移除以允许重试。
+     */
+    @Volatile
+    private var initializedShellLoader: ClassLoader? = null
 
     /** Guard instances and their classes, keyed by site api class name. */
     private val guards = HashMap<String, GuardHolder>()
@@ -190,7 +199,10 @@ class SpiderManager(
 
             try {
                 // MD5 unchanged && loader already created -> reuse, no download.
+                // v27 loader 复用：同一进程、同一 jar 直接复用已 Init 过的 ClassLoader，
+                // 不再下载、不再 extractShellAssets、不再 System.load。
                 if (artifact.md5 != null && artifact.md5 == currentMd5 && loader != null) {
+                    RuntimeLog.log("Spider", "复用已就绪的 ClassLoader（md5 未变，跳过 native 解包）md5=$currentMd5")
                     state = state.copy(
                         status = STATUS_READY,
                         errorMessage = null,
@@ -293,6 +305,13 @@ class SpiderManager(
 
     /** Initialize the WexGuard shell: find an init(...) overload and invoke it once. */
     private fun initShell(loader: ClassLoader) {
+        // v27 去重：对齐上游 initializedShells —— 同一个 loader 只允许跑一次 Init.init。
+        // 重复 System.load 同一份 ARM .so / 重复 native 初始化是 SIGSEGV 的经典诱因；
+        // 冷启动自动加载 + home/导入多入口都汇到这里，命中即直接返回，绝不二次解包。
+        if (initializedShellLoader === loader) {
+            RuntimeLog.log("Spider", "Init.init 已在该 loader 执行过，跳过重复 native 解包（去重生效）")
+            return
+        }
         val initCls = Class.forName(SHELL_INIT_CLASS, false, loader)
         val methods = initCls.declaredMethods.filter { it.name == "init" }
         val target = methods.firstOrNull { m ->
@@ -304,21 +323,29 @@ class SpiderManager(
 
         val app = applicationObject()
         target.isAccessible = true
-        if (target.parameterTypes.isEmpty()) {
-            if (Modifier.isStatic(target.modifiers)) target.invoke(null) else {
-                val holder = initCls.getDeclaredConstructor().newInstance()
-                target.invoke(holder)
-            }
-        } else {
-            val arg: Any = if (target.parameterTypes[0].isAssignableFrom(Application::class.java)) {
-                app ?: throw SpiderLoadException("无法取得 Application（加固壳 Init.init 需要它）")
+        // Java 层失败要清掉去重标记，允许下一次重试；native 崩溃会直接杀进程，标记随进程消失。
+        try {
+            if (target.parameterTypes.isEmpty()) {
+                if (Modifier.isStatic(target.modifiers)) target.invoke(null) else {
+                    val holder = initCls.getDeclaredConstructor().newInstance()
+                    target.invoke(holder)
+                }
             } else {
-                context.applicationContext
+                val arg: Any = if (target.parameterTypes[0].isAssignableFrom(Application::class.java)) {
+                    app ?: throw SpiderLoadException("无法取得 Application（加固壳 Init.init 需要它）")
+                } else {
+                    context.applicationContext
+                }
+                if (Modifier.isStatic(target.modifiers)) target.invoke(null, arg) else {
+                    val holder = initCls.getDeclaredConstructor().newInstance()
+                    target.invoke(holder, arg)
+                }
             }
-            if (Modifier.isStatic(target.modifiers)) target.invoke(null, arg) else {
-                val holder = initCls.getDeclaredConstructor().newInstance()
-                target.invoke(holder, arg)
-            }
+            initializedShellLoader = loader
+            RuntimeLog.log("Spider", "Init.init 成功，已登记去重标记（本进程不再重复解包）")
+        } catch (t: Throwable) {
+            initializedShellLoader = null
+            throw t
         }
     }
 
@@ -698,6 +725,9 @@ class SpiderManager(
         activeHolder = null
         LocalSpiderProxy.stop()
         currentMd5 = null
+        // v27：loader 一旦释放，原来的 Init.init 状态随之失效；清掉去重标记，
+        // 下次重建新 loader 时必须重新解包（否则新 loader 会因未 Init 而拿不到真实蜘蛛）。
+        initializedShellLoader = null
     }
 
     private fun errorChain(t: Throwable): String {

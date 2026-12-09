@@ -216,16 +216,31 @@ class Repository private constructor(context: Context) {
     /** 上次自动加载加固壳是否导致闪退；为真时冷启动不再自动解包。 */
     fun shellAutoLoadBlocked(): Boolean = spider.shellAutoLoadBlocked()
 
-    /** 用户在设置里手动重试时解除屏蔽。 */
-    fun allowShellAutoLoad() = spider.clearShellAutoLoadBlock()
+    /**
+     * v27 冷启动单次：进程内自动恢复只尝试一次，避免 init/home/导入三处重复触发
+     * 同一份加固壳解包。用户主动重试/切站点/手动加载会通过 allowShellAutoLoad 重置。
+     */
+    @Volatile
+    private var autoEnsureAttempted = false
+
+    /** 用户在设置里手动重试时解除屏蔽，并放开本进程的自动恢复限制。 */
+    fun allowShellAutoLoad() {
+        autoEnsureAttempted = false
+        spider.clearShellAutoLoadBlock()
+    }
 
     /**
      * 冷启动自动恢复：Spider 状态是内存态，重启后必为 idle。
      * 用持久化的 artifact（缓存命中则无需重新下载）自动 prepare，
      * 让加固壳站点无需用户每次手动点"加载 JAR"。
+     * v27：进程内只自动尝试一次；用户主动重试不受限（见 allowShellAutoLoad）。
      */
     suspend fun ensureSpider(): SpiderStateInfo? = withContext(Dispatchers.IO) {
         if (!prefs.remoteSpider || spiderReady()) return@withContext null
+        if (autoEnsureAttempted) {
+            RuntimeLog.log("Spider", "自动恢复本进程已尝试过，跳过重复入口调用（去重生效）")
+            return@withContext null
+        }
         if (spider.shellAutoLoadBlocked()) {
             RuntimeLog.warn("Spider", "上次加固壳 native 解包导致闪退，已暂停自动恢复；请在设置 → Spider 手动重试")
             return@withContext null
@@ -245,6 +260,9 @@ class Repository private constructor(context: Context) {
             }
         }
         if (token.isBlank()) return@withContext null
+        // 只有真正拿到 artifact 才标记「已尝试」：首次安装还没导入订阅时 token 为空，
+        // 此时不能置位，否则导入订阅后 afterImport 的自动加载会被误挡。
+        autoEnsureAttempted = true
         runCatching { prepareSpider(token) }.getOrNull()
     }
 
