@@ -8,6 +8,8 @@ import com.misatv.compose.spider.SpiderContext
 import com.misatv.compose.spider.SpiderManager
 import com.misatv.compose.spider.SpiderStateInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -116,19 +118,25 @@ class Repository private constructor(context: Context) {
         runCatching {
             val sources = _liveSources.value
             if (sources.isEmpty()) return@runCatching emptyList()
-            val out = mutableListOf<LiveChannel>()
-            sources.forEachIndexed { index, source ->
-                runCatching {
+            val t0 = System.currentTimeMillis()
+            // 并行拉取所有直播源：原来 forEachIndexed 串行 Net.get，多源时耗时累加
+            // （每个源可能 15s 连接 + 30s 读超时）。用 async 并发，取所有源里最慢的那个。
+            val lists = sources.mapIndexed { index, source ->
+                async {
+                    runCatching {
                     val headers = if (source.ua.isNotBlank()) mapOf("User-Agent" to source.ua) else emptyMap()
-                    val text = Net.get(source.url.trim(), headers)
-                    val label = source.name.ifBlank { "线路${index + 1}" }
-                    val parsed = parseLiveList(text, label)
-                    RuntimeLog.log("Live", "直播源加载成功 name=$label count=${parsed.size}")
-                    out.addAll(parsed)
-                }.onFailure {
-                    RuntimeLog.log("Live", "直播源加载失败 name=${source.name} url=${source.url.take(80)} err=${it.message}")
+                    val text = Net.getFast(source.url.trim(), headers)
+                        val label = source.name.ifBlank { "线路${index + 1}" }
+                        val parsed = parseLiveList(text, label)
+                        RuntimeLog.log("Live", "直播源加载成功 name=$label count=${parsed.size}")
+                        parsed
+                    }.onFailure {
+                        RuntimeLog.log("Live", "直播源加载失败 name=${source.name} url=${source.url.take(80)} err=${it.message}")
+                    }.getOrDefault(emptyList())
                 }
-            }
+            }.awaitAll()
+            val out = lists.flatten()
+            RuntimeLog.log("Live", "直播源并行加载完成 sources=${sources.size} channels=${out.size} cost=${System.currentTimeMillis() - t0}ms")
             out.distinctBy { Triple(it.group, it.name, it.url) }
         }
     }
@@ -161,7 +169,9 @@ class Repository private constructor(context: Context) {
             // 粘贴的订阅地址常带首尾空格/换行，不 trim 会导致首次请求失败、重输才成功。
             val cleanUrl = url.trim()
             com.misatv.compose.RuntimeLog.log("Import", "导入订阅 url=$cleanUrl")
-            val text = Net.get(cleanUrl)
+            val t0 = System.currentTimeMillis()
+            val text = Net.getFast(cleanUrl)
+            RuntimeLog.log("Import", "订阅拉取完成 cost=${System.currentTimeMillis() - t0}ms size=${text.length}")
             val root = AppJson.parseToJsonElement(text).jsonObject
             val arr: JsonArray = root["sites"]?.jsonArray
                 ?: root["list"]?.jsonArray
@@ -266,7 +276,37 @@ class Repository private constructor(context: Context) {
         runCatching { prepareSpider(token) }.getOrNull()
     }
 
-    /** 读取首页缓存；站点不匹配或解析失败返回 null。冷启动用它秒显，避免等待加固壳 16 秒。 */
+    // ── 首页内存缓存：切站点/分类/翻页秒开 ──────────────────────────
+    private class HomeCacheEntry(val result: HomeResult, val at: Long)
+    private val homeMemory = java.util.LinkedHashMap<String, HomeCacheEntry>()
+    /** 内存缓存有效期：5 分钟内切回已访问页面直接秒显，过期才重新请求。 */
+    private val homeCacheTtlMs = 5 * 60 * 1000L
+
+    private fun homeCacheKey(siteKey: String?, category: String, page: Int) = "$siteKey|$category|$page"
+
+    /**
+     * 读取首页缓存（内存优先，覆盖所有分类/分页）。
+     * maxAgeMs=0 表示忽略 TTL 只读内存里最新一条（冷启动秒显持久化缓存用）。
+     */
+    @Synchronized
+    private fun readHomeMemory(key: String, maxAgeMs: Long): HomeResult? {
+        val e = homeMemory[key] ?: return null
+        if (maxAgeMs > 0 && System.currentTimeMillis() - e.at > maxAgeMs) return null
+        return e.result.takeIf { it.items.isNotEmpty() }
+    }
+
+    @Synchronized
+    private fun writeHomeMemory(key: String, result: HomeResult) {
+        if (result.items.isEmpty()) return
+        homeMemory[key] = HomeCacheEntry(result, System.currentTimeMillis())
+        // 简易 LRU：超过 60 条淘汰最先插入的，避免长期运行内存膨胀。
+        if (homeMemory.size > 60) {
+            val oldest = homeMemory.entries.firstOrNull()?.key
+            if (oldest != null) homeMemory.remove(oldest)
+        }
+    }
+
+    /** 冷启动秒显：只读持久化缓存（推荐第一页），避免等待加固壳 16 秒。 */
     fun cachedHome(siteKey: String?): HomeResult? {
         if (siteKey.isNullOrBlank() || prefs.homeCacheSite != siteKey) return null
         return runCatching {
@@ -275,9 +315,21 @@ class Repository private constructor(context: Context) {
         }.getOrNull()?.takeIf { it.items.isNotEmpty() }
     }
 
-    /** 首页加载成功后写缓存（仅「推荐」第一页，避免分页/分类覆盖首页预览）。 */
+    /**
+     * 切站点/分类秒显：先查内存缓存（TTL 内），未命中再降级到持久化缓存（仅推荐第一页）。
+     */
+    fun cachedHome(siteKey: String?, category: String, page: Int): HomeResult? {
+        if (siteKey.isNullOrBlank()) return null
+        readHomeMemory(homeCacheKey(siteKey, category, page), homeCacheTtlMs)?.let { return it }
+        if (category == "推荐" && page == 1) return cachedHome(siteKey)
+        return null
+    }
+
+    /** 首页加载成功后写入缓存：内存缓存所有分类/分页；持久化只存推荐第一页。 */
     fun cacheHome(siteKey: String?, category: String, page: Int, result: HomeResult) {
-        if (siteKey.isNullOrBlank() || category != "推荐" || page != 1 || result.items.isEmpty()) return
+        if (siteKey.isNullOrBlank() || result.items.isEmpty()) return
+        writeHomeMemory(homeCacheKey(siteKey, category, page), result)
+        if (category != "推荐" || page != 1) return
         runCatching {
             prefs.homeCacheJson = AppJson.encodeToString(result)
             prefs.homeCacheSite = siteKey

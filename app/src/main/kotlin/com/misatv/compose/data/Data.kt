@@ -415,10 +415,28 @@ object Net {
             .build()
     }
 
+    /** 订阅/直播源等小文本请求专用：连接更快失败、读超时适中，避免单个坏源拖慢整批。 */
+    private val fastClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
     suspend fun get(url: String, headers: Map<String, String> = emptyMap()): String = withContext(Dispatchers.IO) {
+        getWith(client, url, headers)
+    }
+
+    /** 快速请求：用于订阅文本、m3u 直播源等小响应，超时更短。 */
+    suspend fun getFast(url: String, headers: Map<String, String> = emptyMap()): String = withContext(Dispatchers.IO) {
+        getWith(fastClient, url, headers)
+    }
+
+    private fun getWith(client: OkHttpClient, url: String, headers: Map<String, String>): String {
         val builder = Request.Builder().url(url)
         headers.forEach { (k, v) -> builder.header(k, v) }
-        client.newCall(builder.build()).execute().use { response ->
+        return client.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) error("HTTP ${response.code}")
             response.body?.string() ?: error("空响应")
         }

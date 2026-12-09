@@ -236,7 +236,7 @@ fun ImmersiveHomePage(vm: AppViewModel) {
                     Text(vm.site?.displayName ?: "选择源", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     if (vm.home.items.isNotEmpty()) Text("共 ${vm.home.items.size} 部", color = Color.White.copy(alpha = 0.42f), fontSize = 11.sp)
-                    IconButton(onClick = { vm.loadHome() }) { Icon(Icons.Filled.Refresh, "刷新", tint = Color.White.copy(alpha = 0.52f)) }
+                    IconButton(onClick = { vm.loadHome(force = true) }) { Icon(Icons.Filled.Refresh, "刷新", tint = Color.White.copy(alpha = 0.52f)) }
                 }
             }
             // 分类浏览

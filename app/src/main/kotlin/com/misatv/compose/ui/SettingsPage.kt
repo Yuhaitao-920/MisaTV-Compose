@@ -94,8 +94,8 @@ fun SettingsPage(vm: AppViewModel) {
                 onSuccess = { "已导入 $it 个站点" },
                 onFailure = { "导入失败：${it.message}" },
             )
-            vm.site = vm.repo.sites.value.firstOrNull()
-            vm.loadHome()
+            // 复用 afterImport：秒显缓存 + 后台解包 + force 刷新，与订阅页导入流程一致。
+            vm.afterImport()
             importing = false
         }
     }

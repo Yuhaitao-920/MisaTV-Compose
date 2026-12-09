@@ -193,7 +193,7 @@ fun HomePage(vm: AppViewModel) {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showFilter = false; vm.loadHome() }) { Text("应用") } },
+            confirmButton = { TextButton(onClick = { showFilter = false; vm.loadHome(force = true) }) { Text("应用") } },
             dismissButton = { TextButton(onClick = { selectedFilters = emptyMap(); showFilter = false }) { Text("清空") } },
         )
     }

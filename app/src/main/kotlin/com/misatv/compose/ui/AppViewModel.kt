@@ -217,17 +217,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadHome(force: Boolean = false) = viewModelScope.launch {
         // 加固壳站点未就绪且已有缓存：先显示缓存，跳过会阻塞 ~16 秒的 home() 调用。
-        // 真正的刷新由冷启动/导入后 prepare 完成时的 loadHome(force=true) 触发。
         val shellPending = site != null && site!!.api.startsWith("csp_") &&
             repo.prefs.remoteSpider && !repo.spiderReady()
-        val cached = repo.cachedHome(site?.key)
-        if (!force && shellPending && cached != null) {
+        // 内存缓存（覆盖所有分类/分页，TTL 5 分钟）：切站点/切分类/翻页秒开。
+        val cached = repo.cachedHome(site?.key, category, page)
+        if (!force && cached != null) {
+            // 非强制刷新命中缓存：直接秒显，不再打网络。过期缓存在 cachedHome 里已过滤。
             home = cached
-            homeError = null // 有缓存就是正常内容，不显示红色错误
+            homeError = null
             return@launch
         }
+        // force（如 prepare 完成后刷新）或缓存未命中：先显示缓存占位，再后台取最新，避免白屏等待。
+        if (cached != null) {
+            home = cached
+            homeError = null
+        }
+        // shellPending 且有缓存：不发起会阻塞 16 秒解包的 home() 调用，只显示缓存。
+        if (shellPending && cached != null) return@launch
         homeLoading = true
-        homeError = null
+        if (cached == null) homeError = null
         runCatching { repo.home(site, category, page) }
             .onSuccess {
                 home = it
