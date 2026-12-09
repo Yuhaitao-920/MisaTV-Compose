@@ -304,7 +304,7 @@ private fun HomeHeader(
     onPickSite: () -> Unit,
 ) {
     val site = vm.site
-    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp, top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         // 站点胶囊：浅绿底、圆角 999、左侧 dns 图标、右侧上下箭头。
         Surface(
             shape = RoundedCornerShape(999.dp),

@@ -275,7 +275,9 @@ fun PlayerPage(vm: AppViewModel) {
         buffering = true
         val url = withContext(kotlinx.coroutines.Dispatchers.IO) { vm.repo.playUrl(current, ep) }
         if (url.isBlank()) {
-            error = "演示条目没有真实播放地址，导入订阅后即可播放。"
+            val isDemo = current.siteKey.isBlank() || current.id.startsWith("demo")
+            error = if (isDemo) "演示条目没有真实播放地址，导入订阅后即可播放。"
+                    else "未能解析「${current.name}」的播放地址（线路：${ep.flag.ifBlank { "默认" }}）。\n可点「换源」切换线路，或到「设置 → 运行日志」查看原因。"
             buffering = false
         } else {
             error = null

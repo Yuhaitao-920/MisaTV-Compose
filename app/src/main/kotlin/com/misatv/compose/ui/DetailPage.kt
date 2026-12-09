@@ -82,6 +82,11 @@ fun DetailPage(vm: AppViewModel) {
 
     val related = remember(vod.name) { DemoCatalog.home("推荐").items.filter { it.id != vod.id }.take(12) }
     val bg = MaterialTheme.colorScheme.background
+    // 浅色主题下详情头是浅色背景，白字会看不清 → 跟随主题选文字色。
+    val isLight = (0.299f * bg.red + 0.587f * bg.green + 0.114f * bg.blue) > 0.5f
+    val heroTitle = if (isLight) MaterialTheme.colorScheme.onSurface else Color.White
+    val heroBody = if (isLight) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f) else Color.White.copy(alpha = 0.82f)
+    val heroIcon = if (isLight) MaterialTheme.colorScheme.onSurface else Color.White
 
     Box(Modifier.fillMaxSize().background(bg)) {
         // 可滚动内容
@@ -103,16 +108,16 @@ fun DetailPage(vm: AppViewModel) {
                 Column {
                     // 顶部栏
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { actions.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White) }
+                        IconButton(onClick = { actions.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = heroIcon) }
                         Spacer(Modifier.weight(1f))
                         IconButton(onClick = { favorite = !favorite; vm.repo.toggleFavorite(vod) }) {
-                            Icon(if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "收藏", tint = if (favorite) Color(0xFFFF6B6B) else Color.White)
+                            Icon(if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "收藏", tint = if (favorite) Color(0xFFFF6B6B) else heroIcon)
                         }
                         IconButton(onClick = {
                             val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                             cm?.setPrimaryClip(android.content.ClipData.newPlainText("片名", "${vod.name} ${vod.id}"))
                             copied = true
-                        }) { Icon(Icons.Default.ContentCopy, "复制", tint = if (copied) MaterialTheme.colorScheme.primary else Color.White) }
+                        }) { Icon(Icons.Default.ContentCopy, "复制", tint = if (copied) MaterialTheme.colorScheme.primary else heroIcon) }
                     }
                     // 详情头
                     Row(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 16.dp)) {
@@ -125,16 +130,16 @@ fun DetailPage(vm: AppViewModel) {
                         }
                         Spacer(Modifier.width(20.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(vod.name, fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(vod.name, fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.ExtraBold, color = heroTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(12.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(vod.year, vod.area, vod.type, vod.remarks).filter { it.isNotBlank() }.take(5).forEach { MetaPill(it) }
                             }
                             Spacer(Modifier.height(12.dp))
-                            if (vod.director.isNotBlank()) Text("导演 ${vod.director}", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.8f))
-                            if (vod.actor.isNotBlank()) Text("主演 ${vod.actor}", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.8f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (vod.director.isNotBlank()) Text("导演 ${vod.director}", style = MaterialTheme.typography.bodySmall, color = heroBody)
+                            if (vod.actor.isNotBlank()) Text("主演 ${vod.actor}", style = MaterialTheme.typography.bodySmall, color = heroBody, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(12.dp))
-                            Text(vod.description.ifBlank { "暂无简介" }, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp), color = Color.White.copy(alpha = 0.78f), maxLines = 5, overflow = TextOverflow.Ellipsis)
+                            Text(vod.description.ifBlank { "暂无简介" }, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp), color = heroBody, maxLines = 5, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     // 操作按钮
@@ -184,11 +189,18 @@ fun DetailPage(vm: AppViewModel) {
 
 @Composable
 private fun MetaPill(text: String, highlight: Boolean = false) {
+    val bg = MaterialTheme.colorScheme.background
+    val isLight = (0.299f * bg.red + 0.587f * bg.green + 0.114f * bg.blue) > 0.5f
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = if (highlight) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.15f),
+        color = if (highlight) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                else if (isLight) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                else Color.White.copy(alpha = 0.15f),
     ) {
-        Text(text, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (highlight) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.9f),
+        Text(text, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            color = if (highlight) MaterialTheme.colorScheme.primary
+                    else if (isLight) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+                    else Color.White.copy(alpha = 0.9f),
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp))
     }
 }

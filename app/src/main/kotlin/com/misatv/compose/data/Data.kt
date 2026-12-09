@@ -57,7 +57,7 @@ data class SiteConfig(
 }
 
 @Serializable
-data class Episode(val name: String, val url: String)
+data class Episode(val name: String, val url: String, val flag: String = "")
 
 @Serializable
 data class Vod(
@@ -174,32 +174,65 @@ object VodParser {
     }
 
     private fun parseEpisodes(o: JsonObject): List<Episode> {
+        // 对齐上游 vod_parser.dart：优先结构化 vod_play_list，其次 vod_play_url。
+        // 注意：线路分隔是 "$$$"，集之间是 '#'，集名与地址之间是单个 '$'。
+        // 之前的 bug：先按 '$' 切再找 '$'，导致集名全丢、地址串入集名，播放必然失败。
         val fromList = (o["vod_play_list"] as? JsonArray)?.flatMap { group ->
             val g = group as? JsonObject ?: return@flatMap emptyList()
+            val flag = g["flag"].str(g["name"].str("播放"))
             val urls = (g["urls"] as? JsonArray).orEmpty()
             urls.mapNotNull { u ->
                 val ue = u as? JsonObject ?: return@mapNotNull null
-                Episode(ue["name"].str("播放"), ue["url"].str())
+                Episode(ue["name"].str("播放"), ue["url"].str(), flag)
             }
         }.orEmpty()
         if (fromList.isNotEmpty()) return fromList
 
-        val raw = o["vod_play_url"].str()
+        val from = o["vod_play_from"].str().ifBlank { o["play_from"].str() }
+        val raw = o["vod_play_url"].str().ifBlank { o["play_url"].str() }
         if (raw.isBlank()) return emptyList()
-        return raw.split('\u0024').flatMap { block ->
-            block.split('#').mapNotNull { part ->
-                val idx = part.indexOf('$')
-                if (idx > 0) Episode(part.substring(0, idx), part.substring(idx + 1))
-                else if (part.isNotBlank()) Episode("播放", part) else null
+        val dollar = '\u0024'
+        val sep = "$dollar$dollar$dollar"
+        val flags = from.split(sep)
+        val blocks = raw.split(sep)
+        val result = mutableListOf<Episode>()
+        for (i in blocks.indices) {
+            val flag = flags.getOrNull(i)?.trim().takeUnless { it.isNullOrBlank() } ?: "播放"
+            for (seg in blocks[i].split('#')) {
+                if (seg.isBlank()) continue
+                val idx = seg.indexOf(dollar)
+                val name = (if (idx >= 0) seg.substring(0, idx) else seg).trim()
+                val url = (if (idx >= 0) seg.substring(idx + 1) else "").trim()
+                if (name.isEmpty() && url.isEmpty()) continue
+                result += Episode(if (name.isEmpty()) "第${result.size + 1}集" else name, url, flag)
             }
         }
+        return result
     }
 
+    /** 对齐上游 parsePlayUrl：兼容纯 URL、JSON 字符串、{"url"/"playurl"/"link"}、{"list":[...]}、数组。 */
     fun parsePlay(json: String): Episode? {
-        val root = runCatching { AppJson.parseToJsonElement(json).jsonObject }.getOrElse { return null }
-        val list = root["list"]?.jsonArray.orEmpty()
-        val first = list.firstOrNull() as? JsonObject ?: root
+        val text = json.trim()
+        if (text.isEmpty()) return null
+        if (text.startsWith("http://", true) || text.startsWith("https://", true)) return Episode("播放", text)
+        val root = runCatching { AppJson.parseToJsonElement(text) }.getOrNull() ?: return null
+        if (root is JsonPrimitive) {
+            val u = root.content.trim()
+            if (u.startsWith("http", true)) return Episode("播放", u)
+            return null
+        }
+        if (root is JsonArray) {
+            val first = root.firstOrNull() as? JsonObject ?: return null
+            val u = first["url"].str().ifBlank { first["playurl"].str() }
+            if (u.isBlank()) return null
+            return Episode(first["flag"].str("播放"), u)
+        }
+        val obj = root as? JsonObject ?: return null
+        val list = obj["list"]?.jsonArray.orEmpty()
+        val first = list.firstOrNull() as? JsonObject ?: obj
         val url = first["url"].str()
+            .ifBlank { first["playurl"].str() }
+            .ifBlank { first["link"].str() }
         if (url.isBlank()) return null
         return Episode(first["flag"].str("播放"), url)
     }

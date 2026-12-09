@@ -264,10 +264,26 @@ class Repository private constructor(context: Context) {
 
     suspend fun playUrl(vod: Vod, episode: Episode): String = withContext(Dispatchers.IO) {
         if (episode.url.startsWith("http")) return@withContext episode.url
-        val site = _sites.value.firstOrNull { it.key == vod.siteKey } ?: return@withContext ""
+        val site = _sites.value.firstOrNull { it.key == vod.siteKey } ?: run {
+            com.misatv.compose.RuntimeLog.warn("Play", "播放失败：找不到站点 siteKey=${vod.siteKey}")
+            return@withContext ""
+        }
         val ctx = SpiderContext(site.api, site.ext, site.type, site.canSearch, site.quickSearch != 0, site.filterable != 0)
-        val res = spider.call("play", ctx, mapOf("id" to episode.url, "flag" to "播放"))
-        res.data?.let { VodParser.parsePlay(it)?.url } ?: ""
+        // flag 必须用该集所属线路名（vod_play_from），硬编码"播放"会让加固壳取不到播放源。
+        val flag = episode.flag.ifBlank { "播放" }
+        com.misatv.compose.RuntimeLog.log("Play", "playerContent flag=$flag id=${episode.url.take(120)} api=${site.api}")
+        val res = spider.call("play", ctx, mapOf("id" to episode.url, "flag" to flag))
+        if (!res.errorMessage.isNullOrBlank()) {
+            com.misatv.compose.RuntimeLog.error("Play", "playerContent 调用失败: ${res.errorMessage}")
+        }
+        val raw = res.data
+        val url = raw?.let { VodParser.parsePlay(it)?.url }.orEmpty()
+        if (url.isBlank()) {
+            com.misatv.compose.RuntimeLog.warn("Play", "playerContent 未解析出地址，raw=${raw?.take(200)}")
+        } else {
+            com.misatv.compose.RuntimeLog.log("Play", "播放地址: ${url.take(160)}")
+        }
+        url
     }
 
     private fun applyBlocked(list: List<Vod>): List<Vod> {
