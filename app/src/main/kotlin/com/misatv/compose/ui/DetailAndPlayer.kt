@@ -195,6 +195,23 @@ private fun BarAction(
     }
 }
 
+/** 系统媒体音量的当前比例 0..1（用户要求滑动音量完全跟随系统）。 */
+private fun systemVolumeRatio(context: android.content.Context): Float {
+    val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+        ?: return 1f
+    val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    return (am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toFloat() / max).coerceIn(0f, 1f)
+}
+
+/** 设置系统媒体音量比例 0..1；flags=0 表示不弹系统音量条，用我们自己的 HUD 即可。 */
+private fun setSystemVolumeRatio(context: android.content.Context, ratio: Float) {
+    val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+        ?: return
+    val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    val idx = (ratio.coerceIn(0f, 1f) * max).toInt().coerceIn(0, max)
+    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, idx, 0)
+}
+
 /** 快捷键 / 滚轮调音量时短暂出现的音量提示（1:1 volume_hud.dart）。 */
 @Composable
 private fun VolumeHud(volume: Float, visible: Boolean) {
@@ -254,7 +271,8 @@ fun PlayerPage(vm: AppViewModel) {
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var buffered by remember { mutableLongStateOf(0L) }
-    var volume by remember { mutableFloatStateOf(player.volume) }
+    // 音量完全跟随系统媒体音量：初值取系统音量，播放器自身音量保持 1.0。
+    var volume by remember { mutableFloatStateOf(systemVolumeRatio(context)) }
     var speed by remember { mutableFloatStateOf(vm.repo.prefs.playerSpeed) }
     var fit by remember { mutableIntStateOf(vm.repo.prefs.playerFit) }
     var showEpisodes by remember { mutableStateOf(false) }
@@ -274,9 +292,12 @@ fun PlayerPage(vm: AppViewModel) {
 
     val pip = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
 
-    // 进入播放器即自动横屏全屏（对齐上游 TV 观影体验，不再需要手动点全屏按钮）。
+    // 延迟横屏：只有解析出真实播放地址、确认要真正播放时才横屏。
+    // 之前「进入播放器立即横屏」会导致需要网盘登录的线路先横屏、再跳登录页，
+    // 用户看到横竖屏来回跳。改为竖屏解析，needLogin 时保持竖屏直接进登录页显示二维码。
     // configChanges 已声明 orientation|screenSize，旋转不会重建 Activity；离开时由 onDispose 恢复竖屏。
-    LaunchedEffect(Unit) {
+    fun enterFullscreen() {
+        if (fullscreen) return
         runCatching {
             (context as? Activity)?.let { act ->
                 act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -320,6 +341,8 @@ fun PlayerPage(vm: AppViewModel) {
         val outcome = withContext(kotlinx.coroutines.Dispatchers.IO) { vm.repo.playUrl(current, ep) }
         if (outcome.url.isNotBlank()) {
             error = null
+            // 确认有真实播放地址才横屏播放（needLogin/失败时保持竖屏）。
+            enterFullscreen()
             PlayerHub.play(context, outcome.url, current.name, ep.name)
         } else if (outcome.needLogin.isNotBlank()) {
             val providerName = when (outcome.needLogin) {
@@ -350,6 +373,9 @@ fun PlayerPage(vm: AppViewModel) {
             duration = if (player.duration == C.TIME_UNSET) 0L else player.duration
             buffered = player.bufferedPosition.coerceAtLeast(0)
             buffering = player.playbackState == Player.STATE_BUFFERING
+            // 跟随系统音量：硬件音量键改动也同步到 HUD。
+            volume = systemVolumeRatio(context)
+            player.volume = 1f
             delay(200)
         }
     }
@@ -413,8 +439,10 @@ fun PlayerPage(vm: AppViewModel) {
     val flag = ""
     fun changeVolume(next: Float) {
         val v = next.coerceIn(0f, 1f)
-        volume = v
-        player.volume = v
+        // 用户要求：滑动音量完全跟随系统媒体音量（音量键与手势统一）。
+        setSystemVolumeRatio(context, v)
+        volume = systemVolumeRatio(context)
+        player.volume = 1f
         volumeHudVisible = true
     }
     fun switchEpisode(delta: Int) {
@@ -874,7 +902,8 @@ fun LivePlayerPage(vm: AppViewModel) {
     val player = remember { PlayerHub.get(context) }
     val channel = vm.liveChannel
     var controls by remember { mutableStateOf(true) }
-    var volume by remember { mutableFloatStateOf(player.volume) }
+    // 音量完全跟随系统媒体音量。
+    var volume by remember { mutableFloatStateOf(systemVolumeRatio(context)) }
     var volumeHudVisible by remember { mutableStateOf(false) }
     var fit by remember { mutableIntStateOf(vm.repo.prefs.playerFit) }
     var showInfo by remember { mutableStateOf(false) }
@@ -976,7 +1005,11 @@ fun LivePlayerPage(vm: AppViewModel) {
     }
 
     fun changeVolume(next: Float) {
-        val v = next.coerceIn(0f, 1f); volume = v; player.volume = v; volumeHudVisible = true
+        val v = next.coerceIn(0f, 1f)
+        setSystemVolumeRatio(context, v)
+        volume = systemVolumeRatio(context)
+        player.volume = 1f
+        volumeHudVisible = true
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
