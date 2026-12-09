@@ -288,7 +288,17 @@ fun DetailPage(vm: AppViewModel) {
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                    .clickable { actions.openPlayer(vod, ep) },
+                                    .clickable {
+                                        // 该集所属线路若需网盘登录且未登录 → 直接进登录页；否则直接播放。
+                                        val epFlag = ep.flag.ifBlank { "默认" }
+                                        val provider = vm.repo.detectDriveProvider(epFlag)
+                                        if (provider.isNotBlank() && vm.repo.driveCookies()[provider].isNullOrBlank()) {
+                                            vm.pendingLoginProvider = provider
+                                            actions.go("driveLogin")
+                                        } else {
+                                            actions.openPlayer(vod, ep)
+                                        }
+                                    },
                             ) {
                                 Text(
                                     ep.name,
