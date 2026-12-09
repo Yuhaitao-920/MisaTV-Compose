@@ -965,7 +965,7 @@ fun DriveLoginPage() {
                                     ) {
                                         if (request?.isForMainFrame == true) {
                                             pageLoading = false
-                                            loadError = error?.errorDescription ?: "网页加载失败，请检查网络后重试"
+                                            loadError = "网页加载失败，请检查网络后重试"
                                         }
                                     }
                                 }
