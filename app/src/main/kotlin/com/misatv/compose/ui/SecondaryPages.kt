@@ -771,112 +771,70 @@ private fun jsLiteral(s: String): String =
     "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""
 
 /**
- * 对齐上游 _buildLoginScript：官方登录页是「营销 + 登录卡片」版式，
- * 用选择器把登录卡片隔离出来居中，二维码由官方页面自己渲染在卡片里。
- * 不再猜哪个 img/canvas 是二维码——之前那套逻辑会把 logo 放大、二维码反而被缩小/识别不了。
+ * 非破坏性登录页脚本：绝不 display:none 祖先链（那是上游 Windows WebView2 的做法，
+ * 移植到 Android WebView 会把登录卡片连同整页裁成空白）。
+ * 只做三件事：①隐藏明确的广告/banner；②必要时点一次「扫码登录」tab；③放大登录二维码并滚动定位。
+ * 找不到二维码时页面原样显示——宁可让用户看到官方页手动操作，也不要白屏。
  */
 private fun scanLoginJs(cfg: DriveCfg): String {
     if (!cfg.isolate) return ""
-    val loginJson = cfg.loginSelectors.joinToString(",") { jsLiteral(it) }
     val hideJson = cfg.hideSelectors.joinToString(",") { jsLiteral(it) }
     val cssJson = jsLiteral(cfg.extraCss)
     return """
         (function () {
           try {
-            var cfg = { login: [$loginJson], hide: [$hideJson], css: $cssJson };
-            var style = document.getElementById('__misatv_login_style');
-            if (!style) {
-              style = document.createElement('style');
-              style.id = '__misatv_login_style';
-              (document.head || document.documentElement).appendChild(style);
-            }
-            style.textContent = cfg.css || '';
-
-            (cfg.hide || []).forEach(function (sel) {
-              Array.prototype.forEach.call(document.querySelectorAll(sel), function (el) {
+            var hide = [$hideJson];
+            hide.forEach(function (sel) {
+              try { Array.prototype.forEach.call(document.querySelectorAll(sel), function (el) {
                 el.style.setProperty('display', 'none', 'important');
-              });
+              }); } catch (e) {}
             });
-
-            // 与登录/二维码相关或可交互的节点不隐藏，避免误伤验证码与切换 tab。
-            function keep(el) {
-              var tag = (el.tagName || '').toLowerCase();
-              if (tag === 'iframe' || tag === 'canvas' || tag === 'img' || tag === 'input' || tag === 'form') return true;
-              var hint = ((el.className || '') + ' ' + (el.id || '')).toString();
-              return /login|qrcode|qr|code|account|passport|tab|sms|phone/i.test(hint);
-            }
-
-            // 关键：选择器可能命中「空容器」（如夸克 .first-screen .right 在 JS 注入前是空 div），
-            // 若直接裁剪会把整页隐藏成白屏。这里挑「有实际内容」的候选：可见尺寸 + 文本或表单/画布。
-            function hasContent(el) {
-              if (!el) return false;
-              var r = el.getBoundingClientRect();
-              if (r.width < 40 || r.height < 40) return false;
-              var txt = (el.innerText || el.textContent || '').replace(/\s/g, '');
-              if (txt.length >= 2) return true;
-              return !!el.querySelector('input,form,canvas,iframe,img,button,[class*=qr],[id*=qr],[class*=code]');
-            }
-            var target = null;
-            var selectors = cfg.login || [];
-            for (var i = 0; i < selectors.length; i++) {
-              var cand = null;
-              try { cand = document.querySelector(selectors[i]); } catch (e) {}
-              if (!cand) continue;
-              if (hasContent(cand)) { target = cand; break; }
-              // 空容器留作后备：所有选择器都没内容时用它，至少不会白屏。
-              if (!target) target = cand;
-            }
-            if (!target || !hasContent(target)) return;
-
-            // 已经裁剪过就不再重复执行，避免多次注入叠加把内容隐藏掉。
-            if (window.__misatv_isolated) return;
-            window.__misatv_isolated = true;
-
-            // 自下而上，把每个祖先容器里「通往登录卡片」以外的兄弟节点隐藏掉。
-            var chain = [];
-            var node = target;
-            while (node && node.parentElement && node.parentElement !== document.documentElement) {
-              var parent = node.parentElement;
-              Array.prototype.forEach.call(parent.children, function (sib) {
-                if (sib === node || sib.contains(target) || keep(sib)) return;
-                sib.style.setProperty('display', 'none', 'important');
-              });
-              chain.push(parent);
-              node = parent;
-            }
-            if (node && node.parentElement === document.documentElement) {
-              Array.prototype.forEach.call(node.parentElement.children, function (sib) {
-                if (sib === node || sib.contains(target) || keep(sib)) return;
-                sib.style.setProperty('display', 'none', 'important');
-              });
-            }
-
-            // 每一层祖先只保留登录卡片这一分支，逐层设为整屏居中弹性容器。
-            chain.forEach(function (el, index) {
-              el.style.setProperty('display', 'flex', 'important');
-              el.style.setProperty('align-items', 'center', 'important');
-              el.style.setProperty('justify-content', 'center', 'important');
-              el.style.setProperty('width', '100%', 'important');
-              el.style.setProperty('max-width', 'none', 'important');
-              el.style.setProperty('min-width', '0', 'important');
-              el.style.setProperty('margin', '0', 'important');
-              el.style.setProperty('padding', '0', 'important');
-              el.style.setProperty('transform', 'none', 'important');
-              el.style.setProperty('overflow', 'visible', 'important');
-              el.style.setProperty('float', 'none', 'important');
-              if (index === chain.length - 1) {
-                el.style.setProperty('height', 'auto', 'important');
-                el.style.setProperty('min-height', '100vh', 'important');
+            var st = document.getElementById('__misatv_login_style');
+            if (!st) { st = document.createElement('style'); st.id = '__misatv_login_style'; (document.head || document.documentElement).appendChild(st); }
+            st.textContent = $cssJson || '';
+            // 只点一次：先「登录」打开登录框，再切「扫码登录」tab。避免反复点击刷新二维码。
+            function clickText(words, maxLen) {
+              var nodes = document.querySelectorAll('div,span,a,button,li');
+              for (var i = 0; i < nodes.length; i++) {
+                var el = nodes[i];
+                var txt = (el.innerText || '').trim();
+                if (txt.length <= maxLen && words.indexOf(txt) >= 0) {
+                  var r = el.getBoundingClientRect();
+                  if (r.width > 0 && r.height > 0) { try { el.click(); return true; } catch (e) {} }
+                }
               }
-            });
-
-            document.documentElement.style.setProperty('overflow', 'hidden', 'important');
-            if (document.body) {
-              document.body.style.setProperty('overflow', 'hidden', 'important');
-              document.body.style.setProperty('background', '#fff', 'important');
+              return false;
             }
-            window.scrollTo(0, 0);
-            try { target.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+            if (!window.__misatv_scan_clicked) {
+              // 夸克/UC 桌面首页需先点「登录」才有登录框；若页面本身就是登录页则点不到、无副作用。
+              var opened = clickText(['登录', '立即登录', '登陆', '登录/注册'], 8);
+              clickText(['扫码登录', '二维码登录', '扫码', '二维码'], 8);
+              window.__misatv_scan_clicked = true;
+            }
+            // 找最大的近正方形可见 canvas/img 作为二维码，排除夸克「扫码下载」用的 #react-qrcode-logo。
+            var best = null, bestArea = 0;
+            var all = document.querySelectorAll('canvas,img');
+            for (var i = 0; i < all.length; i++) {
+              var el = all[i];
+              if (el.id === 'react-qrcode-logo') continue;
+              var r = el.getBoundingClientRect();
+              if (r.width < 70 || r.height < 70) continue;
+              var ratio = r.width / r.height;
+              if (ratio < 0.85 || ratio > 1.18) continue;
+              var area = r.width * r.height;
+              if (area > bestArea) { bestArea = area; best = el; }
+            }
+            if (best) {
+              var vw = Math.min(window.innerWidth, window.innerHeight);
+              var size = Math.min(vw * 0.72, 320);
+              best.style.setProperty('width', size + 'px', 'important');
+              best.style.setProperty('height', size + 'px', 'important');
+              best.style.setProperty('max-width', 'none', 'important');
+              best.style.setProperty('object-fit', 'contain', 'important');
+              best.style.setProperty('display', 'block', 'important');
+              best.style.setProperty('margin', '14px auto', 'important');
+              try { best.scrollIntoView({ block: 'center' }); } catch (e) {}
+            }
           } catch (e) {}
         })();
     """.trimIndent()
@@ -892,7 +850,10 @@ fun DriveLoginPage() {
     var message by remember { mutableStateOf("") }
     var manualCookie by remember { mutableStateOf("") }
     var polling by remember { mutableStateOf(true) }
-    var storageClearedFor by remember { mutableStateOf("") }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var pageLoading by remember { mutableStateOf(true) }
+    // WebViewClient 在 factory 里创建，闭包捕获的 selected 会过时；用 rememberUpdatedState 取最新值。
+    val selectedState = androidx.compose.runtime.rememberUpdatedState(selected)
     val saved = vm.repo.driveCookies()
     val loginScope = rememberCoroutineScope()
 
@@ -954,7 +915,8 @@ fun DriveLoginPage() {
                         selected = key
                         message = ""
                         polling = true
-                        storageClearedFor = ""
+                        loadError = null
+                        pageLoading = true
                         webView?.settings?.userAgentString = DESKTOP_UA
                         webView?.loadUrl(cfg.url)
                     }, label = { Text(if (saved[key].isNullOrBlank()) cfg.name else "${cfg.name}✓") })
@@ -965,46 +927,79 @@ fun DriveLoginPage() {
             InfoLine(if (vm.pendingLoginProvider == selected) "这条线路需要登录${cfg.name}：请在下方网页扫码，或粘贴 Cookie。" else "在下方官方网页扫码登录；成功后自动读取 Cookie 并注入。")
             // 内嵌官方登录页
             Surface(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 20.dp, vertical = 8.dp)) {
-                AndroidView(
-                    factory = { ctx ->
-                        android.webkit.WebView(ctx).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            // 关键：必须用桌面 UA。手机 UA 访问 pan.quark.cn/login 会被导向「下载 App」页面，
-                            // 根本没有二维码（用户截图就是这个）。桌面 UA 才会返回 PC 登录页 + 二维码。
-                            settings.userAgentString = DESKTOP_UA
-                            // 桌面版页面较宽，按概览模式缩放适配 WebView 宽度，二维码完整可见。
-                            settings.useWideViewPort = true
-                            settings.loadWithOverviewMode = true
-                            settings.builtInZoomControls = true
-                            settings.displayZoomControls = false
-                            settings.setSupportZoom(true)
-                            webViewClient = object : android.webkit.WebViewClient() {
-                                override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
-                                    polling = true
-                                    val cur = driveConfigs[selected] ?: return
-                                    // 首次加载清掉上次会话（Cookie/localStorage），确保落在扫码页而非「快捷登录」。
-                                    if (cur.isolate && storageClearedFor != selected) {
-                                        storageClearedFor = selected
-                                        view?.evaluateJavascript("try{localStorage.clear();sessionStorage.clear()}catch(e){}", null)
-                                        runCatching { android.webkit.CookieManager.getInstance().removeAllCookies(null) }
-                                        view?.reload()
-                                        return
+                Box(Modifier.fillMaxSize()) {
+                    AndroidView(
+                        factory = { ctx ->
+                            android.webkit.WebView(ctx).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                // 桌面 UA：手机 UA 访问 pan.quark.cn 会被导向「下载 App」页，不显示二维码。
+                                settings.userAgentString = DESKTOP_UA
+                                // 不做 overview 缩放——会把整页缩成一小团，看起来像空白。
+                                // 用 textZoom 适度放大文字/二维码，页面按正常宽度渲染，可横向滚动。
+                                settings.useWideViewPort = false
+                                settings.loadWithOverviewMode = false
+                                settings.textZoom = 130
+                                settings.builtInZoomControls = true
+                                settings.displayZoomControls = false
+                                settings.setSupportZoom(true)
+                                webViewClient = object : android.webkit.WebViewClient() {
+                                    override fun onPageStarted(view: android.webkit.WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                        pageLoading = true
+                                        loadError = null
                                     }
-                                    // 对齐上游：登录卡片多为 JS 异步渲染，多次延迟注入裁剪脚本。
-                                    val js = scanLoginJs(cur)
-                                    if (js.isBlank()) return
-                                    listOf(0L, 900L, 2200L, 4200L).forEach { d ->
-                                        view?.postDelayed({ view.evaluateJavascript(js, null) }, d)
+                                    override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                                        pageLoading = false
+                                        polling = true
+                                        val cur = driveConfigs[selectedState.value] ?: return
+                                        // 非破坏性脚本：只放大二维码/点扫码tab，不裁剪页面，多次注入应对异步渲染。
+                                        val js = scanLoginJs(cur)
+                                        if (js.isBlank()) return
+                                        listOf(0L, 800L, 1800L, 3200L).forEach { d ->
+                                            view?.postDelayed({ view.evaluateJavascript(js, null) }, d)
+                                        }
+                                    }
+                                    override fun onReceivedError(
+                                        view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?,
+                                        error: android.webkit.WebResourceError?
+                                    ) {
+                                        if (request?.isForMainFrame == true) {
+                                            pageLoading = false
+                                            loadError = error?.errorDescription ?: "网页加载失败，请检查网络后重试"
+                                        }
                                     }
                                 }
+                                loadUrl(cfg.url)
+                                webView = this
                             }
-                            loadUrl(cfg.url)
-                            webView = this
+                        },
+                        update = { view -> if (view.url == null) view.loadUrl(cfg.url) },
+                    )
+                    // 加载中 / 失败覆盖层：避免再次出现无提示的纯空白。
+                    if (pageLoading || loadError != null) {
+                        Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), modifier = Modifier.fillMaxSize()) {
+                            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (loadError == null) {
+                                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.height(12.dp))
+                                    Text("正在打开官方登录页…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                                } else {
+                                    Icon(Icons.Default.WarningAmber, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(38.dp))
+                                    Spacer(Modifier.height(10.dp))
+                                    Text("网页加载失败", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(loadError ?: "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                                    Spacer(Modifier.height(14.dp))
+                                    Button(onClick = {
+                                        loadError = null
+                                        pageLoading = true
+                                        webView?.reload()
+                                    }) { Text("重试") }
+                                }
+                            }
                         }
-                    },
-                    update = { view -> if (view.url == null) view.loadUrl(cfg.url) },
-                )
+                    }
+                }
             }
             // 手动 Cookie 兜底
             OutlinedTextField(manualCookie, { manualCookie = it }, label = { Text("或粘贴 ${cfg.name} Cookie") }, minLines = 2,

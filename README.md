@@ -78,7 +78,8 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- 最新版本 v46（v45 白屏根治 + 播放器左半屏滑动亮度）；APK 产物在 Actions 工件 `misatv-compose-arm64` 内（本地 APK 不入库）。
+- 最新版本 v47（网盘登录页白屏二次根治 + 播放器滑动亮度）；APK 产物在 Actions 工件 `misatv-compose-arm64` 内（本地 APK 不入库）。
+- **v47（本轮，推翻 v45 方案）：v45 补齐选择器 + hasContent 仍白屏，用户再截图依然全白。真因是「隐藏祖先链 + 逐层 flex 居中」这套隔离脚本是上游 Windows WebView2 专属，Android WebView 渲染不同会把整页裁空；叠加 overview 缩放把宽页缩成一小团。** 修复：①`scanLoginJs` 彻底改非破坏性——只隐藏广告 banner、点一次「登录→扫码登录」tab、放大最大近正方形 canvas/img 作二维码（排除夸克下载二维码 `#react-qrcode-logo`）、scrollIntoView；**绝不 display:none 祖先/flex 居中**；②WebView 去掉 `useWideViewPort/loadWithOverviewMode`（改 `textZoom=130` 正常布局），去掉首次清 Cookie + reload（白屏+误清登录态元凶）；③加 `onPageStarted/onReceivedError` + 加载中/失败覆盖层 + 重试按钮，杜绝无提示白屏；④`rememberUpdatedState(selected)` 修 WebViewClient 闭包捕获过时站点。**教训：Android WebView 不要再移植上游那套祖先链裁剪隔离，会白屏；用非破坏式放大即可。**
 - **v46（本轮）：播放器增加滑动亮度。左半屏上下滑调亮度、右半屏上下滑调音量（HUD 也按左右分置，位置与手势分区一致）。亮度实现用当前 Activity window 的 `screenBrightness`（0.05~1），只作用于本应用窗口、不写系统设置；进入播放器时读当前窗口/系统亮度作初值，离开播放器 `onDispose` 恢复 `BRIGHTNESS_OVERRIDE_NONE` 跟随系统，避免其它页面变暗。点播 PlayerPage 与直播 LivePlayerPage 均已覆盖。**
 - **v45（本轮）：网盘登录页 WebView 全白根因——桌面 UA 访问 `pan.quark.cn/login` 会 302 到首页，登录卡片 `.first-screen .right` 在服务端 HTML 里是空 `<div>`（JS 异步注入），v43 的隔离脚本命中这个空容器后把其它兄弟节点全部 `display:none`，整页变白。修复：①补齐上游第三个兜底选择器 `#登录账号`（=`.first-screen` 本体，含营销/登录结构）；②隔离脚本加 `hasContent()` 校验——候选无可见尺寸(≥40px)且无文本/表单/二维码节点时跳过，不裁空容器；③加 `window.__misatv_isolated` 防多次注入叠加裁剪。注意 `scanLoginJs` 选择器/脚本要与上游 `drive_web_login_dialog.dart` 的三个选择器保持一致，不要只照搬前两个。**
 - v44（上一轮）：首页顶部放大镜改为内联展开搜索框（图标变 X 关闭、placeholder「搜索「站点名」」、回车触发搜索，不再跳二级页）。
