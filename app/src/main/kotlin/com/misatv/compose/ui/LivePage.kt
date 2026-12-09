@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,7 +42,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.misatv.compose.data.DemoCatalog
 import com.misatv.compose.data.LiveChannel
 
 /**
@@ -51,7 +51,8 @@ import com.misatv.compose.data.LiveChannel
 @Composable
 fun LivePage(vm: AppViewModel) {
     val actions = LocalAppActions.current
-    val channels = remember { DemoCatalog.channels() }
+    LaunchedEffect(Unit) { vm.loadLiveChannels() }
+    val channels = vm.liveChannels
     val groupScroll = rememberScrollState()
     val groupNames = listOf("全部") + channels.map { it.group }.distinct()
     val shown = if (vm.liveGroup == "全部") channels else channels.filter { it.group == vm.liveGroup }
@@ -62,9 +63,9 @@ fun LivePage(vm: AppViewModel) {
             Column(Modifier.weight(1f)) {
                 Text("直播", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
                 Spacer(Modifier.height(3.dp))
-                Text("1 条线路 · ${channels.groupBy { it.group }.size} 个分组", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                Text("${vm.repo.liveSources.value.size} 条线路 · ${channels.groupBy { it.group }.size} 个分组", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
             }
-            IconButton(onClick = { vm.liveGroup = "全部" }) { Icon(Icons.Default.Refresh, "刷新") }
+            IconButton(onClick = { vm.liveGroup = "全部"; vm.loadLiveChannels(force = true) }) { Icon(Icons.Default.Refresh, "刷新") }
         }
         // 线路 Chips
         Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, bottom = 10.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -73,6 +74,22 @@ fun LivePage(vm: AppViewModel) {
             }
         }
         // 主体：分组 + 网格
+        if (channels.isEmpty()) {
+            Box(Modifier.fillMaxSize().weight(1f)) {
+                if (vm.liveLoading) {
+                    LoadingBox("正在读取订阅里的直播源…")
+                } else {
+                    EmptyState(
+                        icon = Icons.Default.LiveTv,
+                        title = "暂无直播频道",
+                        subtitle = vm.liveError.ifBlank { "请先导入包含 lives/live 的 TVBox 订阅，再点右上角刷新" },
+                        action = "刷新直播源",
+                        onAction = { vm.loadLiveChannels(force = true) },
+                    )
+                }
+            }
+            return@Column
+        }
         Row(Modifier.fillMaxSize().padding(horizontal = 28.dp)) {
             Column(
                 Modifier

@@ -830,9 +830,52 @@ fun LivePlayerPage(vm: AppViewModel) {
     var volumeHudVisible by remember { mutableStateOf(false) }
     var fit by remember { mutableIntStateOf(vm.repo.prefs.playerFit) }
     var showInfo by remember { mutableStateOf(false) }
+    var playError by remember { mutableStateOf<String?>(null) }
+
+    // 直播页同样一进入就横屏全屏，并隐藏三键栏；退出时恢复竖屏与系统栏。
+    LaunchedEffect(Unit) {
+        runCatching {
+            (context as? Activity)?.let { act ->
+                act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                val w = act.window
+                val p = w.attributes
+                p.flags = p.flags or WindowManager.LayoutParams.FLAG_FULLSCREEN
+                w.attributes = p
+                WindowCompat.getInsetsController(w, w.decorView)?.let { c ->
+                    c.hide(WindowInsetsCompat.Type.systemBars())
+                    c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
+            }
+        }.onFailure { com.misatv.compose.RuntimeLog.warn("Live", "自动横屏失败: ${it.message}") }
+    }
+    DisposableEffect(Unit) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                playError = error.message ?: "直播流播放失败"
+                com.misatv.compose.RuntimeLog.warn("Live", "播放失败: ${error.message}")
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            runCatching {
+                (context as? Activity)?.let { act ->
+                    act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
+                    val p = act.window.attributes
+                    p.flags = p.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN.inv()
+                    act.window.attributes = p
+                    WindowCompat.getInsetsController(act.window, act.window.decorView)?.show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+    }
 
     LaunchedEffect(channel) {
-        if (channel != null && !channel.url.startsWith("demo://")) PlayerHub.play(context, channel.url, channel.name, "直播")
+        if (channel != null) {
+            playError = null
+            com.misatv.compose.RuntimeLog.log("Live", "播放频道 name=${channel.name} url=${channel.url.take(160)}")
+            PlayerHub.play(context, channel.url, channel.name, "直播")
+        }
     }
     LaunchedEffect(volumeHudVisible) {
         if (volumeHudVisible) { delay(1400); volumeHudVisible = false }
@@ -904,6 +947,24 @@ fun LivePlayerPage(vm: AppViewModel) {
                     Text("直播", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.W600)
                     Spacer(Modifier.weight(1f))
                     Text("实时", color = Color.White.copy(alpha = 0.42f), fontSize = 11.sp)
+                }
+            }
+        }
+
+        if (playError != null) {
+            Surface(color = Color(0xCC000000), shape = RoundedCornerShape(16.dp), modifier = Modifier.align(Alignment.Center).padding(24.dp)) {
+                Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("直播播放失败", color = Color.White, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(playError.orEmpty(), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TextButton(onClick = {
+                            playError = null
+                            channel?.let { PlayerHub.play(context, it.url, it.name, "直播") }
+                        }) { Text("重试", color = Color.White) }
+                        TextButton(onClick = { actions.back() }) { Text("返回", color = Color.White) }
+                    }
                 }
             }
         }

@@ -27,6 +27,9 @@ class Repository private constructor(context: Context) {
     private val _sites = MutableStateFlow(emptyList<SiteConfig>())
     val sites: StateFlow<List<SiteConfig>> = _sites.asStateFlow()
 
+    private val _liveSources = MutableStateFlow(emptyList<LiveSource>())
+    val liveSources: StateFlow<List<LiveSource>> = _liveSources.asStateFlow()
+
     private val _spiderState = MutableStateFlow(SpiderStateInfo())
     val spiderState: StateFlow<SpiderStateInfo> = _spiderState.asStateFlow()
 
@@ -42,6 +45,9 @@ class Repository private constructor(context: Context) {
     init {
         _sites.value = runCatching {
             AppJson.parseToJsonElement(prefs.sitesJson).jsonArray.map { parseSite(it.jsonObject) }
+        }.getOrDefault(emptyList())
+        _liveSources.value = runCatching {
+            AppJson.parseToJsonElement(prefs.liveSourcesJson).jsonArray.map { parseLiveSource(it.jsonObject) }
         }.getOrDefault(emptyList())
         _history.value = runCatching {
             AppJson.parseToJsonElement(prefs.historyJson).jsonArray.mapNotNull { parseHistory(it.jsonObject) }
@@ -74,6 +80,12 @@ class Repository private constructor(context: Context) {
         spider = o["spider"]?.jsonPrimitive?.content.orEmpty(),
     )
 
+    private fun parseLiveSource(o: JsonObject) = LiveSource(
+        name = o["name"]?.jsonPrimitive?.content.orEmpty(),
+        url = (o["url"]?.jsonPrimitive?.content ?: o["api"]?.jsonPrimitive?.content).orEmpty(),
+        ua = o["ua"]?.jsonPrimitive?.content.orEmpty(),
+    )
+
     private fun parseHistory(o: JsonObject): HistoryItem? {
         val vod = runCatching { AppJson.decodeFromJsonElement(Vod.serializer(), o["vod"] ?: return null) }.getOrNull() ?: return null
         return HistoryItem(
@@ -88,6 +100,36 @@ class Repository private constructor(context: Context) {
     fun saveSites(list: List<SiteConfig>) {
         _sites.value = list
         prefs.sitesJson = AppJson.encodeToString(list)
+    }
+
+    private fun saveLiveSources(list: List<LiveSource>) {
+        _liveSources.value = list
+        prefs.liveSourcesJson = AppJson.encodeToString(list)
+    }
+
+    /**
+     * 把订阅里的 m3u / TXT 直播源解析成频道列表。
+     * 每个源单独容错：某个源失效不影响其他源。
+     */
+    suspend fun loadLiveChannels(): Result<List<LiveChannel>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val sources = _liveSources.value
+            if (sources.isEmpty()) return@runCatching emptyList()
+            val out = mutableListOf<LiveChannel>()
+            sources.forEachIndexed { index, source ->
+                runCatching {
+                    val headers = if (source.ua.isNotBlank()) mapOf("User-Agent" to source.ua) else emptyMap()
+                    val text = Net.get(source.url.trim(), headers)
+                    val label = source.name.ifBlank { "线路${index + 1}" }
+                    val parsed = parseLiveList(text, label)
+                    RuntimeLog.log("Live", "直播源加载成功 name=$label count=${parsed.size}")
+                    out.addAll(parsed)
+                }.onFailure {
+                    RuntimeLog.log("Live", "直播源加载失败 name=${source.name} url=${source.url.take(80)} err=${it.message}")
+                }
+            }
+            out.distinctBy { Triple(it.group, it.name, it.url) }
+        }
     }
 
     // ── 网盘登录凭据 ───────────────────────────────────────────────────
@@ -127,6 +169,15 @@ class Repository private constructor(context: Context) {
                 runCatching { parseSite(el.jsonObject) }.getOrNull()?.takeIf { it.key.isNotBlank() }
             }
             saveSites(parsed)
+            // 订阅里的 lives/live 是直播源（m3u/TXT），直播页要用它加载真实频道。
+            val liveArr: JsonArray = root["lives"]?.jsonArray
+                ?: root["live"]?.jsonArray
+                ?: JsonArray(emptyList())
+            val liveParsed = liveArr.mapNotNull { el ->
+                runCatching { parseLiveSource(el.jsonObject) }.getOrNull()?.takeIf { it.url.isNotBlank() }
+            }
+            saveLiveSources(liveParsed)
+            RuntimeLog.log("Live", "导入订阅直播源 count=${liveParsed.size}")
             prefs.subscriptionUrl = cleanUrl
             // TVBox 订阅常在顶层放全局 spider/jar（加固壳 JAR 地址），站点自身 api 只是 csp_ 类名。
             // 优先用站点自己的 token；否则回退到订阅顶层的 spider/jar，否则从 api 里的 csp_ 类名推断。

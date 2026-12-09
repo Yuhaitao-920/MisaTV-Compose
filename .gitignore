@@ -8,3 +8,4 @@
 .externalNativeBuild
 .cxx
 *.apk
+/release/

@@ -70,7 +70,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var detailLoading: Boolean by mutableStateOf(false)
 
     var liveGroup: String by mutableStateOf("全部")
+    /** 订阅 lives/live 解析出的真实频道；不再使用 demo:// 假数据。 */
+    var liveChannels: List<LiveChannel> by mutableStateOf(emptyList())
+    var liveLoading: Boolean by mutableStateOf(false)
+    var liveError: String by mutableStateOf("")
     var liveChannel: LiveChannel? by mutableStateOf(null)
+
+    fun loadLiveChannels(force: Boolean = false) {
+        if (liveLoading || (liveChannels.isNotEmpty() && !force)) return
+        liveLoading = true
+        liveError = ""
+        viewModelScope.launch {
+            repo.loadLiveChannels()
+                .onSuccess { channels ->
+                    liveChannels = channels
+                    if (channels.isEmpty()) liveError = "订阅里没有直播源，请先导入包含 lives/live 的订阅"
+                }
+                .onFailure { liveError = "直播源加载失败：${it.message}" }
+            liveLoading = false
+        }
+    }
     var currentEpisode: Episode? by mutableStateOf(null)
     var pendingSearch: String? by mutableStateOf(null)
     /** 取链时发现需要登录的网盘 provider（如 quark），由播放页设置、登录页消费。 */

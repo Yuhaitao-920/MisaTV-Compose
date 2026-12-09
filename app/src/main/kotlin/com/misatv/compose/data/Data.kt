@@ -88,6 +88,58 @@ data class LiveChannel(
     val epg: String = "",
 )
 
+/** 订阅顶层 lives/live 列表里的一个直播源（通常是 m3u 播放列表地址）。 */
+@Serializable
+data class LiveSource(
+    val name: String = "",
+    val url: String = "",
+    val ua: String = "",
+)
+
+/** 解析 m3u / TVBox「频道名,地址」文本为可播放频道。 */
+fun parseLiveList(text: String, sourceName: String = ""): List<LiveChannel> {
+    val lines = text.lineSequence().map { it.trim().trimStart('\uFEFF') }.filter { it.isNotEmpty() }.toList()
+    val out = mutableListOf<LiveChannel>()
+    var pendingName = ""
+    var pendingGroup = ""
+    var pendingLogo = ""
+    var pendingEpg = ""
+    fun attribute(info: String, key: String): String {
+        val regex = Regex("$key=\"([^\"]*)\"", RegexOption.IGNORE_CASE)
+        return regex.find(info)?.groupValues?.getOrNull(1).orEmpty()
+    }
+    for (line in lines) {
+        if (line.startsWith("#EXTINF", true)) {
+            val comma = line.indexOf(',')
+            pendingName = if (comma >= 0) line.substring(comma + 1).trim() else ""
+            pendingGroup = attribute(line, "group-title").ifBlank { "默认" }
+            pendingLogo = attribute(line, "tvg-logo")
+            pendingEpg = attribute(line, "tvg-name")
+            continue
+        }
+        if (line.startsWith("#")) continue
+        val (name, url) = if (line.contains(',')) {
+            val parts = line.split(',', limit = 2)
+            parts[0].trim() to parts[1].trim()
+        } else if (pendingName.isNotBlank()) {
+            pendingName to line
+        } else {
+            "" to line
+        }
+        if (!url.startsWith("http", true) && !url.startsWith("rtmp", true) && !url.startsWith("rtsp", true)) continue
+        val finalName = name.ifBlank { pendingName.ifBlank { url.substringAfterLast('/').take(24) } }
+        out += LiveChannel(
+            name = finalName,
+            url = url,
+            group = if (sourceName.isNotBlank()) "$sourceName · $pendingGroup" else pendingGroup,
+            logo = pendingLogo,
+            epg = pendingEpg,
+        )
+        pendingName = ""; pendingGroup = "默认"; pendingLogo = ""; pendingEpg = ""
+    }
+    return out
+}
+
 @Serializable
 data class HistoryItem(
     val vod: Vod,
@@ -278,6 +330,11 @@ class Prefs(context: Context) {
     var sitesJson: String
         get() = sp.getString("sites_json", "").orEmpty()
         set(value) = sp.edit().putString("sites_json", value).apply()
+
+    /** 订阅里自带的直播源（lives/live），用于直播页加载真实频道。 */
+    var liveSourcesJson: String
+        get() = sp.getString("live_sources_json", "[]").orEmpty()
+        set(value) = sp.edit().putString("live_sources_json", value).apply()
 
     var favoritesJson: String
         get() = sp.getString("favorites_json", "[]").orEmpty()
