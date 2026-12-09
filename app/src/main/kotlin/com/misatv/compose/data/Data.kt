@@ -280,6 +280,11 @@ class Prefs(context: Context) {
     var driveCookie: String
         get() = sp.getString("drive_cookie", "").orEmpty()
         set(value) = sp.edit().putString("drive_cookie", value).apply()
+
+    /// 最近搜索词（JSON 数组，最多 12 条），1:1 对应上游 searchHistory。
+    var searchHistoryJson: String
+        get() = sp.getString("search_history_json", "[]").orEmpty()
+        set(value) = sp.edit().putString("search_history_json", value).apply()
 }
 
 /** Small HTTP helper with cleartext support for user-provided subscriptions. */
