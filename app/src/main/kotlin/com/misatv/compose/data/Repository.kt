@@ -8,8 +8,6 @@ import com.misatv.compose.spider.SpiderContext
 import com.misatv.compose.spider.SpiderManager
 import com.misatv.compose.spider.SpiderStateInfo
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -226,23 +224,12 @@ class Repository private constructor(context: Context) {
      * 用持久化的 artifact（缓存命中则无需重新下载）自动 prepare，
      * 让加固壳站点无需用户每次手动点"加载 JAR"。
      */
-    /** 加固壳解包互斥：native Init.init 不能并发，多个入口共享同一次准备结果。 */
-    private val spiderPrepareMutex = Mutex()
-
     suspend fun ensureSpider(): SpiderStateInfo? = withContext(Dispatchers.IO) {
         if (!prefs.remoteSpider || spiderReady()) return@withContext null
         if (spider.shellAutoLoadBlocked()) {
             RuntimeLog.warn("Spider", "上次加固壳 native 解包导致闪退，已暂停自动恢复；请在设置 → Spider 手动重试")
             return@withContext null
         }
-        val result: SpiderStateInfo? = spiderPrepareMutex.withLock {
-            // 排队期间别的入口可能已完成解包，直接复用，避免第二次 System.load。
-            if (spiderReady()) null else ensureSpiderLocked()
-        }
-        return@withContext result
-    }
-
-    private suspend fun ensureSpiderLocked(): SpiderStateInfo? {
         var token = prefs.spiderArtifact
         // 旧版本导入时未持久化 artifact：用已保存的订阅 URL 重新解析一次顶层 JAR。
         if (token.isBlank() && prefs.subscriptionUrl.isNotBlank()) {
@@ -257,7 +244,7 @@ class Repository private constructor(context: Context) {
                 if (token.isNotBlank()) prefs.spiderArtifact = token
             }
         }
-        if (token.isBlank()) return null
+        if (token.isBlank()) return@withContext null
         runCatching { prepareSpider(token) }.getOrNull()
     }
 
