@@ -73,9 +73,15 @@ class SpiderManager(
 
     /**
      * 上次冷启动加载加固壳是否留下了未清除的崩溃标记。
-     * 关键：只屏蔽「一次」启动。若永久屏蔽，用户重开 App 会一直停在 idle
-     * 且首页报错，必须手动去设置点加载——这是 v22 的体验问题。
-     * 策略：崩溃标记 -> 本次启动屏蔽并把标记改写为 blocked -> 下次启动自动重试。
+     *
+     * v25 关键修正：native 解包在这台设备上是「高概率」崩溃（同一份 jar 有时 16s
+     * 成功、有时 8s 崩）。v23/v24 的「单次屏蔽后自动重试」会形成
+     *   自动加载 -> native 崩溃 -> 重启 -> 自动加载 -> 再崩
+     * 的闪退死循环。改为按崩溃次数递增的退避：
+     *   loading 残留 -> 计数+1、屏蔽本次、写 blocked(N)
+     *   blocked(N)   -> N>=2 时继续屏蔽（不再自动重试），N<2 放行一次
+     * 用户手动点「加载」/「重试」才清计数重新尝试，主动权交给用户，App 绝不再
+     * 自己反复把进程打挂。
      */
     fun shellAutoLoadBlocked(): Boolean {
         if (shellBlockChecked) return shellBlockedThisLaunch
@@ -86,16 +92,27 @@ class SpiderManager(
             return false
         }
         val value = runCatching { marker.readText().trim() }.getOrDefault("")
-        shellBlockedThisLaunch = if (value == "blocked") {
-            // 上一次已因崩溃屏蔽过一次，这次给用户一次自动恢复机会。
-            runCatching { marker.delete() }
-            false
-        } else {
-            // 首次发现 native 崩溃残留：清掉上次崩溃时可能半写的 so/dexopt 缓存，
-            // 本次跳过自动解包并记下已屏蔽；下次启动会是全新解压而不是复用脏文件。
-            clearNativeCache()
-            runCatching { marker.writeText("blocked\n") }
-            true
+        // 标记格式："loading:N"（上次 prepare 未走完=native 崩溃残留）或 "blocked:N"（已屏蔽）。
+        val crashes = value.substringAfter(':').toIntOrNull() ?: 1
+        val wasBlocked = value.startsWith("blocked")
+        shellBlockedThisLaunch = when {
+            !wasBlocked -> {
+                // 首次发现 native 崩溃残留：清缓存、屏蔽本次，改写成 blocked:N。
+                clearNativeCache()
+                RuntimeLog.warn("Spider", "检测到加固壳 native 崩溃残留（第 $crashes 次），本次跳过自动加载")
+                runCatching { marker.writeText("blocked:$crashes\n") }
+                true
+            }
+            crashes >= AUTO_LOAD_MAX_CRASHES -> {
+                // 连续崩溃已达上限：持续屏蔽，彻底切断「崩溃→重启→自动加载」死循环。
+                RuntimeLog.warn("Spider", "加固壳已连续崩溃 $crashes 次（≥$AUTO_LOAD_MAX_CRASHES），停止自动加载；显示缓存，请手动重试或换源")
+                true
+            }
+            else -> {
+                // 未达上限：给一次自动重试机会，删标记让它重新走 loading:N+1 计数。
+                runCatching { marker.delete() }
+                false
+            }
         }
         return shellBlockedThisLaunch
     }
@@ -123,7 +140,10 @@ class SpiderManager(
 
     private fun markShellLoading() {
         runCatching {
-            shellPendingMarker.writeText("loading at ${System.currentTimeMillis()}\n")
+            // 读取上一次崩溃计数并 +1：本次若正常完成会被 clear 删除归零；
+            // 若在 native 阶段崩溃，这个递增计数会残留，供 shellAutoLoadBlocked 退避判断。
+            val prev = runCatching { shellPendingMarker.readText().trim().substringAfter(':').toIntOrNull() }.getOrNull() ?: 0
+            shellPendingMarker.writeText("loading:${prev + 1}\n")
         }
     }
 
@@ -705,6 +725,12 @@ class SpiderManager(
 
     companion object {
         private const val SHELL_INIT_CLASS = "com.github.catvod.spider.Init"
+
+        /**
+         * 连续 native 崩溃达到该次数后停止自动加载，切断闪退循环（用户手动不受限）。
+         * 该设备 native 崩溃高概率，自动重试=又一次闪退体验，故崩一次即停、交给用户。
+         */
+        private const val AUTO_LOAD_MAX_CRASHES = 1
 
         const val STATUS_IDLE = "idle"
         const val STATUS_DOWNLOADING = "downloading"
