@@ -94,6 +94,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun switchSite(next: SiteConfig?) {
+        com.misatv.compose.RuntimeLog.log("Site", "切换站点 -> ${next?.displayName ?: "无"} api=${next?.api?.take(80) ?: "-"}")
         site = next
         category = "推荐"
         page = 1

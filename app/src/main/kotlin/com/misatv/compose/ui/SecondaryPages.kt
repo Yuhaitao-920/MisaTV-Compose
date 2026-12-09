@@ -587,13 +587,54 @@ fun ContentFilterPage() {
 fun LogsPage() {
     val vm = LocalAppActions.current.vm
     val spider by vm.repo.spiderState.collectAsState()
+    var logText by remember { mutableStateOf(com.misatv.compose.RuntimeLog.readRecent()) }
+    var showClearConfirm by remember { mutableStateOf(false) }
+    val files = com.misatv.compose.RuntimeLog.logFiles()
     SubPage("运行日志") {
         LazyColumn(Modifier.fillMaxSize()) {
-            item { PageTitle("运行日志", "本机诊断信息") }
+            item { PageTitle("运行日志", "按天记录 · 自动保留 15 天") }
             item { SettingRow(Icons.Filled.FilterList, "Spider 加载状态", spider.status) {} }
             item { SettingRow(Icons.Filled.Cloud, "当前站点", vm.site?.displayName ?: "未选择") {} }
-            item { InfoLine("如遇到播放或订阅问题，请记录出错时的操作与站点名称。") }
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("日志文件：${files.size} 个", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { logText = com.misatv.compose.RuntimeLog.readRecent() }) { Text("刷新") }
+                    TextButton(onClick = { showClearConfirm = true }) { Text("清空") }
+                }
+            }
+            item {
+                InfoLine("日志保存在本机，只保留最近 15 天；反馈问题时可截图或复制错误行。")
+            }
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        logText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
+            }
         }
+    }
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("清空运行日志") },
+            text = { Text("将删除本机所有运行日志文件，此操作不可恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    com.misatv.compose.RuntimeLog.clear()
+                    logText = com.misatv.compose.RuntimeLog.readRecent()
+                    showClearConfirm = false
+                }) { Text("清空") }
+            },
+            dismissButton = { TextButton(onClick = { showClearConfirm = false }) { Text("取消") } },
+        )
     }
 }
 

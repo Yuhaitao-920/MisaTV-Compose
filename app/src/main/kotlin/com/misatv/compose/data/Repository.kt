@@ -1,6 +1,7 @@
 package com.misatv.compose.data
 
 import android.content.Context
+import com.misatv.compose.RuntimeLog
 import com.misatv.compose.spider.SpiderArtifactInfo
 import com.misatv.compose.spider.SpiderCallResult
 import com.misatv.compose.spider.SpiderContext
@@ -210,6 +211,7 @@ class Repository private constructor(context: Context) {
         }
         // 没有可用数据：抛出带诊断信息的错误，让 UI 显示"加载失败/重试"，而不是假装成功显示演示数据。
         val st = spider.getState()
+        RuntimeLog.warn("Home", "加载失败 site=${site.name} api=${site.api.take(80)} category=$category spiderErr=${spiderError?.take(160) ?: "-"} jarStatus=${st.status} jarErr=${st.errorMessage?.take(160) ?: "-"}")
         throw IllegalStateException(
             buildString {
                 append("站点「${site.name}」没有返回内容")

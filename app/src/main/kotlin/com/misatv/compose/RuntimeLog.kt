@@ -1,0 +1,143 @@
+package com.misatv.compose
+
+import android.content.Context
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Locale
+
+/**
+ * 按天写入的运行日志。
+ *
+ * - 每天一个文件：filesDir/runtime_logs/log-yyyy-MM-dd.txt
+ * - 只保留最近 15 天，启动与每次写入时清理更旧的文件。
+ * - 记录 Spider 加载、站点切换、错误链等关键诊断信息，便于定位"加载失败"。
+ * - 所有写入串行化，异常一律吞掉，绝不影响主流程。
+ */
+object RuntimeLog {
+    private const val RETENTION_DAYS = 15
+    private val lock = Any()
+    private val dayFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    private val timeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+
+    @Volatile
+    private var dir: File? = null
+
+    fun init(context: Context) {
+        synchronized(lock) {
+            try {
+                val d = File(context.applicationContext.filesDir, "runtime_logs")
+                if (!d.exists()) d.mkdirs()
+                dir = d
+                purge()
+                log("RuntimeLog", "===== 应用启动，运行日志目录：${d.absolutePath} =====")
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun log(tag: String, message: String) = write("I", tag, message, null)
+
+    fun warn(tag: String, message: String) = write("W", tag, message, null)
+
+    fun error(tag: String, message: String, throwable: Throwable? = null) = write("E", tag, message, throwable)
+
+    private fun write(level: String, tag: String, message: String, throwable: Throwable?) {
+        synchronized(lock) {
+            val d = dir ?: return
+            try {
+                val now = System.currentTimeMillis()
+                val day = dayFormat.format(java.util.Date(now))
+                val file = File(d, "log-$day.txt")
+                val sb = StringBuilder()
+                sb.append(timeFormat.format(java.util.Date(now)))
+                    .append(" [").append(level).append("/").append(tag).append("] ")
+                    .append(message).append('\n')
+                if (throwable != null) {
+                    sb.append(errorChain(throwable)).append('\n')
+                }
+                file.appendText(sb.toString())
+                // 跨天或周期性清理，保证 15 天保留策略。
+                purge(now)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun errorChain(t: Throwable): String {
+        val parts = mutableListOf<String>()
+        var cur: Throwable? = t
+        var hops = 0
+        while (cur != null && hops++ < 8) {
+            val msg = cur.message
+            parts.add(cur.javaClass.name + if (msg.isNullOrEmpty()) "" else ": $msg")
+            val stack = cur.stackTrace.firstOrNull()
+            if (stack != null) parts.add("    at $stack")
+            cur = cur.cause
+        }
+        return parts.joinToString("\n")
+    }
+
+    private fun purge(now: Long = System.currentTimeMillis()) {
+        val d = dir ?: return
+        try {
+            val cutoff = now - RETENTION_DAYS * 24L * 60L * 60L * 1000L
+            d.listFiles()?.forEach { file ->
+                if (!file.name.startsWith("log-") || !file.name.endsWith(".txt")) return@forEach
+                val datePart = file.name.removePrefix("log-").removeSuffix(".txt")
+                val stamp = try { dayFormat.parse(datePart)?.time ?: Long.MAX_VALUE } catch (_: Throwable) { Long.MAX_VALUE }
+                // 无法解析文件名的一律保留，避免误删。
+                if (stamp != Long.MAX_VALUE && stamp < cutoff) {
+                    file.setWritable(true)
+                    runCatching { file.delete() }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 返回按天倒序拼接的最近日志文本，供 UI 展示。 */
+    fun readRecent(maxBytes: Int = 24000): String {
+        val d = dir ?: return "（运行日志未初始化）"
+        return synchronized(lock) {
+            try {
+                val files = d.listFiles()
+                    ?.filter { it.name.startsWith("log-") && it.name.endsWith(".txt") }
+                    ?.sortedByDescending { it.name }
+                    ?: emptyList()
+                val sb = StringBuilder()
+                for (file in files) {
+                    val chunk = "──────── ${file.name} ────────\n" + file.readText(Charsets.UTF_8) + "\n"
+                    if (sb.length + chunk.length > maxBytes) break
+                    sb.append(chunk)
+                }
+                if (sb.isEmpty()) "（暂无运行日志）" else sb.toString()
+            } catch (e: Throwable) {
+                "（读取运行日志失败：${e.message}）"
+            }
+        }
+    }
+
+    fun logFiles(): List<String> {
+        val d = dir ?: return emptyList()
+        return synchronized(lock) {
+            runCatching {
+                d.listFiles()?.filter { it.name.startsWith("log-") && it.name.endsWith(".txt") }
+                    ?.sortedByDescending { it.name }?.map { it.name } ?: emptyList()
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    fun clear() {
+        val d = dir ?: return
+        synchronized(lock) {
+            runCatching {
+                d.listFiles()?.forEach { file ->
+                    if (file.name.startsWith("log-") && file.name.endsWith(".txt")) {
+                        file.setWritable(true)
+                        file.delete()
+                    }
+                }
+            }
+        }
+    }
+}

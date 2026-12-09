@@ -2,6 +2,7 @@ package com.misatv.compose.spider
 
 import android.app.Application
 import android.content.Context
+import com.misatv.compose.RuntimeLog
 import java.io.File
 import java.lang.reflect.Modifier
 
@@ -74,9 +75,11 @@ class SpiderManager(
             val artifact = SpiderArtifact.parse(info.token)
             if (artifact == null || artifact.url.isEmpty()) {
                 state = state.copy(status = STATUS_FAILED, errorMessage = "spider 地址无效")
+                RuntimeLog.warn("Spider", "prepare: spider 地址无效 token=${info.token.take(120)}")
                 return state
             }
             lastArtifact = artifact
+            RuntimeLog.log("Spider", "prepare 开始 url=${artifact.url.take(160)} md5=${artifact.md5 ?: "-"} name=${artifact.name ?: "-"}")
 
             try {
                 // MD5 unchanged && loader already created -> reuse, no download.
@@ -115,6 +118,7 @@ class SpiderManager(
                 val optimizedDir = File(context.applicationContext.cacheDir, "spider_dex").apply { mkdirs() }
 
                 val isShell = runCatching { ZipFileProbe.hasClass(file, SHELL_INIT_CLASS) }.getOrDefault(false)
+                RuntimeLog.log("Spider", "JAR 就绪 file=${file.name} size=${file.length()} isShell=$isShell md5actual=${cache.md5(file)}")
                 // 与上游 SpiderHostPlugin 对齐：把 assets 目录作为 native library 搜索路径。
                 // WexGuard 的 Init.init -> DexNative.<clinit> 会 System.load 解出的 so，
                 // 部分 ROM 上仅靠 TCCL + getResourceAsStream 不够，必须能按库名找到文件。
@@ -152,6 +156,7 @@ class SpiderManager(
                 currentMd5 = artifact.md5
                 // Non-shell jars resolved eagerly; shell guards are created per site.
                 instance = if (!isShell) instantiate(newLoader, artifact, file) else null
+                RuntimeLog.log("Spider", "prepare 成功 isShell=$isShell")
                 state = state.copy(
                     status = STATUS_READY,
                     errorMessage = null,
@@ -161,6 +166,7 @@ class SpiderManager(
             } catch (e: Throwable) {
                 releaseLoader()
                 val message = errorChain(e)
+                RuntimeLog.error("Spider", "prepare 失败", e)
                 state = state.copy(status = STATUS_FAILED, errorMessage = message)
                 return state
             }
@@ -267,23 +273,45 @@ class SpiderManager(
             }
             if (disabled) return errorResult("Spider 源已被禁用")
             val activeLoader = loader ?: return errorResult("Spider 尚未加载")
+            RuntimeLog.log("Spider", "call method=$method api=${siteContext.api.orEmpty().take(120)} tid=${extra["tid"]} page=${extra["page"]} shellReady=$shellReady")
 
             // Resolve the spider for this site.
             val target: Any
             val guardClass: Class<*>
             if (shellReady) {
                 val apiRaw = siteContext.api.orEmpty()
-                val className = apiRaw.removePrefix("csp_").trim()
-                if (className.isEmpty()) return errorResult("站点缺少 spider 类名(api)")
+                val bare = apiRaw.removePrefix("csp_").trim()
+                if (bare.isEmpty()) return errorResult("站点缺少 spider 类名(api)")
+                // 关键：加固壳 DEX 里的 stub 类全名是 com.github.catvod.spider.XxxGuard，
+                // 订阅 api 只写 csp_XxxGuard。DexClassLoader 不会解析简单类名，
+                // 直接 Class.forName("NewDouBanGuard") 必然 ClassNotFoundException。
+                // 必须补全 com.github.catvod.spider. 包名（TVBox/猫影视通用契约）。
+                val classCandidates = buildList {
+                    if (bare.contains('.')) add(bare)          // api 已经是全限定名
+                    add("com.github.catvod.spider.$bare")      // 标准 TVBox 包
+                    add(bare)                                   // 兜底：默认包
+                }.distinct()
                 // 壳 stub 的构造函数会调用 Init.getSpider(类名) 拿真实实现，解包失败时
                 // native 层直接抛 RuntimeException(类名)（例如 "NewDouBanGuard"）。
                 // 这里必须兜住，否则裸异常会冒到 UI 上，只剩一个莫名其妙的类名。
                 val holder = try {
-                    guards.getOrPut(className) {
+                    guards.getOrPut(bare) {
                         val prevTccl = Thread.currentThread().contextClassLoader
                         Thread.currentThread().contextClassLoader = activeLoader
                         try {
-                            val clazz = Class.forName(className, true, activeLoader)
+                            var resolved: Class<*>? = null
+                            var firstError: Throwable? = null
+                            for (candidate in classCandidates) {
+                                try {
+                                    // loadClass 不触发初始化，避免候选试探时执行 stub 的 <clinit>。
+                                    resolved = activeLoader.loadClass(candidate)
+                                    break
+                                } catch (e: Throwable) {
+                                    if (firstError == null) firstError = e
+                                }
+                            }
+                            val clazz = resolved ?: throw (firstError ?: ClassNotFoundException(bare))
+                            RuntimeLog.log("Spider", "已解析 Guard 类 api=$apiRaw -> ${clazz.name}")
                             val obj = clazz.getDeclaredConstructor().newInstance()
                             // init(Context, ext) — shell spiders read cookies from ext.
                             try {
@@ -310,7 +338,8 @@ class SpiderManager(
                         }
                     }
                 } catch (e: Throwable) {
-                    guards.remove(className)
+                    guards.remove(bare)
+                    RuntimeLog.error("Spider", "Guard 实例化/调用失败 api=$apiRaw", e)
                     return SpiderCallResult(data = null, errorMessage = errorChain(e))
                 }
                 target = holder.instance
@@ -326,8 +355,11 @@ class SpiderManager(
             val prevTccl = Thread.currentThread().contextClassLoader
             Thread.currentThread().contextClassLoader = activeLoader
             try {
-                return dispatch(guardClass, target, method, params)
+                val result = dispatch(guardClass, target, method, params)
+                RuntimeLog.log("Spider", "call 结果 method=$method class=${guardClass.name} dataLen=${result.data?.length ?: -1} error=${result.errorMessage ?: "-"}".take(300))
+                return result
             } catch (e: Throwable) {
+                RuntimeLog.error("Spider", "call 分发失败 method=$method class=${guardClass.name}", e)
                 return SpiderCallResult(data = null, errorMessage = errorChain(e))
             } finally {
                 Thread.currentThread().contextClassLoader = prevTccl
