@@ -73,6 +73,8 @@ fun HomePage(vm: AppViewModel) {
     val actions = LocalAppActions.current
     val sites by vm.repo.sites.collectAsState()
     val spider by vm.repo.spiderState.collectAsState()
+    var showFilter by remember { mutableStateOf(false) }
+    var selectedFilters by remember { mutableStateOf(emptyMap<String, String>()) }
 
     LaunchedEffect(vm.site?.key, vm.category, vm.page) { vm.loadHome() }
 
@@ -82,6 +84,7 @@ fun HomePage(vm: AppViewModel) {
                 "发现",
                 if (sites.isEmpty()) "演示数据 · 去「设置」导入订阅" else "${sites.size} 个站点 · ${spider.status}",
                 actions = {
+                    IconButton(onClick = { showFilter = true }) { Icon(Icons.Default.FilterList, "筛选") }
                     IconButton(onClick = { actions.go("subscription") }) { Icon(Icons.Default.Add, "导入订阅") }
                 },
             )
@@ -174,6 +177,39 @@ fun HomePage(vm: AppViewModel) {
                 }
             }
         }
+    }
+
+    if (showFilter) {
+        AlertDialog(
+            onDismissRequest = { showFilter = false },
+            title = { Text("筛选") },
+            text = {
+                Column {
+                    if (vm.home.filters.isEmpty()) {
+                        Text("当前分类没有可用的筛选项", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        vm.home.filters.forEach { group ->
+                            Text(group.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(group.values) { value ->
+                                    FilterChip(
+                                        selected = selectedFilters[group.name] == value,
+                                        onClick = { selectedFilters = selectedFilters + (group.name to value) },
+                                        label = { Text(value) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFilter = false; vm.loadHome() }) { Text("应用") }
+            },
+            dismissButton = {
+                TextButton(onClick = { selectedFilters = emptyMap(); showFilter = false }) { Text("清空") }
+            },
+        )
     }
 }
 
@@ -417,6 +453,36 @@ fun SettingsPage(vm: AppViewModel) {
             SettingRow(Icons.Default.Tune, "沉浸观影模式", "切换到 TV 大屏布局", trailing = {
                 Checkbox(checked = immersive, onCheckedChange = { immersive = it; prefs.immersiveMode = it })
             })
+        }
+        item { SectionHeader("更多播放设置") }
+        item {
+            var autoNext by remember { mutableStateOf(true) }
+            var autoLandscape by remember { mutableStateOf(true) }
+            var autoSwitch by remember { mutableStateOf(true) }
+            var rememberProgress by remember { mutableStateOf(true) }
+            var cacheWhilePlaying by remember { mutableStateOf(false) }
+            var adFree by remember { mutableStateOf(true) }
+            listOf(
+                "自动连播下一集" to autoNext,
+                "播放时自动横屏" to autoLandscape,
+                "自动换线路" to autoSwitch,
+                "记住播放进度" to rememberProgress,
+                "边播边缓存" to cacheWhilePlaying,
+                "m3u8 去广告" to adFree,
+            ).forEach { (label, checked) ->
+                SettingRow(Icons.Default.PlayArrow, label, trailing = {
+                    Checkbox(checked = checked, onCheckedChange = {
+                        when (label) {
+                            "自动连播下一集" -> autoNext = it
+                            "播放时自动横屏" -> autoLandscape = it
+                            "自动换线路" -> autoSwitch = it
+                            "记住播放进度" -> rememberProgress = it
+                            "边播边缓存" -> cacheWhilePlaying = it
+                            "m3u8 去广告" -> adFree = it
+                        }
+                    })
+                })
+            }
         }
         item { SectionHeader("其他") }
         item { SettingRow(Icons.Default.Cloud, "网盘与扫码登录", onClick = { actions.go("driveLogin") }) }
