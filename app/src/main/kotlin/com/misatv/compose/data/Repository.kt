@@ -235,11 +235,11 @@ class Repository private constructor(context: Context) {
             RuntimeLog.warn("Spider", "上次加固壳 native 解包导致闪退，已暂停自动恢复；请在设置 → Spider 手动重试")
             return@withContext null
         }
-        spiderPrepareMutex.withLock {
+        val result: SpiderStateInfo? = spiderPrepareMutex.withLock {
             // 排队期间别的入口可能已完成解包，直接复用，避免第二次 System.load。
-            if (spiderReady()) return@withLock null
-            ensureSpiderLocked()
+            if (spiderReady()) null else ensureSpiderLocked()
         }
+        return@withContext result
     }
 
     private suspend fun ensureSpiderLocked(): SpiderStateInfo? {
