@@ -73,54 +73,6 @@ import kotlinx.coroutines.launch
 import com.misatv.compose.data.DemoCatalog
 
 @Composable
-fun SearchPage(vm: AppViewModel) {
-    val actions = LocalAppActions.current
-    var input by remember { mutableStateOf(vm.searchText) }
-    val hot = listOf("电影", "电视剧", "动漫", "综艺")
-
-    LaunchedEffect(vm.pendingSearch) {
-        vm.pendingSearch?.let { query ->
-            input = query
-            vm.search(query)
-            vm.pendingSearch = null
-        }
-    }
-
-    Column(Modifier.fillMaxSize()) {
-        PageTitle("搜索", "输入片名，跨站点搜索")
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                placeholder = { Text("搜索片名 / 演员") },
-                leadingIcon = { Icon(Icons.Default.Search, null) },
-                keyboardActions = KeyboardActions(onSearch = { vm.search(input) }),
-            )
-            Spacer(Modifier.width(8.dp))
-            Button(onClick = { vm.search(input) }) { Text("搜索") }
-        }
-        Spacer(Modifier.height(8.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp)) {
-            items(hot) { word ->
-                androidx.compose.material3.AssistChip(onClick = { input = word; vm.search(word) }, label = { Text(word) })
-            }
-        }
-        if (vm.searchLoading) LoadingBox("正在搜索…")
-        else if (vm.searchResults.isEmpty()) EmptyState(Icons.Default.Search, "还没有搜索结果", "输入片名后点击搜索，或在首页打开详情后点演员/推荐进入全源搜索。")
-        else LazyColumn {
-            item { SectionHeader("搜索结果 · ${vm.searchResults.size}") }
-            items(vm.searchResults.chunked(3)) { row ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    row.forEach { vod -> Box(Modifier.weight(1f)) { PosterCard(vod, { actions.openDetail(vod) }) } }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun LivePage(vm: AppViewModel) {
     val actions = LocalAppActions.current
     val channels = remember { DemoCatalog.channels() }
