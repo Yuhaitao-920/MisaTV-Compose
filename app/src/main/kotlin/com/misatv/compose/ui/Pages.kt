@@ -73,41 +73,6 @@ import kotlinx.coroutines.launch
 import com.misatv.compose.data.DemoCatalog
 
 @Composable
-fun LivePage(vm: AppViewModel) {
-    val actions = LocalAppActions.current
-    val channels = remember { DemoCatalog.channels() }
-    val groups = listOf("全部") + channels.map { it.group }.distinct()
-    val shown = if (vm.liveGroup == "全部") channels else channels.filter { it.group == vm.liveGroup }
-
-    Column(Modifier.fillMaxSize()) {
-        PageTitle("直播", "本地播放，不内置任何直播源")
-        ChipRow(groups, vm.liveGroup, onSelect = { vm.liveGroup = it })
-        LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp)) {
-            items(shown) { channel ->
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 5.dp)
-                        .clickable { actions.openLivePlayer(channel) },
-                ) {
-                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f), modifier = Modifier.size(42.dp)) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Icon(Icons.Default.LiveTv, null, tint = MaterialTheme.colorScheme.primary) }
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(channel.name, style = MaterialTheme.typography.titleSmall)
-                            Text(channel.group, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                        }
-                        Text("播放", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun LibraryPage(vm: AppViewModel) {
     val actions = LocalAppActions.current
     var tab by remember { mutableStateOf(0) }
