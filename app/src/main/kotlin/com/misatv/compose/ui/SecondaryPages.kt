@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -85,18 +86,31 @@ private fun SubPage(
     content: @Composable () -> Unit,
 ) {
     val nav = LocalAppActions.current
-    Column(Modifier.fillMaxSize()) {
-        Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)) {
-            Row(Modifier.fillMaxWidth().padding(8.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
-                Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 8.dp))
-                Spacer(Modifier.weight(1f))
-                actions()
+    val dark = !MaterialTheme.colorScheme.isLightCompat
+    Box(Modifier.fillMaxSize().background(
+        androidx.compose.ui.graphics.Brush.linearGradient(
+            if (dark) listOf(Color(0xFF0F130D), Color(0xFF121810), Color(0xFF0D110C))
+            else listOf(Color(0xFFF6FAF2), Color(0xFFF1F6ED), Color(0xFFEDF3E9)),
+            start = androidx.compose.ui.geometry.Offset.Zero,
+            end = androidx.compose.ui.geometry.Offset.Infinite,
+        )
+    )) {
+        Column(Modifier.fillMaxSize().systemBarsPadding()) {
+            Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)) {
+                Row(Modifier.fillMaxWidth().padding(8.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
+                    Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 8.dp))
+                    Spacer(Modifier.weight(1f))
+                    actions()
+                }
             }
+            Box(Modifier.weight(1f).fillMaxWidth()) { content() }
         }
-        content()
     }
 }
+
+private val androidx.compose.material3.ColorScheme.isLightCompat: Boolean
+    get() = (0.299f * background.red + 0.587f * background.green + 0.114f * background.blue) > 0.5f
 
 /** 分组卡片：对应上游 _SectionCard。 */
 @Composable
@@ -747,11 +761,13 @@ fun SiteListPage(vm: AppViewModel) {
         } else {
             LazyColumn {
                 items(sites) { site ->
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f), shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 5.dp)) {
                         Column(Modifier.padding(14.dp)) {
-                            Text(site.displayName, style = MaterialTheme.typography.titleSmall)
+                            Text(site.displayName, style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface)
                             Text(site.api.ifBlank { site.spiderToken }, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
