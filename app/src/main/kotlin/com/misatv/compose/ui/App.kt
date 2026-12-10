@@ -2,6 +2,7 @@ package com.misatv.compose.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
@@ -50,6 +51,24 @@ data class AppActions(
     }
 
     fun back() = nav.popBackStack()
+
+    /**
+     * v79：网盘登录成功后的统一恢复。放在 AppActions（全局可访问），不再只依赖播放页 effect：
+     * ① 清掉自动跳转去重标记，保证下次换线路仍能自动跳登录；
+     * ② 触发播放器重新解析（Cookie 已注入）；
+     * ③ 记录"需要恢复横屏"意图，由 AppRoot 的全局 effect 真正执行强制横屏。
+     * 这样无论用户从详情页、播放页还是功能/设置页进登录，登录成功后都能恢复横屏播放。
+     */
+    fun resumeAfterLogin() {
+        // 是否为了播放而登录：进入登录页时由播放/详情页设置的 pendingLoginProvider 判断。
+        // 必须在清空前读取——功能/设置页纯账号登录时它为空，登录后不应强制跳播放页。
+        val forPlay = vm.pendingLoginProvider.isNotBlank()
+        vm.pendingLoginProvider = ""
+        vm.autoLoginJumpKey = ""
+        vm.loginForPlay = forPlay
+        vm.playRetryTick++
+        vm.resumeFullscreenAfterLogin = true
+    }
 }
 
 val LocalAppActions = compositionLocalOf<AppActions> { error("AppActions not provided") }
@@ -60,6 +79,39 @@ fun AppRoot() {
     val nav = rememberNavController()
     val vm: AppViewModel = viewModel(factory = viewModelFactory { AppViewModel(context.applicationContext as android.app.Application) })
     val actions = remember(nav, vm) { AppActions(nav, vm) }
+
+    // v79：全局横屏恢复兜底——只依赖标志，不依赖任何具体页面是否在前台。
+    // 登录成功后 resumeAfterLogin() 置位；这里负责：①回到播放页；②多次强制横屏，
+    // 对抗 nav 返回动画/系统栏恢复对首次方向申请的覆盖。播放页自身的 effect 保留作双保险。
+    LaunchedEffect(vm.resumeFullscreenAfterLogin) {
+        if (vm.resumeFullscreenAfterLogin) {
+            val forPlay = vm.loginForPlay
+            com.misatv.compose.RuntimeLog.log(
+                "LoginResume",
+                "flag set forPlay=$forPlay route=${nav.currentDestination?.route}"
+            )
+            // 登录页自身会 delay 600~700ms 再 back()；等它退场、播放页回到前台再申请方向，
+            // 否则方向申请会被登录页退场动画 / 系统栏恢复覆盖。
+            kotlinx.coroutines.delay(900)
+            if (!vm.resumeFullscreenAfterLogin) return@LaunchedEffect
+            if (forPlay) {
+                // 从详情页进登录的场景：登录后主动回到播放页；playRetryTick 会触发重新解析+播放。
+                if (nav.currentDestination?.route != "player" && vm.detail != null) {
+                    nav.navigate("player")
+                }
+                val activity = context as? android.app.Activity
+                repeat(4) { i ->
+                    if (i > 0) kotlinx.coroutines.delay(340)
+                    if (vm.resumeFullscreenAfterLogin && activity != null && !activity.isFinishing && !activity.isDestroyed) {
+                        forceLandscape(activity)
+                    }
+                }
+                com.misatv.compose.RuntimeLog.log("Orientation", "login resume landscape applied")
+            }
+            vm.resumeFullscreenAfterLogin = false
+            vm.loginForPlay = false
+        }
+    }
 
     MisaTheme(seedColor = vm.seedColor, themeMode = vm.themeMode) {
         CompositionLocalProvider(LocalAppActions provides actions) {

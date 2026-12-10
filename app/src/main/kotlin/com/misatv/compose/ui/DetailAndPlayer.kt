@@ -12,7 +12,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -454,12 +453,9 @@ fun PlayerPage(vm: AppViewModel) {
         if (outcome.url.isNotBlank()) {
             error = null
             // 确认有真实播放地址才横屏播放（needLogin/失败时保持竖屏）。
-            // 网盘登录返回后强制横屏：登录页把 Activity 改成了竖屏，fullscreen 标志可能残留，
-            // 用 force 跳过早退；这里不再消费 resume 标志，交给下面的兜底 effect 统一清理，
-            // 避免主 effect 抢先消费导致兜底失效（v50 登录后不回横屏的根因之一）。
-            val wasResume = vm.resumeFullscreenAfterLogin
+            // v79：这里仍立即横屏（正常点播体验），但不再消费 resume 标志——
+            // 横屏恢复的消费权统一交给 AppRoot 的全局 effect，避免多处抢消费导致登录返回偶发不横屏。
             enterFullscreen(force = true)
-            if (wasResume) vm.resumeFullscreenAfterLogin = false
             PlayerHub.play(context, outcome.url, current.name, ep.name)
         } else if (outcome.needLogin.isNotBlank()) {
             val providerName = when (outcome.needLogin) {
@@ -482,17 +478,8 @@ fun PlayerPage(vm: AppViewModel) {
         buffering = false
     }
 
-    // 网盘登录成功返回后的兜底横屏：即使播放地址解析慢/失败，也先把屏幕恢复成横屏全屏，
-    // 与正常点播体验一致。成功分支会先消费标志，这里的延迟检查只会命中未消费的情况。
-    LaunchedEffect(vm.resumeFullscreenAfterLogin) {
-        if (vm.resumeFullscreenAfterLogin) {
-            kotlinx.coroutines.delay(600)
-            if (vm.resumeFullscreenAfterLogin) {
-                enterFullscreen(force = true)
-                vm.resumeFullscreenAfterLogin = false
-            }
-        }
-    }
+    // v79：网盘登录返回的横屏恢复已统一收敛到 AppRoot 的全局 effect（监听 resumeFullscreenAfterLogin）。
+    // 这里不再单独消费标志，避免与全局 effect 抢时序造成偶发不横屏。
 
     // 播放状态轮询
     LaunchedEffect(Unit) {
@@ -843,6 +830,14 @@ fun PlayerPage(vm: AppViewModel) {
                         }
                         Spacer(Modifier.width(10.dp))
                         Text(fmtTime(duration), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
+                        // v78：竖屏全屏按钮放入底部控制栏（进度条行右端），不再右下角悬浮。
+                        if (!fullscreen) {
+                            Spacer(Modifier.width(4.dp))
+                            IconButton(onClick = { toggleFullscreen() }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.Fullscreen, "全屏播放", tint = Color.White,
+                                    modifier = Modifier.size(20.dp))
+                            }
+                        }
                     }
                     Spacer(Modifier.height(2.dp))
                     // 功能按钮行
@@ -885,36 +880,18 @@ fun PlayerPage(vm: AppViewModel) {
                         IconButton(onClick = { showSpeed = true }) {
                             Icon(Icons.Default.Speed, "倍速", tint = Color.White)
                         }
-                        IconButton(onClick = { toggleFullscreen() }) {
-                            Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                if (fullscreen) "退出全屏" else "全屏", tint = Color.White)
+                        // v78：竖屏全屏按钮已移到进度条行右端，这里只保留横屏的退出全屏入口，避免重复。
+                        if (fullscreen) {
+                            IconButton(onClick = { toggleFullscreen() }) {
+                                Icon(Icons.Default.FullscreenExit, "退出全屏", tint = Color.White)
+                            }
                         }
                     }
                 }
             }
         }
 
-        // ── 竖屏常驻全屏按钮（画圈小圆钮）：控制栏隐藏时仍可见，点它回到横屏播放 ──
-        // v76：取消原底部居中「全屏播放」胶囊，改为右下角常驻圆钮（对齐用户截图红圈位置）。
-        // 控制栏(controls)显示时其底栏已有全屏按钮，此处仅在控制栏隐藏时补位，避免两个按钮重叠。
-        if (!fullscreen && error == null && !controls) {
-            Box(
-                modifier = Modifier.align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 18.dp, bottom = 76.dp)
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                    .clickable {
-                        (context as? Activity)?.let { forceLandscape(it) }
-                        fullscreen = true
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Default.Fullscreen, "全屏播放", tint = Color.White, modifier = Modifier.size(24.dp))
-            }
-        }
+        // v78：已移除右下角常驻圆形全屏按钮；竖屏全屏按钮改放底部控制栏（见进度条行右侧）。
 
         // ── HUD ──（左半屏亮度、右半屏音量，位置与手势分区一致）
         Box(Modifier.align(Alignment.BottomStart).padding(start = 24.dp, bottom = 120.dp)) {
@@ -1390,26 +1367,7 @@ fun LivePlayerPage(vm: AppViewModel) {
             }
         }
 
-        // ── 竖屏常驻全屏按钮（画圈小圆钮）：直播页与点播一致，控制栏隐藏时仍可见 ──
-        // v76：取消原底部居中「全屏播放」胶囊，改为右下角常驻圆钮。
-        if (!fullscreen && playError == null && !controls) {
-            Box(
-                modifier = Modifier.align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 18.dp, bottom = 76.dp)
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                    .clickable {
-                        (context as? Activity)?.let { forceLandscape(it) }
-                        fullscreen = true
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Default.Fullscreen, "全屏播放", tint = Color.White, modifier = Modifier.size(24.dp))
-            }
-        }
+        // v78：已移除右下角常驻圆形全屏按钮；直播竖屏全屏切换保留在底部控制栏（headline 行）。
 
         if (playError != null) {
             Surface(color = Color(0xCC000000), shape = RoundedCornerShape(16.dp), modifier = Modifier.align(Alignment.Center).padding(24.dp)) {

@@ -113,6 +113,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 网盘登录成功后置位：播放页据此立即恢复横屏全屏（登录页曾强制竖屏）。 */
     var resumeFullscreenAfterLogin: Boolean by mutableStateOf(false)
+
+    /** 本次进入网盘登录是否由播放流程触发；登录成功后需要回到播放页并恢复横屏。 */
+    var loginForPlay: Boolean by mutableStateOf(false)
     /**
      * 订阅地址输入框内容提升到 VM：无论从主页站点胶囊/设置页哪个入口进入，
      * 导航重建或输入法弹出都不会丢失已输入内容（修复"要输两遍"）。

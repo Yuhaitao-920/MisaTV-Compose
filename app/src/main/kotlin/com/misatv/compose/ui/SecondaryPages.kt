@@ -1606,11 +1606,9 @@ fun DriveLoginPage() {
             (context as? android.app.Activity)?.let { forcePortrait(it) }
         }
         onDispose {
-            // v51 关键：登录成功返回播放器前就把屏幕切回横屏，避免「登录成功→回到播放器仍是竖屏」。
-            // 播放器侧仍会再强制一次，双重保险；这里提前切可避开播放器 effect 与页面返回的时序竞态。
-            if (vm.resumeFullscreenAfterLogin) {
-                (context as? android.app.Activity)?.let { forceLandscape(it) }
-            }
+            // v79：横屏恢复统一交给 AppRoot 的全局 effect（监听 resumeFullscreenAfterLogin）。
+            // 这里若自行 forceLandscape，会与返回动画、播放页 effect 三方抢方向申请，反而造成竞态；
+            // 全局 effect 会等登录页退场后再多次强制横屏，更稳。
         }
     }
 
@@ -1643,10 +1641,7 @@ fun DriveLoginPage() {
             if (!lsToken.isNullOrBlank()) {
                 com.misatv.compose.RuntimeLog.log("LoginPage", "localStorage token detected provider=$selected len=${lsToken.length}")
                 vm.repo.saveDriveCookie(selected, lsToken)
-                vm.pendingLoginProvider = ""
-                vm.autoLoginJumpKey = ""
-                vm.playRetryTick++
-                vm.resumeFullscreenAfterLogin = true
+                actions.resumeAfterLogin()
                 message = "✅ ${cfg.name}登录成功，正在返回继续播放…"
                 polling = false
                 kotlinx.coroutines.delay(700)
@@ -1665,10 +1660,7 @@ fun DriveLoginPage() {
             }
             if (logged) {
                 vm.repo.saveDriveCookie(selected, raw)
-                vm.pendingLoginProvider = ""
-                vm.autoLoginJumpKey = "" // 登录成功后清标记，下次换线路可再自动跳转
-                vm.playRetryTick++ // 触发播放器重新解析播放地址，实现登录后自动续播
-                vm.resumeFullscreenAfterLogin = true // 返回播放页后立即恢复横屏全屏
+                actions.resumeAfterLogin()
                 message = "✅ ${cfg.name}登录成功，正在返回继续播放…"
                 polling = false
                 kotlinx.coroutines.delay(700)
@@ -1710,10 +1702,7 @@ fun DriveLoginPage() {
                     modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 20.dp, vertical = 8.dp)) {
                     XunleiLoginPanel { credential ->
                         vm.repo.saveDriveCookie("thunder", credential)
-                        vm.pendingLoginProvider = ""
-                        vm.autoLoginJumpKey = ""
-                        vm.playRetryTick++
-                        vm.resumeFullscreenAfterLogin = true
+                        actions.resumeAfterLogin()
                         polling = false
                         loginScope.launch {
                             kotlinx.coroutines.delay(600)
@@ -1727,10 +1716,7 @@ fun DriveLoginPage() {
                     modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 20.dp, vertical = 8.dp)) {
                     ProtocolLoginPanel(provider = selected, cfg = cfg) { provider, credential ->
                         vm.repo.saveDriveCookie(provider, credential)
-                        vm.pendingLoginProvider = ""
-                        vm.autoLoginJumpKey = ""
-                        vm.playRetryTick++
-                        vm.resumeFullscreenAfterLogin = true
+                        actions.resumeAfterLogin()
                         polling = false
                         loginScope.launch {
                             kotlinx.coroutines.delay(600)
@@ -1900,10 +1886,7 @@ fun DriveLoginPage() {
                 Button(onClick = {
                     if (manualCookie.isBlank()) { message = "请先粘贴 Cookie"; return@Button }
                     vm.repo.saveDriveCookie(selected, manualCookie)
-                    vm.pendingLoginProvider = ""
-                    vm.autoLoginJumpKey = ""
-                    vm.playRetryTick++
-                    vm.resumeFullscreenAfterLogin = true // 返回播放页后立即恢复横屏全屏
+                    actions.resumeAfterLogin()
                     polling = false
                     message = "✅ ${cfg.name} Cookie 已保存并注入，正在返回继续播放…"
                     loginScope.launch {
