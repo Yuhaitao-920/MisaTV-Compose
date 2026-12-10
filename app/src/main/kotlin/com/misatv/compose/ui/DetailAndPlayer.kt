@@ -12,6 +12,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -893,23 +894,25 @@ fun PlayerPage(vm: AppViewModel) {
             }
         }
 
-        // ── 竖屏底部「全屏播放」按钮：一眼可见，点它回到横屏播放 ──
-        if (!fullscreen && error == null) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.primary,
-                shadowElevation = 6.dp,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 132.dp)
+        // ── 竖屏常驻全屏按钮（画圈小圆钮）：控制栏隐藏时仍可见，点它回到横屏播放 ──
+        // v76：取消原底部居中「全屏播放」胶囊，改为右下角常驻圆钮（对齐用户截图红圈位置）。
+        // 控制栏(controls)显示时其底栏已有全屏按钮，此处仅在控制栏隐藏时补位，避免两个按钮重叠。
+        if (!fullscreen && error == null && !controls) {
+            Box(
+                modifier = Modifier.align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 18.dp, bottom = 76.dp)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                     .clickable {
                         (context as? Activity)?.let { forceLandscape(it) }
                         fullscreen = true
                     },
+                contentAlignment = Alignment.Center,
             ) {
-                Row(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Fullscreen, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("全屏播放", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                }
+                Icon(Icons.Default.Fullscreen, "全屏播放", tint = Color.White, modifier = Modifier.size(24.dp))
             }
         }
 
