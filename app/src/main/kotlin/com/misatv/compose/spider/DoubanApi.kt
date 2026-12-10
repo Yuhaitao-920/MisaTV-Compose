@@ -84,7 +84,7 @@ object DoubanApi {
     /** 按片名找豆瓣条目：subject_suggest 优先，rexxar search 兜底（实测主链路）。 */
     private fun findSubject(name: String, year: String): Subject? {
         val key = "$name|$year"
-        subjectCache[key]?.let { if (System.currentTimeMillis() - it.first < TTL) return it.value }
+        subjectCache[key]?.let { if (System.currentTimeMillis() - it.first < TTL) return it.second }
         if (breakerOpen()) return null
 
         // 1) subject_suggest（未登录常被限流返回 []，保留兼容）
@@ -200,7 +200,7 @@ object DoubanApi {
     /** 相关推荐 + 影评（无命中 / 风控中返回 null）。IO 线程调用。 */
     fun loadDetailExtra(name: String, year: String): DetailExtra? {
         val key = "$name|$year"
-        extraCache[key]?.let { if (System.currentTimeMillis() - it.first < TTL) return it.value }
+        extraCache[key]?.let { if (System.currentTimeMillis() - it.first < TTL) return it.second }
         if (breakerOpen()) return null
         val subject = findSubject(name, year) ?: return null
         val mediaTypes = listOf(subject.mediaType, if (subject.mediaType == "movie") "tv" else "movie")
