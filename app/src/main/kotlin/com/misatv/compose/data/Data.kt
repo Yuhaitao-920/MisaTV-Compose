@@ -336,6 +336,20 @@ class Prefs(context: Context) {
         get() = sp.getString("sites_json", "").orEmpty()
         set(value) = sp.edit().putString("sites_json", value).apply()
 
+    /** 上次选中的站点 key：切换站点后冷启动仍停留在用户选择的站点，不再回到第一个。 */
+    var selectedSiteKey: String
+        get() = sp.getString("selected_site_key", "").orEmpty()
+        set(value) = sp.edit().putString("selected_site_key", value).apply()
+
+    /** 播放器「跳过片头片尾」默认秒数（片头从 0 跳到该位置，片尾跳到 duration-该位置）。 */
+    var skipIntroSec: Int
+        get() = sp.getInt("skip_intro_sec", 90)
+        set(value) = sp.edit().putInt("skip_intro_sec", value).apply()
+
+    var skipOutroSec: Int
+        get() = sp.getInt("skip_outro_sec", 120)
+        set(value) = sp.edit().putInt("skip_outro_sec", value).apply()
+
     /** 首页缓存（JSON）：冷启动先秒显上次内容，Spider 后台就绪后再静默刷新。 */
     var homeCacheJson: String
         get() = sp.getString("home_cache_json", "").orEmpty()

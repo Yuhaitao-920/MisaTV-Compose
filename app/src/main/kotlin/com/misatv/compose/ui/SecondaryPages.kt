@@ -75,11 +75,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -791,6 +794,16 @@ private fun scanLoginJs(cfg: DriveCfg): String {
     val isolateJs = cfg.isolate.toString()
     return """
         (function () {
+          // v51：二维码不再用网页内 position:fixed 居中——WebView 的 textZoom 会让 layout viewport
+          // 宽于屏幕，left:50% 落到页面中央而非屏幕中央。改为把二维码图片 dataURL 回调给 Compose，
+          // 由 Compose 在视口正中叠加显示，彻底脱离网页 CSS / WebView viewport 影响。
+          function emitQr(src) {
+            try {
+              if (src === window.__misatv_qr_data) return;
+              window.__misatv_qr_data = src;
+              if (window.MisatvQr && window.MisatvQr.onQr) window.MisatvQr.onQr(src);
+            } catch (e) {}
+          }
           function attempt() {
           try {
             if ($isolateJs) {
@@ -824,7 +837,6 @@ private fun scanLoginJs(cfg: DriveCfg): String {
             if (!window.__misatv_scan_clicked) {
               if (clickText(['扫码登录', '二维码登录', '扫码', '二维码'], 8)) window.__misatv_scan_clicked = true;
             }
-            var card = document.getElementById('__misatv_qr_card');
             function squareArea(el) {
               try {
                 var r = el.getBoundingClientRect();
@@ -847,30 +859,20 @@ private fun scanLoginJs(cfg: DriveCfg): String {
               try { nodes = document.querySelectorAll(selectors[q]); } catch (e) { continue; }
               for (var i = 0; i < nodes.length; i++) {
                 var el = nodes[i];
-                if (card && card.contains(el)) continue;
                 if (isLogo(el)) continue;
                 var a = squareArea(el);
                 if (a > bestArea) { bestArea = a; best = el; }
               }
             }
             if (best) {
-              if (!card) {
-                card = document.createElement('div');
-                card.id = '__misatv_qr_card';
-                card.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);' +
-                  'z-index:2147483647;display:flex;align-items:center;justify-content:center;' +
-                  'padding:14px;background:#fff;border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.28);';
-                (document.documentElement || document.body).appendChild(card);
-              }
-              var vw = Math.min(window.innerWidth, window.innerHeight);
-              var size = Math.min(vw * 0.7, 360);
-              var img = card.querySelector('img');
-              if (!img) { img = document.createElement('img'); card.appendChild(img); }
-              img.style.cssText = 'display:block;width:' + size + 'px;height:' + size + 'px;object-fit:contain;';
               var src = '';
               try { if (best.tagName === 'CANVAS') src = best.toDataURL('image/png'); } catch (e) {}
               if (!src) { try { src = best.src || best.getAttribute('src') || ''; } catch (e) {} }
-              if (src && img.getAttribute('src') !== src) img.setAttribute('src', src);
+              // 相对地址补成绝对地址，Compose 侧 AsyncImage 才能加载。
+              if (src && src.indexOf('data:') !== 0 && src.indexOf('http') !== 0) {
+                try { src = new URL(src, location.href).href; } catch (e) {}
+              }
+              if (src) emitQr(src);
             }
           } catch (e) {}
           }
@@ -882,6 +884,29 @@ private fun scanLoginJs(cfg: DriveCfg): String {
           }, 400);
         })();
     """.trimIndent()
+}
+
+/**
+ * 二维码图片：canvas.toDataURL 产出 data:image/png;base64,... —— Coil 对 data URI 支持不稳定，
+ * 本地 Base64 解码成 Bitmap 一定能显示；http(s) 图片则交给 Coil。
+ */
+@Composable
+private fun QrImage(src: String, modifier: Modifier) {
+    if (src.startsWith("data:image", ignoreCase = true)) {
+        val bitmap = remember(src) {
+            runCatching {
+                val b64 = src.substringAfter(",", "")
+                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    ?.asImageBitmap()
+            }.getOrNull()
+        }
+        if (bitmap != null) {
+            androidx.compose.foundation.Image(bitmap, "扫码登录二维码", modifier = modifier, contentScale = ContentScale.Fit)
+        }
+    } else {
+        AsyncImage(model = src, contentDescription = "扫码登录二维码", contentScale = ContentScale.Fit, modifier = modifier)
+    }
 }
 
 @Composable
@@ -896,6 +921,8 @@ fun DriveLoginPage() {
     var polling by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var pageLoading by remember { mutableStateOf(true) }
+    // v51：JS 识别到二维码后把图片 dataURL 回调到这里，由 Compose 在视口正中叠加显示（不依赖网页 CSS）。
+    var qrDataUrl by remember { mutableStateOf("") }
     // WebViewClient 在 factory 里创建，闭包捕获的 selected 会过时；用 rememberUpdatedState 取最新值。
     val selectedState = androidx.compose.runtime.rememberUpdatedState(selected)
     val saved = vm.repo.driveCookies()
@@ -917,7 +944,13 @@ fun DriveLoginPage() {
                 )
             }
         }
-        onDispose { }
+        onDispose {
+            // v51 关键：登录成功返回播放器前就把屏幕切回横屏，避免「登录成功→回到播放器仍是竖屏」。
+            // 播放器侧仍会再强制一次，双重保险；这里提前切可避开播放器 effect 与页面返回的时序竞态。
+            if (vm.resumeFullscreenAfterLogin) {
+                (context as? android.app.Activity)?.let { forceLandscape(it) }
+            }
+        }
     }
 
     // 定时轮询 WebView Cookie， detects 登录成功后自动注入加固壳。
@@ -962,6 +995,7 @@ fun DriveLoginPage() {
                         polling = true
                         loadError = null
                         pageLoading = true
+                        qrDataUrl = ""
                         webView?.settings?.userAgentString = DESKTOP_UA
                         webView?.loadUrl(cfg.url)
                     }, label = { Text(if (saved[key].isNullOrBlank()) cfg.name else "${cfg.name}✓") })
@@ -978,6 +1012,14 @@ fun DriveLoginPage() {
                             android.webkit.WebView(ctx).apply {
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
+                                // JS 识别到二维码后回调这里，Compose 层在视口正中叠加显示。
+                                addJavascriptInterface(object {
+                                    @android.webkit.JavascriptInterface
+                                    fun onQr(dataUrl: String) {
+                                        if (dataUrl.isBlank()) return
+                                        android.os.Handler(android.os.Looper.getMainLooper()).post { qrDataUrl = dataUrl }
+                                    }
+                                }, "MisatvQr")
                                 // 桌面 UA：手机 UA 访问 pan.quark.cn 会被导向「下载 App」页，不显示二维码。
                                 settings.userAgentString = DESKTOP_UA
                                 // 不做 overview 缩放——会把整页缩成一小团，看起来像空白。
@@ -992,11 +1034,11 @@ fun DriveLoginPage() {
                                     override fun onPageStarted(view: android.webkit.WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                         pageLoading = true
                                         loadError = null
-                                        // 切站点时清掉上一个页面遗留的定时器与居中卡片，避免跨站点串扰。
+                                        qrDataUrl = ""
+                                        // 切站点时清掉上一个页面遗留的定时器，避免跨站点串扰。
                                         view?.evaluateJavascript(
                                             "(function(){try{if(window.__misatv_qr_timer){clearInterval(window.__misatv_qr_timer);" +
-                                                "window.__misatv_qr_timer=null;}var c=document.getElementById('__misatv_qr_card');" +
-                                                "if(c&&c.parentNode)c.parentNode.removeChild(c);}catch(e){}})();", null)
+                                                "window.__misatv_qr_timer=null;}}catch(e){}})();", null)
                                     }
                                     override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
                                         pageLoading = false
@@ -1024,6 +1066,19 @@ fun DriveLoginPage() {
                         },
                         update = { view -> if (view.url == null) view.loadUrl(cfg.url) },
                     )
+                    // v51 二维码居中：JS 把二维码图片回调后，由 Compose 在 WebView 视口正中叠加白底卡片。
+                    // 完全不依赖网页内 CSS/WebView viewport 缩放，彻底解决「二维码不居中」。
+                    if (!pageLoading && loadError == null && qrDataUrl.isNotBlank()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Surface(shape = RoundedCornerShape(18.dp), color = Color.White,
+                                shadowElevation = 10.dp,
+                                modifier = Modifier.size(300.dp)) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    QrImage(qrDataUrl, Modifier.fillMaxSize().padding(16.dp))
+                                }
+                            }
+                        }
+                    }
                     // 加载中 / 失败覆盖层：避免再次出现无提示的纯空白。
                     if (pageLoading || loadError != null) {
                         Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), modifier = Modifier.fillMaxSize()) {

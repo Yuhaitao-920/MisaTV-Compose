@@ -254,7 +254,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             themeMode = 2
             repo.prefs.lightThemeMigrated = true
         }
-        site = repo.sites.value.firstOrNull()
+        // 恢复上次切换的站点：优先 prefs.selectedSiteKey，找不到（订阅换了站点）再回退第一个。
+        // 修复「切站点后关闭软件再打开又变回原始站点」的问题。
+        val savedKey = repo.prefs.selectedSiteKey
+        site = repo.sites.value.firstOrNull { it.key == savedKey } ?: repo.sites.value.firstOrNull()
         // 秒显上次缓存的首页内容，不等加固壳 native 解包（约 16 秒）。
         repo.cachedHome(site?.key)?.let { home = it }
         val shellBlocked = repo.shellAutoLoadBlocked()
@@ -290,6 +293,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // 导入订阅是用户主动行为：放宽本进程的自动恢复限制（新订阅可能换了 JAR/md5）。
         repo.allowShellAutoLoad()
         site = repo.sites.value.firstOrNull()
+        repo.prefs.selectedSiteKey = site?.key.orEmpty()
         repo.cachedHome(site?.key)?.let { home = it }
         if (!repo.shellAutoLoadBlocked() && site?.api?.startsWith("csp_") == true &&
             repo.prefs.remoteSpider && !repo.spiderReady()
@@ -327,6 +331,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun switchSite(next: SiteConfig?) {
         com.misatv.compose.RuntimeLog.log("Site", "切换站点 -> ${next?.displayName ?: "无"} api=${next?.api?.take(80) ?: "-"}")
         site = next
+        // 持久化选中站点：冷启动恢复，不再回到订阅里的第一个站点。
+        repo.prefs.selectedSiteKey = next?.key.orEmpty()
         category = "推荐"
         page = 1
         // v26：用户主动切站点属于明确授权——即使 v25 因 native 崩溃屏蔽了自动加载，

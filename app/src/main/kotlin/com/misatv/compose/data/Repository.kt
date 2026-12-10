@@ -526,6 +526,13 @@ class Repository private constructor(context: Context) {
         prefs.historyJson = "[]"
     }
 
+    /** 追片页单条历史右侧 X 删除：按 vod.id 精确移除，不影响其它记录。 */
+    fun removeHistory(vodId: String) {
+        val next = _history.value.filterNot { it.vod.id == vodId }
+        _history.value = next
+        prefs.historyJson = AppJson.encodeToString(next)
+    }
+
     fun addDownload(item: DownloadItem) {
         _downloads.value = listOf(item) + _downloads.value
     }

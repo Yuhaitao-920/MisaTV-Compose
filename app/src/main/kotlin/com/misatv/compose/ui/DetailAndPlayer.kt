@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -148,6 +149,35 @@ private fun fmtTime(ms: Long): String {
 
 private val playerTopGradient = Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent))
 private val playerBottomGradient = Brush.verticalGradient(listOf(Color.Transparent, Color(0xDD000000)))
+
+/** 统一「强制横屏全屏」：播放器与网盘登录返回共用，避免各写一套时序不一致导致登录返回不横屏。 */
+internal fun forceLandscape(activity: Activity) {
+    runCatching {
+        activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val w = activity.window
+        val p = w.attributes
+        @Suppress("DEPRECATION")
+        p.flags = p.flags or WindowManager.LayoutParams.FLAG_FULLSCREEN
+        w.attributes = p
+        WindowCompat.getInsetsController(w, w.decorView)?.let { c ->
+            c.hide(WindowInsetsCompat.Type.systemBars())
+            c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    }.onFailure { com.misatv.compose.RuntimeLog.warn("Player", "强制横屏失败: ${it.message}") }
+}
+
+/** 统一恢复竖屏 + 系统栏（离开播放器/直播页时调用）。 */
+internal fun forcePortrait(activity: Activity) {
+    runCatching {
+        activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
+        val p = activity.window.attributes
+        @Suppress("DEPRECATION")
+        p.flags = p.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN.inv()
+        p.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        activity.window.attributes = p
+        WindowCompat.getInsetsController(activity.window, activity.window.decorView)?.show(WindowInsetsCompat.Type.systemBars())
+    }
+}
 
 /** 圆形播放按钮：黑底 42% + CircleShape，icon 尺寸为按钮的 0.5。 */
 @Composable
@@ -340,6 +370,9 @@ fun PlayerPage(vm: AppViewModel) {
     var showDetailsSettings by remember { mutableStateOf(false) }
     var showDanmakuSettings by remember { mutableStateOf(false) }
     var showSubtitlePanel by remember { mutableStateOf(false) }
+    var showSkipDialog by remember { mutableStateOf(false) }
+    var skipIntro by remember { mutableIntStateOf(vm.repo.prefs.skipIntroSec) }
+    var skipOutro by remember { mutableIntStateOf(vm.repo.prefs.skipOutroSec) }
     var detailsVisible by remember { mutableStateOf(vm.repo.prefs.playerFit >= 0 && vm.repo.prefs.danmakuEnabled) }
     var error by remember { mutableStateOf<String?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
@@ -371,21 +404,8 @@ fun PlayerPage(vm: AppViewModel) {
         // 网盘登录返回后，登录页曾把 Activity 强制竖屏并恢复系统栏，此时 fullscreen 标志可能仍为 true
         // 但屏幕实际是竖屏——必须 force 跳过早退，重新申请横屏并隐藏三键栏。
         if (fullscreen && !force) return
-        runCatching {
-            (context as? Activity)?.let { act ->
-                act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                val w = act.window
-                val p = w.attributes
-                p.flags = p.flags or WindowManager.LayoutParams.FLAG_FULLSCREEN
-                w.attributes = p
-                // 隐藏系统状态栏 + 三键导航栏（FLAG_FULLSCREEN 只藏状态栏，三键栏需 InsetsController）。
-                WindowCompat.getInsetsController(w, w.decorView)?.let { c ->
-                    c.hide(WindowInsetsCompat.Type.systemBars())
-                    c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                }
-            }
-            fullscreen = true
-        }.onFailure { com.misatv.compose.RuntimeLog.warn("Player", "自动横屏失败: ${it.message}") }
+        (context as? Activity)?.let { forceLandscape(it) }
+        fullscreen = true
     }
 
     // 加载播放地址。key 加入剧集数：用户点播放过早时详情仍在异步加载（episodes=0），
@@ -415,9 +435,11 @@ fun PlayerPage(vm: AppViewModel) {
         if (outcome.url.isNotBlank()) {
             error = null
             // 确认有真实播放地址才横屏播放（needLogin/失败时保持竖屏）。
-            // 网盘登录返回后强制横屏：登录页把 Activity 改成了竖屏，normal enterFullscreen 可能因标志残留早退。
+            // 网盘登录返回后强制横屏：登录页把 Activity 改成了竖屏，fullscreen 标志可能残留，
+            // 用 force 跳过早退；这里不再消费 resume 标志，交给下面的兜底 effect 统一清理，
+            // 避免主 effect 抢先消费导致兜底失效（v50 登录后不回横屏的根因之一）。
             val wasResume = vm.resumeFullscreenAfterLogin
-            enterFullscreen(force = wasResume)
+            enterFullscreen(force = true)
             if (wasResume) vm.resumeFullscreenAfterLogin = false
             PlayerHub.play(context, outcome.url, current.name, ep.name)
         } else if (outcome.needLogin.isNotBlank()) {
@@ -701,9 +723,11 @@ fun PlayerPage(vm: AppViewModel) {
                 // 底部渐变
                 Box(Modifier.fillMaxWidth().height(280.dp).align(Alignment.BottomCenter).background(playerBottomGradient))
 
-                // 顶栏
+                // 顶栏：竖屏（未全屏）时叠加 statusBarsPadding，避免和系统状态栏重叠。
                 Row(
-                    Modifier.fillMaxWidth().align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 12.dp),
+                    Modifier.fillMaxWidth().align(Alignment.TopStart)
+                        .then(if (!fullscreen) Modifier.statusBarsPadding() else Modifier)
+                        .padding(start = 8.dp, top = 8.dp, end = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = { actions.back() }) {
@@ -834,6 +858,8 @@ fun PlayerPage(vm: AppViewModel) {
                         })
                         BarAction(icon = Icons.Default.Info, label = "详情", active = detailsVisible,
                             onClick = { detailsVisible = !detailsVisible })
+                        BarAction(icon = Icons.Default.SkipNext, label = "跳过片头片尾",
+                            onClick = { showSkipDialog = true })
                         IconButton(onClick = { showSettings = true }) {
                             Icon(Icons.Default.Tune, "播放设置", tint = Color.White)
                         }
@@ -841,9 +867,30 @@ fun PlayerPage(vm: AppViewModel) {
                             Icon(Icons.Default.Speed, "倍速", tint = Color.White)
                         }
                         IconButton(onClick = { toggleFullscreen() }) {
-                            Icon(Icons.Default.Fullscreen, "全屏", tint = Color.White)
+                            Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                if (fullscreen) "退出全屏" else "全屏", tint = Color.White)
                         }
                     }
+                }
+            }
+        }
+
+        // ── 竖屏底部「全屏播放」按钮：一眼可见，点它回到横屏播放 ──
+        if (!fullscreen && error == null) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.primary,
+                shadowElevation = 6.dp,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 132.dp)
+                    .clickable {
+                        (context as? Activity)?.let { forceLandscape(it) }
+                        fullscreen = true
+                    },
+            ) {
+                Row(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Fullscreen, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("全屏播放", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -966,6 +1013,42 @@ fun PlayerPage(vm: AppViewModel) {
             )
         }
 
+        // ── 跳过片头片尾 ──
+        if (showSkipDialog) {
+            AlertDialog(
+                onDismissRequest = { showSkipDialog = false },
+                title = { Text("跳过片头片尾") },
+                text = {
+                    Column {
+                        Text("片头时长（秒）：从头跳到该位置", style = MaterialTheme.typography.bodySmall)
+                        Slider(value = skipIntro.toFloat(), valueRange = 0f..600f,
+                            onValueChange = { skipIntro = it.toInt() },
+                            onValueChangeFinished = { vm.repo.prefs.skipIntroSec = skipIntro })
+                        Text("${skipIntro} 秒", style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(12.dp))
+                        Text("片尾时长（秒）：跳到「总时长 - 该值」", style = MaterialTheme.typography.bodySmall)
+                        Slider(value = skipOutro.toFloat(), valueRange = 0f..600f,
+                            onValueChange = { skipOutro = it.toInt() },
+                            onValueChangeFinished = { vm.repo.prefs.skipOutroSec = skipOutro })
+                        Text("${skipOutro} 秒", style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        if (duration > 0) player.seekTo((skipIntro * 1000L).coerceAtMost(duration))
+                        showSkipDialog = false
+                    }) { Text("跳过片头") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        if (duration > 0) player.seekTo((duration - skipOutro * 1000L).coerceAtLeast(0))
+                        showSkipDialog = false
+                    }) { Text("跳过片尾") }
+                },
+                neutralButton = { TextButton(onClick = { showSkipDialog = false }) { Text("取消") } },
+            )
+        }
+
         if (showDanmakuSettings) {
             DanmakuSettingsDialog(
                 settings = vm.danmakuSettings,
@@ -1065,6 +1148,8 @@ fun LivePlayerPage(vm: AppViewModel) {
     var showInfo by remember { mutableStateOf(false) }
     var playError by remember { mutableStateOf<String?>(null) }
     var autoSwitchTried by remember { mutableStateOf(false) }
+    // v51：直播页支持横屏/竖屏切换（默认横屏），与点播一致。
+    var fullscreen by remember { mutableStateOf(true) }
     val liveScope = rememberCoroutineScope()
 
     // 上游友好错误提示：原生错误信息是英文且不可操作，转成能直接照做的中文提示。
@@ -1096,19 +1181,15 @@ fun LivePlayerPage(vm: AppViewModel) {
 
     // 直播页同样一进入就横屏全屏，并隐藏三键栏；退出时恢复竖屏与系统栏。
     LaunchedEffect(Unit) {
-        runCatching {
-            (context as? Activity)?.let { act ->
-                act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                val w = act.window
-                val p = w.attributes
-                p.flags = p.flags or WindowManager.LayoutParams.FLAG_FULLSCREEN
-                w.attributes = p
-                WindowCompat.getInsetsController(w, w.decorView)?.let { c ->
-                    c.hide(WindowInsetsCompat.Type.systemBars())
-                    c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                }
-            }
-        }.onFailure { com.misatv.compose.RuntimeLog.warn("Live", "自动横屏失败: ${it.message}") }
+        (context as? Activity)?.let { forceLandscape(it) }
+        fullscreen = true
+    }
+
+    // 直播全屏切换：横屏 ↔ 竖屏，与点播播放器一致（居中显示由 PlayerView resizeMode=FIT 保证）。
+    fun toggleFullscreen() {
+        val activity = context as? Activity ?: return
+        fullscreen = !fullscreen
+        if (fullscreen) forceLandscape(activity) else forcePortrait(activity)
     }
     DisposableEffect(Unit) {
         val listener = object : Player.Listener {
@@ -1208,12 +1289,7 @@ fun LivePlayerPage(vm: AppViewModel) {
                             if (mode == 0) {
                                 val now = android.os.SystemClock.elapsedRealtime()
                                 if (now - lastTap < 300L) {
-                                    val win = (context as? Activity)?.window
-                                    if (win != null) {
-                                        val p = win.attributes
-                                        p.flags = p.flags xor WindowManager.LayoutParams.FLAG_FULLSCREEN
-                                        win.attributes = p
-                                    }
+                                    toggleFullscreen()
                                     lastTap = 0L
                                 } else { lastTap = now; controls = !controls }
                             }
@@ -1238,7 +1314,9 @@ fun LivePlayerPage(vm: AppViewModel) {
                 Box(Modifier.fillMaxWidth().height(140.dp).align(Alignment.TopCenter).background(playerTopGradient))
                 Box(Modifier.fillMaxWidth().height(200.dp).align(Alignment.BottomCenter).background(playerBottomGradient))
 
-                Row(Modifier.fillMaxWidth().align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 12.dp),
+                Row(Modifier.fillMaxWidth().align(Alignment.TopStart)
+                    .then(if (!fullscreen) Modifier.statusBarsPadding() else Modifier)
+                    .padding(start = 8.dp, top = 8.dp, end = 12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { actions.back() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White)
@@ -1251,6 +1329,11 @@ fun LivePlayerPage(vm: AppViewModel) {
                     }
                     IconButton(onClick = { showInfo = true }) {
                         Icon(Icons.Default.Info, "频道信息", tint = Color.White)
+                    }
+                    // 直播全屏切换按钮：横屏时点它回到竖屏，竖屏时点它回横屏。
+                    IconButton(onClick = { toggleFullscreen() }) {
+                        Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            if (fullscreen) "竖屏播放" else "全屏播放", tint = Color.White)
                     }
                 }
 
@@ -1269,6 +1352,23 @@ fun LivePlayerPage(vm: AppViewModel) {
                     Text("直播", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.W600)
                     Spacer(Modifier.weight(1f))
                     Text("实时", color = Color.White.copy(alpha = 0.42f), fontSize = 11.sp)
+                }
+            }
+        }
+
+        // ── 竖屏底部「全屏播放」按钮：直播页点它回到横屏，与点播一致居中显示 ──
+        if (!fullscreen && playError == null) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.primary,
+                shadowElevation = 6.dp,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)
+                    .clickable { toggleFullscreen() },
+            ) {
+                Row(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Fullscreen, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("全屏播放", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
