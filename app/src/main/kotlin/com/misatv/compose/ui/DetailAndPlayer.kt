@@ -1334,11 +1334,6 @@ fun LivePlayerPage(vm: AppViewModel) {
                     IconButton(onClick = { showInfo = true }) {
                         Icon(Icons.Default.Info, "频道信息", tint = Color.White)
                     }
-                    // 直播全屏切换按钮：横屏时点它回到竖屏，竖屏时点它回横屏。
-                    IconButton(onClick = { toggleFullscreen() }) {
-                        Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                            if (fullscreen) "竖屏播放" else "全屏播放", tint = Color.White)
-                    }
                 }
 
                 Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(22.dp),
@@ -1348,14 +1343,22 @@ fun LivePlayerPage(vm: AppViewModel) {
                     }
                 }
 
-                // 直播 headline：红点 + 直播 + 实时
-                Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+                // 直播 headline：红点 + 直播 + 实时 + 全屏切换按钮（v55 从顶栏移到底部）
+                Row(Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                    .then(if (!fullscreen) Modifier.navigationBarsPadding() else Modifier)
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Surface(color = Color(0xFFFF5252), shape = CircleShape, modifier = Modifier.size(8.dp)) {}
                     Spacer(Modifier.width(8.dp))
                     Text("直播", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.W600)
                     Spacer(Modifier.weight(1f))
                     Text("实时", color = Color.White.copy(alpha = 0.42f), fontSize = 11.sp)
+                    Spacer(Modifier.width(12.dp))
+                    // 底部全屏切换：横屏时显示「竖屏播放」图标，竖屏时显示「全屏播放」图标。
+                    IconButton(onClick = { toggleFullscreen() }) {
+                        Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            if (fullscreen) "竖屏播放" else "全屏播放", tint = Color.White)
+                    }
                 }
             }
         }
