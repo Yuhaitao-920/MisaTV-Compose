@@ -1148,8 +1148,10 @@ fun LivePlayerPage(vm: AppViewModel) {
     var volumeHudVisible by remember { mutableStateOf(false) }
     var brightness by remember { mutableFloatStateOf(windowBrightness(context)) }
     var brightnessHudVisible by remember { mutableStateOf(false) }
-    // 直播默认 ZOOM：2.2:1 横屏下 FIT 会四周留黑边，ZOOM 裁剪铺满且不变形。
-    var fit by remember { mutableIntStateOf(2) }
+    // 直播默认 FIT(contain)：画面完整居中、不裁剪、不溢出屏幕。
+    // v56 曾改 ZOOM 铺满，但竖屏会把 16:9 源裁成一条脸部特写、横屏会切掉台标边缘，
+    // 用户明确要求「竖屏居中、横屏不溢出」，故回到 FIT；想要无黑边可点比例按钮切 ZOOM。
+    var fit by remember { mutableIntStateOf(0) }
     var showInfo by remember { mutableStateOf(false) }
     var playError by remember { mutableStateOf<String?>(null) }
     var autoSwitchTried by remember { mutableStateOf(false) }
@@ -1355,7 +1357,7 @@ fun LivePlayerPage(vm: AppViewModel) {
                     Spacer(Modifier.weight(1f))
                     Text("实时", color = Color.White.copy(alpha = 0.42f), fontSize = 11.sp)
                     Spacer(Modifier.width(4.dp))
-                    // 画面比例切换：铺满(ZOOM，默认无黑边) ↔ 自适应(FIT，完整画面)。
+                    // 画面比例切换：完整居中(FIT，默认) ↔ 铺满裁剪(ZOOM，无黑边但可能切边)。
                     IconButton(onClick = { fit = if (fit == 2) 0 else 2 }) {
                         Icon(Icons.Default.AspectRatio,
                             if (fit == 2) "画面铺满" else "完整画面", tint = Color.White)

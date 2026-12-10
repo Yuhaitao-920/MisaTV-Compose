@@ -1390,7 +1390,8 @@ fun DriveLoginPage() {
                 }
             }
             val cfg = driveConfigs[selected]!!
-            val useProtocol = selected in setOf("uc", "guangya", "thunder")
+            // v57：迅雷改回官方网页登录（协议 refreshToken 登录用户不便使用）。
+            val useProtocol = selected in setOf("uc", "guangya")
             InfoLine(if (useProtocol)
                 "通过${cfg.name}官方授权登录，成功后自动注入并继续播放。"
                 else if (vm.pendingLoginProvider == selected) "这条线路需要登录${cfg.name}：请在下方网页扫码，或粘贴 Cookie。"
