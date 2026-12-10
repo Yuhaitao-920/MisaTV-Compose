@@ -4,6 +4,7 @@ import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.misatv.compose.data.Repository
+import com.misatv.compose.spider.ImageRelay
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -25,6 +26,9 @@ class MisaApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         Repository.get(this)
+        // 上游口径：豆瓣图床走本机 /img 中继补 Referer，独立于 Coil header，
+        // 应用一启动就监听固定端口，保证普通 http 站点的豆瓣图也能显示。
+        ImageRelay.start()
     }
 
     override fun newImageLoader(): ImageLoader {

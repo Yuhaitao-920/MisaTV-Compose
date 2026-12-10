@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.misatv.compose.data.Vod
+import com.misatv.compose.spider.ImageRelay
 
 /**
  * 全窗口共享对角渐变背景，1:1 对应上游 AppBackdropPainter。
@@ -249,14 +250,16 @@ fun PosterCard(
     showSource: Boolean = false,
 ) {
     val (start, end) = posterGradients[kotlin.math.abs(vod.name.hashCode()) % posterGradients.size]
-    // 豆瓣图片有防盗链（无 Referer 返回 418）：只给 doubanio.com 的图片补 Referer + UA，其它站点海报原样加载。
+    // 豆瓣图片有防盗链（无 Referer 返回 418）：统一改写到本机 /img 中继补 Referer + UA，
+    // 覆盖实时解析、持久缓存（旧原始 URL）、豆瓣推荐等所有来源；非豆瓣原样加载。
     val context = LocalContext.current
     val imageModel = remember(vod.pic) {
-        if (vod.pic.contains("doubanio.com", ignoreCase = true)) {
+        val displayUrl = ImageRelay.wrap(vod.pic)
+        if (displayUrl != vod.pic) {
+            // 已被改写到中继：中继负责 Referer；这里再补一份 header 作双保险。
             ImageRequest.Builder(context)
-                .data(vod.pic)
+                .data(displayUrl)
                 .addHeader("Referer", "https://www.douban.com/")
-                .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36")
                 .build()
         } else {
             vod.pic

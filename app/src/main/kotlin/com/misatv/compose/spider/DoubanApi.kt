@@ -280,7 +280,9 @@ object DoubanApi {
             val title = raw.optString("title", "").trim()
             if (!id.matches(Regex("^\\d{5,}$")) || title.isEmpty() || !seen.add(id)) continue
             val pic = raw.optJSONObject("pic")
-            val poster = pic?.let { it.optString("large", "").ifBlank { it.optString("normal", "") } }.orEmpty().trim()
+            val posterRaw = pic?.let { it.optString("large", "").ifBlank { it.optString("normal", "") } }.orEmpty().trim()
+            // 豆瓣图床无 Referer 返回 418：改写到本机 /img 中继（与首页封面同口径）。
+            val poster = ImageRelay.wrap(posterRaw)
             val ratingObj = raw.optJSONObject("rating")
             val rating = ratingObj?.opt("value")?.let { asDouble(it) }
             val subtitle = raw.optString("card_subtitle", "")

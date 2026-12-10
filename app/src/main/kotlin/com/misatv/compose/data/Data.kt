@@ -16,6 +16,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import com.misatv.compose.spider.ImageRelay
 import java.util.concurrent.TimeUnit
 
 val AppJson = Json {
@@ -213,10 +214,13 @@ object VodParser {
 
     fun parseVod(o: JsonObject, siteKey: String = ""): Vod {
         val episodes = parseEpisodes(o)
+        // 上游口径：豆瓣图床无 Referer 返回 418，统一改写到本机 /img 中继，
+        // 由中继补 Referer + UA 回源（覆盖首页/详情/搜索/追片所有入口）。
+        val rawPic = o["vod_pic"].str()
         return Vod(
             id = o["vod_id"].str(),
             name = o["vod_name"].str("未命名"),
-            pic = o["vod_pic"].str(),
+            pic = ImageRelay.wrap(rawPic),
             remarks = o["vod_remarks"].str(),
             type = o["vod_type"].str(),
             year = o["vod_year"].str(),
