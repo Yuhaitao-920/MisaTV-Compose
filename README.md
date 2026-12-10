@@ -78,7 +78,12 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- **v83（最新）搜索/首页/详情页对齐上游 `yagami-hue/MisaTV`**：拉上游 `search_service.dart`(658行)/`home_discover_service.dart`/`detail_page.dart`(4166行) 源码对照，把成熟机制搬到 Compose。
+- **v84（最新）搜索结果页 1:1 复刻上游沉浸式搜索页**（`immersive`/`search_page.dart`）：用户给两张截图要求「主页搜索像图一、搜索页搜索像图二，1:1，以后都按上游源码改」。
+  - **数据层**（`Data.kt`/`Repository.kt`）：Vod 增 `sourceName`/`sameFromOther`（带默认值，兼容旧序列化缓存）；新增 `SearchSourceStat` + `SearchProgress`（逐源命中统计 + sourceItems）；`Repository.search()` 增 `onProgress` 回调，逐源 emit 进度（done/total/hits/errors/timedOut/finished/perSource/sourceItems），合并时统计每条结果的命中源数→「另有 N 个源」。
+  - **VM**（`AppViewModel.kt`）：新增 `searchProgress`/`pinnedSiteKey`/`filterSourceKey`/`visibleSearchResults`；`requestSearch(query, siteKey)` 支持锁定站点；`clearPinnedSite()`；search 接收 onProgress。
+  - **UI**（`SearchPage.kt`）：1:1 复刻——顶部 `搜索` + `同时搜索 N 个站点`/`仅搜索 X`；搜索框（无独立搜索按钮、回车提交）；pinned 图钉行；**结果统计卡片**（✓/转圈 + 找到 N 条结果 + M 个源命中 + 源标签横向滚动筛选 + 「只显示有结果的源…」提示）；结果网格卡片带站点角标 + 「另有 N 个源」；骨架屏/空态。
+  - **首页**（`HomePage.kt`）：首页内联搜索改为「仅搜索当前站点」——传 `vm.site.key` 锁定，进入后顶部显示「仅搜索 X」+ 图钉行（图一）。
+- **v83 搜索/首页/详情页对齐上游 `yagami-hue/MisaTV`**：拉上游 `search_service.dart`(658行)/`home_discover_service.dart`/`detail_page.dart`(4166行) 源码对照，把成熟机制搬到 Compose。
   - **搜索**（`Repository.kt`）：①两级缓存——同源同词 5min、关键词级聚合 3min（详情返回再搜同词秒回、不重打源站）；②分源超时——CMS 10s / 蜘蛛加固壳 40s（`searchTimeoutMs`）；③**35s 硬预算** + **尾部收口**（结果≥12条且快源全完成、只剩慢源时再等 6s 收口），彻底杜绝无限等待；④代际号 `searchGen` + `activeSearchCancel`，**打开详情/播放立即取消在途搜索**（`App.kt` 的 openDetail/openPlayer），避免占 JAR host 拖慢取链；⑤相关度排序（完全>前缀>包含>模糊）+ 源分层 tier（CMS 优先、JAR 靠后）+ 同片多源保留快源补封面；⑥增量合并 `absorb` + `snapshot` 去重。诊断 tag=`Search`（开始/聚合缓存命中/站点命中/尾部收口/硬预算/完成 done 数）。
   - **首页**（`Repository.kt`）：home 各次 spider 调用加超时（普通 45s / 加固壳 90s），坏站点超时后继续下一 attempt，不再卡死整页。
   - **详情页**（`Repository.kt`）：`detail()` 整段超时（JAR 90s / 其它 45s）超时返回原始条目；`playUrl()` 取链超时（加固壳 5min / type=3 90s / 普通 45s）超时返回诊断 outcome，UI 提示换线路而非永久 buffering。

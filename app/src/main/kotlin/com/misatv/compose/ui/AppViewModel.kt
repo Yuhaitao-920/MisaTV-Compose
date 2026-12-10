@@ -59,6 +59,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var searchHistory: List<String> by mutableStateOf(loadSearchHistory())
     var searchScopeSites: List<SiteConfig> by mutableStateOf(emptyList())
 
+    // v84 对齐上游沉浸式搜索页：逐源进度 + 锁定站点 + 源标签筛选。
+    /** 逐源搜索进度快照（结果统计卡片数据源）。 */
+    var searchProgress: com.misatv.compose.data.SearchProgress? by mutableStateOf(null)
+    /** 从首页「仅搜索当前站点」进入时锁定的站点 key；null = 全源搜索。 */
+    var pinnedSiteKey: String? by mutableStateOf(null)
+    /** 结果卡片里点选的源标签 key；null = 全部。 */
+    var filterSourceKey: String? by mutableStateOf(null)
+    /** 锁定站点展示名（避免反复查表）。 */
+    val pinnedSiteName: String
+        get() = pinnedSiteKey?.let { key -> repo.sites.value.firstOrNull { it.key == key }?.displayName ?: key } ?: ""
+
+    /** 结果页当前可见结果：选中源标签时只看该源的原始命中，否则全部聚合结果。 */
+    val visibleSearchResults: List<Vod>
+        get() {
+            val key = filterSourceKey ?: return searchResults
+            return searchProgress?.sourceItems?.get(key)
+                ?: searchResults.filter { it.siteKey == key }.ifEmpty { searchResults }
+        }
+
     private fun loadSearchHistory(): List<String> = runCatching {
         val arr = kotlinx.serialization.json.Json.parseToJsonElement(repo.prefs.searchHistoryJson) as? kotlinx.serialization.json.JsonArray
         arr?.map { (it as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty() }?.filter { it.isNotBlank() } ?: emptyList()
@@ -412,18 +431,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val gen = ++searchGeneration
         if (query.isBlank()) {
             searchResults = emptyList()
+            searchProgress = null
             searchLoading = false
             return@launch
         }
         addSearchHistory(query)
         searchResults = emptyList()
+        searchProgress = null
+        filterSourceKey = null
         searchLoading = true
+        // v84：首页「仅搜索当前站点」锁定的站点优先；否则用旧的 searchScopeSite/site。
+        val lockedSite = pinnedSiteKey?.let { key -> repo.sites.value.firstOrNull { it.key == key } }
+            ?: if (searchScopeSite) site else null
         // 实时回填：任一站点出结果就立刻追加并关掉骨架屏；用累加 Map 去重，
         // 回调来自 IO 并发协程，加锁保护，最终再由 onSuccess 用完整结果覆盖。
         val acc = LinkedHashMap<String, Vod>()
         val lock = Any()
         runCatching {
-            repo.search(query, if (searchScopeSite) site else null) { batch ->
+            repo.search(query, lockedSite, onBatch = { batch ->
                 synchronized(lock) {
                     batch.forEach { acc[it.id + it.name] = it }
                     if (gen == searchGeneration && acc.isNotEmpty()) {
@@ -431,7 +456,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         searchLoading = false
                     }
                 }
-            }
+            }, onProgress = { progress ->
+                if (gen == searchGeneration) searchProgress = progress
+            })
         }
             .onSuccess { final ->
                 if (gen == searchGeneration) {
@@ -459,7 +486,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         repo.addHistory(HistoryItem(vod, episode, position, duration))
     }
 
-    fun requestSearch(query: String) {
+    fun requestSearch(query: String, siteKey: String? = null) {
         pendingSearch = query
+        pinnedSiteKey = siteKey
+    }
+
+    /** 清除首页「仅搜索当前站点」锁定，改回全源搜索。 */
+    fun clearPinnedSite() {
+        pinnedSiteKey = null
+        filterSourceKey = null
     }
 }

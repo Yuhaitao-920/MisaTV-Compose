@@ -75,9 +75,37 @@ data class Vod(
     val episodes: List<Episode> = emptyList(),
     val siteKey: String = "",
     val categoryId: String = "",
+    // v84 对齐上游搜索页：站点显示名 + 同片其它源数量（卡片「另有 N 个源」角标）。
+    // 均为带默认值字段，旧序列化缓存反序列化时自动取默认值，不破坏历史数据。
+    val sourceName: String = "",
+    val sameFromOther: Int = 0,
 ) {
     val score: String get() = if (remarks.isBlank()) "暂无评分" else remarks
 }
+
+/** 单个源的搜索命中统计（对齐上游 SearchPerSource）。 */
+data class SearchSourceStat(
+    val key: String = "",
+    val name: String = "",
+    val status: String = "ok", // ok / empty / error
+    val count: Int = 0,
+)
+
+/**
+ * 搜索进度快照（对齐上游 SearchProgress）：驱动结果统计卡片与源标签筛选。
+ */
+data class SearchProgress(
+    val keyword: String = "",
+    val done: Int = 0,
+    val total: Int = 0,
+    val hits: Int = 0,
+    val errors: Int = 0,
+    val timedOut: Boolean = false,
+    val finished: Boolean = false,
+    val perSource: List<SearchSourceStat> = emptyList(),
+    /** 每个源各自的原始命中（未按片名去重），供「只看某源」筛选展示。 */
+    val sourceItems: Map<String, List<Vod>> = emptyMap(),
+)
 
 @Serializable
 data class Category(val id: String, val name: String)

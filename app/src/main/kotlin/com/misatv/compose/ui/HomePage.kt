@@ -110,7 +110,8 @@ fun HomePage(vm: AppViewModel) {
                 onPickSite = { showSitePicker = true },
                 onSubmitSearch = { query ->
                     if (query.isNotBlank()) {
-                        vm.requestSearch(query)
+                        // v84 对齐上游：首页内联搜索 = 「仅搜索当前站点」，锁定当前站点进入沉浸式结果页。
+                        vm.requestSearch(query, vm.site?.key)
                         actionsRef.go("search")
                     }
                 },

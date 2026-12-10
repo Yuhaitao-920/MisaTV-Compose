@@ -509,6 +509,7 @@ class Repository private constructor(context: Context) {
         keyword: String,
         site: SiteConfig? = null,
         onBatch: ((List<Vod>) -> Unit)? = null,
+        onProgress: ((com.misatv.compose.data.SearchProgress) -> Unit)? = null,
     ): List<Vod> = withContext(Dispatchers.IO) {
         val query = keyword.trim()
         if (query.isEmpty()) return@withContext emptyList()
@@ -533,6 +534,16 @@ class Repository private constructor(context: Context) {
         if (cachedRound != null && System.currentTimeMillis() - cachedRound.at < SEARCH_QUERY_TTL_MS) {
             RuntimeLog.log("Search", "聚合缓存命中 keyword=$query count=${cachedRound.value.size}")
             onBatch?.invoke(cachedRound.value)
+            // v84：缓存回放也发一个"已完成"进度快照，让结果卡片正常收起转圈。
+            onProgress?.invoke(
+                com.misatv.compose.data.SearchProgress(
+                    keyword = query, done = targets.size, total = targets.size,
+                    hits = targets.size, errors = 0, timedOut = false, finished = true,
+                    perSource = targets.map {
+                        com.misatv.compose.data.SearchSourceStat(it.key, it.displayName, "ok", 0)
+                    },
+                )
+            )
             activeSearchCancel = null
             return@withContext cachedRound.value
         }
@@ -541,9 +552,15 @@ class Repository private constructor(context: Context) {
         // 增量合并：key = id|name；保留源层级更高的那条（快源优先），补封面。
         val merged = Collections.synchronizedMap(LinkedHashMap<String, Vod>())
         val siteByKey = targets.associateBy { it.key }
+        // v84：记录每条结果被哪些源命中，用于卡片「另有 N 个源」角标。
+        val sourceNameByKey = targets.associate { it.key to it.displayName }
+        val hitSources = Collections.synchronizedMap(HashMap<String, MutableSet<String>>())
+        // v84：每个源的原始命中（去重前），供结果卡片「只看某源」筛选。
+        val sourceItems = Collections.synchronizedMap(LinkedHashMap<String, List<Vod>>())
         fun absorb(list: List<Vod>) {
             for (v in list) {
                 val k = v.id + "\u0000" + v.name
+                hitSources.getOrPut(k) { java.util.Collections.synchronizedSet(LinkedHashSet()) }.add(v.siteKey)
                 val exist = merged[k]
                 if (exist == null) {
                     merged[k] = v
@@ -555,7 +572,16 @@ class Repository private constructor(context: Context) {
             }
         }
         fun snapshot(): List<Vod> = synchronized(merged) {
-            merged.values.toList().sortedWith(
+            merged.values.toList().map { v ->
+                val k = v.id + "\u0000" + v.name
+                val srcs = hitSources[k]?.toList().orEmpty()
+                val keep = siteByKey[v.siteKey]
+                val same = (srcs.size - 1).coerceAtLeast(0)
+                v.copy(
+                    sourceName = v.sourceName.ifBlank { sourceNameByKey[v.siteKey] ?: keep?.displayName ?: v.siteKey },
+                    sameFromOther = maxOf(v.sameFromOther, same),
+                )
+            }.sortedWith(
                 compareByDescending<Vod> { titleScore(query, it.name) }
                     .thenBy { siteTier(siteByKey[it.siteKey]) }
                     .thenBy { it.name }
@@ -569,6 +595,26 @@ class Repository private constructor(context: Context) {
         val slowDone = AtomicInteger(0)
         val done = AtomicInteger(0)
         var anyFailed = false
+
+        // v84 对齐上游：逐源命中统计，驱动搜索页结果卡片与源标签筛选。
+        // 放在 done 声明之后，emitProgress 才能读取完成数。
+        val sourceStats = java.util.concurrent.CopyOnWriteArrayList<com.misatv.compose.data.SearchSourceStat>()
+        fun emitProgress(finished: Boolean, timedOut: Boolean) {
+            val cb = onProgress ?: return
+            cb(
+                com.misatv.compose.data.SearchProgress(
+                    keyword = query,
+                    done = done.get(),
+                    total = targets.size,
+                    hits = sourceStats.count { it.status == "ok" },
+                    errors = sourceStats.count { it.status == "error" },
+                    timedOut = timedOut,
+                    finished = finished,
+                    perSource = sourceStats.sortedByDescending { it.count },
+                    sourceItems = synchronized(sourceItems) { LinkedHashMap(sourceItems) },
+                )
+            )
+        }
 
         runCatching {
             withTimeout(SEARCH_ROUND_BUDGET_MS) {
@@ -601,20 +647,40 @@ class Repository private constructor(context: Context) {
                                     fetched
                                 }
                                 if (items.isNotEmpty() && !stale()) {
-                                    absorb(applyBlocked(items))
+                                    val kept = applyBlocked(items)
+                                    sourceItems[s.key] = kept
+                                    absorb(kept)
+                                    sourceStats.add(
+                                        com.misatv.compose.data.SearchSourceStat(
+                                            key = s.key, name = s.displayName,
+                                            status = if (kept.isEmpty()) "empty" else "ok", count = kept.size,
+                                        )
+                                    )
                                     RuntimeLog.log("Search", "站点命中 name=${s.name} count=${items.size}")
                                     onBatch?.invoke(snapshot())
+                                } else if (!stale()) {
+                                    sourceStats.add(
+                                        com.misatv.compose.data.SearchSourceStat(
+                                            key = s.key, name = s.displayName, status = "empty", count = 0,
+                                        )
+                                    )
                                 }
                                 Unit
                             }.onFailure { e ->
                                 if (e !is CancellationException && !stale()) {
                                     anyFailed = true
+                                    sourceStats.add(
+                                        com.misatv.compose.data.SearchSourceStat(
+                                            key = s.key, name = s.displayName, status = "error", count = 0,
+                                        )
+                                    )
                                     RuntimeLog.warn("Search", "站点失败/超时 name=${s.name} api=${s.api.take(60)} err=${e.message}")
                                 }
                             }.getOrElse { Unit }
                             if (s.type == 3 || s.spiderToken.isNotBlank()) slowDone.incrementAndGet()
                             else fastDone.incrementAndGet()
                             done.incrementAndGet()
+                            emitProgress(finished = false, timedOut = false)
 
                             // 尾部收口：结果够用、快源全完成、只剩慢源时，再等 grace 就收口。
                             if (!stale() && merged.size >= SEARCH_TAIL_MIN &&
@@ -648,6 +714,8 @@ class Repository private constructor(context: Context) {
         }
 
         activeSearchCancel = null
+        // v84：发送最终进度快照（含收口/超时标记），驱动结果卡片收起转圈。
+        if (!stale()) emitProgress(finished = true, timedOut = cancelled.get())
         val result = snapshot()
         val final = if (result.isEmpty()) DemoCatalog.search(query) else result
         // 只缓存"干净"的一轮：无失败、非超时、未被取消。
