@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
@@ -105,15 +107,18 @@ fun DetailPage(vm: AppViewModel) {
         else -> "播放"
     }
 
-    // 相关推荐：按上游用豆瓣 API 拉真实数据（取消原来的 DemoCatalog 假数据）。
+    // 豆瓣附加区：按上游一次拉「相关推荐 + 影评」真实数据（取消原来的 DemoCatalog 假数据）。
     // 异步加载，失败保留空列表，不影响选集与播放。
-    var doubanRecs by remember(vod.id) { mutableStateOf<List<com.misatv.compose.spider.DoubanApi.Rec>>(emptyList()) }
+    var doubanExtra by remember(vod.id) { mutableStateOf<com.misatv.compose.spider.DoubanApi.DetailExtra?>(null) }
     var recLoading by remember(vod.id) { mutableStateOf(true) }
+    var selectedReview by remember(vod.id) { mutableStateOf<com.misatv.compose.spider.DoubanApi.Review?>(null) }
     LaunchedEffect(vod.id, vod.name) {
         recLoading = true
-        doubanRecs = com.misatv.compose.spider.DoubanApi.loadRecommendations(vod.name, vod.year)
+        doubanExtra = com.misatv.compose.spider.DoubanApi.loadDetailExtra(vod.name, vod.year)
         recLoading = false
     }
+    val doubanRecs = doubanExtra?.recommendations.orEmpty()
+    val doubanReviews = doubanExtra?.reviews.orEmpty()
     // 豆瓣条目 → Vod 映射，供横向卡片墙复用 PosterCard（1:1 上游样式）
     val related = remember(doubanRecs) {
         doubanRecs.map { rec ->
@@ -126,6 +131,10 @@ fun DetailPage(vm: AppViewModel) {
                 description = rec.subtitle,
             )
         }
+    }
+    // 上游默认：有相关推荐则选「相关推荐」，否则有影评选「影评」。
+    var recommendTab by remember(vod.id, doubanExtra) {
+        mutableStateOf(if (doubanRecs.isNotEmpty()) "相关推荐" else if (doubanReviews.isNotEmpty()) "影评" else "相关推荐")
     }
     // 点击推荐：对齐上游「回主界面并执行一次全源搜索」（而非直接开详情）。
     fun onRecommend(item: com.misatv.compose.data.Vod) {
@@ -374,11 +383,20 @@ fun DetailPage(vm: AppViewModel) {
                     }
                 }
             }
-            // 相关推荐：Tab（视频 / 相关推荐），对齐参考样式。
-            var recommendTab by remember(vod.id) { mutableStateOf("相关推荐") }
+            // 豆瓣附加区：标题 + Tab（相关推荐 / 影评），对齐上游 _DoubanExtraPanel。
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text("豆瓣", fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    listOf("视频", "相关推荐").forEach { tab ->
+                    val tabs = when {
+                        recLoading -> listOf("相关推荐", "影评")
+                        doubanRecs.isEmpty() && doubanReviews.isEmpty() -> listOf("相关推荐")
+                        else -> listOf("相关推荐", "影评").filter {
+                            (it == "相关推荐" && doubanRecs.isNotEmpty()) || (it == "影评" && doubanReviews.isNotEmpty())
+                        }
+                    }
+                    tabs.forEach { tab ->
                         val active = tab == recommendTab
                         Column(horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.clickable { recommendTab = tab }) {
@@ -397,7 +415,7 @@ fun DetailPage(vm: AppViewModel) {
                 Spacer(Modifier.height(10.dp))
             }
             // 相关推荐：对齐上游 — 豆瓣真实数据 + 横向滚动卡片墙（124dp 竖海报 + 年份 + 豆瓣评分）。
-            // 未选「视频」时显示推荐墙；点击条目回主界面全源搜索。
+            // 点击条目回主界面全源搜索。
             if (recommendTab == "相关推荐") {
                 when {
                     recLoading -> {
@@ -424,8 +442,76 @@ fun DetailPage(vm: AppViewModel) {
                         }
                     }
                 }
+            } else if (recommendTab == "影评") {
+                // 对齐上游 _DoubanExtraPanel：标题（2 行）+ 摘要（3 行）+ 作者 · 评分，点击弹窗看全文。
+                when {
+                    recLoading -> {
+                        Box(Modifier.fillMaxWidth().height(200.dp), Alignment.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+                        }
+                    }
+                    doubanReviews.isEmpty() -> {
+                        Box(Modifier.fillMaxWidth().height(160.dp), Alignment.Center) {
+                            Text("暂无影评", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                        }
+                    }
+                    else -> {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                            doubanReviews.forEachIndexed { idx, review ->
+                                if (idx > 0) {
+                                    Box(Modifier.fillMaxWidth().height(1.dp)
+                                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)))
+                                }
+                                Column(Modifier.fillMaxWidth().clickable { selectedReview = review }
+                                    .padding(vertical = 6.dp)) {
+                                    Text(review.title, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    if (review.abstract.isNotBlank()) {
+                                        Spacer(Modifier.height(5.dp))
+                                        Text(review.abstract, fontSize = 13.sp, lineHeight = 20.sp,
+                                            maxLines = 3, overflow = TextOverflow.Ellipsis,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.66f))
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    val meta = mutableListOf<String>()
+                                    if (review.author.isNotBlank()) meta.add(review.author)
+                                    review.rating?.let {
+                                        meta.add("${String.format(java.util.Locale.US, "%.1f", it)} 星")
+                                    }
+                                    if (meta.isNotEmpty()) {
+                                        Text(meta.joinToString(" · "), fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(40.dp))
+        }
+        // 影评弹窗：对齐上游 _showReview。
+        selectedReview?.let { review ->
+            AlertDialog(
+                onDismissRequest = { selectedReview = null },
+                title = { Text(review.title, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column {
+                        val meta = mutableListOf<String>()
+                        if (review.author.isNotBlank()) meta.add(review.author)
+                        review.rating?.let {
+                            meta.add("${String.format(java.util.Locale.US, "%.1f", it)} 星")
+                        }
+                        if (meta.isNotEmpty()) {
+                            Text(meta.joinToString(" · "), fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text(review.abstract.ifBlank { "暂无摘要" }, fontSize = 14.sp, lineHeight = 22.sp)
+                    }
+                },
+                confirmButton = { TextButton(onClick = { selectedReview = null }) { Text("关闭") } },
+            )
         }
     }
 }
