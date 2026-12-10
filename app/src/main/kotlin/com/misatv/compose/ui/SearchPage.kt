@@ -1,6 +1,8 @@
 package com.misatv.compose.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
@@ -38,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -87,8 +90,19 @@ fun SearchPage(vm: AppViewModel) {
                     shape = RoundedCornerShape(18.dp),
                     placeholder = { Text("搜索电影、剧集、动漫…；@ 指定站点，year:/type:/area: 过滤，-词 排除", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Search, null) },
-                    trailingIcon = if (input.isEmpty()) null else {
-                        { IconButton(onClick = { input = "" }) { Icon(Icons.Default.Close, "清空") } }
+                    // v81：绑定键盘搜索键 + 输入框内搜索按钮。此前输入框只更新文本、
+                    // 既不响应软键盘「搜索/回车」也没有提交按钮，导致「搜索页搜不了」。
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { submit(input) }),
+                    trailingIcon = {
+                        Row {
+                            IconButton(onClick = { submit(input) }) {
+                                Icon(Icons.Default.Search, "搜索", tint = MaterialTheme.colorScheme.primary)
+                            }
+                            if (input.isNotEmpty()) {
+                                IconButton(onClick = { input = "" }) { Icon(Icons.Default.Close, "清空") }
+                            }
+                        }
                     },
                 )
                 if (vm.searchHistory.isNotEmpty() && !hasResult) {
