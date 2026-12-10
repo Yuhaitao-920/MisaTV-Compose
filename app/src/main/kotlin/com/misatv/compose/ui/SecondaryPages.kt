@@ -1327,6 +1327,9 @@ fun DriveLoginPage() {
     var pageLoading by remember { mutableStateOf(true) }
     // v51：JS 识别到二维码后把图片 dataURL 回调到这里，由 Compose 在视口正中叠加显示（不依赖网页 CSS）。
     var qrDataUrl by remember { mutableStateOf("") }
+    // v60：对齐上游 _resetSession——每个站点首次加载后只清一次会话并 reload，让 SPA 落到扫码态。
+    // 用 mutableSet 记录已重置过的 provider，切站点不重复；退出页面即销毁，下次进入重新清一次。
+    val sessionResetDone = remember { mutableSetOf<String>() }
     // WebViewClient 在 factory 里创建，闭包捕获的 selected 会过时；用 rememberUpdatedState 取最新值。
     val selectedState = androidx.compose.runtime.rememberUpdatedState(selected)
     val saved = vm.repo.driveCookies()
@@ -1357,12 +1360,45 @@ fun DriveLoginPage() {
         }
     }
 
-    // 定时轮询 WebView Cookie， detects 登录成功后自动注入加固壳。
+    // 定时轮询 WebView Cookie / localStorage， detects 登录成功后自动注入加固壳。
     LaunchedEffect(selected, polling) {
         if (!polling) return@LaunchedEffect
         val cfg = driveConfigs[selected] ?: return@LaunchedEffect
         while (polling) {
             kotlinx.coroutines.delay(1500)
+            val wv = webView
+            // v60：对齐上游 useLocalStorageToken——迅雷登录后 token 在 localStorage 而非 Cookie，
+            // 扫 localStorage 里的 credentials_* / token / auth_token，拿到带 access/refresh token 的即视为成功。
+            var lsToken: String? = null
+            if (wv != null && selected == "thunder") {
+                val lsJs = "(function(){try{var f='';" +
+                    "for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(!k)continue;" +
+                    "if(k.indexOf('credentials_')===0||k==='token'||k==='auth_token'){var raw=localStorage.getItem(k);" +
+                    "if(!raw)continue;try{var o=JSON.parse(raw);if(o&&typeof o==='object'){var at=o.access_token||o.accessToken||'';" +
+                    "var rt=o.refresh_token||o.refreshToken||'';if((typeof at==='string'&&at.length>=10)||(typeof rt==='string'&&rt.length>=10)){" +
+                    "return JSON.stringify({token_type:o.token_type||o.tokenType||'Bearer',access_token:at,refresh_token:rt});}}}catch(e){" +
+                    "if(!f&&raw.length>=20)f=raw;}}}return f||null;}catch(e){return null;}})()"
+                lsToken = runCatching {
+                    val d = kotlinx.coroutines.CompletableDeferred<String?>()
+                    wv.evaluateJavascript(lsJs) { r ->
+                        d.complete(r?.takeIf { it != "null" && it.isNotBlank() })
+                    }
+                    kotlinx.coroutines.withTimeoutOrNull(600) { d.await() }
+                }.getOrNull()
+            }
+            if (!lsToken.isNullOrBlank()) {
+                com.misatv.compose.RuntimeLog.log("LoginPage", "localStorage token detected provider=$selected len=${lsToken.length}")
+                vm.repo.saveDriveCookie(selected, lsToken)
+                vm.pendingLoginProvider = ""
+                vm.autoLoginJumpKey = ""
+                vm.playRetryTick++
+                vm.resumeFullscreenAfterLogin = true
+                message = "✅ ${cfg.name}登录成功，正在返回继续播放…"
+                polling = false
+                kotlinx.coroutines.delay(700)
+                actions.back()
+                return@LaunchedEffect
+            }
             val raw = runCatching {
                 android.webkit.CookieManager.getInstance().getCookie(cfg.scope).orEmpty()
             }.getOrDefault("")
@@ -1475,6 +1511,22 @@ fun DriveLoginPage() {
                                                 "return JSON.stringify({title:document.title,len:t.length,head:t.slice(0,80)});})()"
                                         ) { r ->
                                             com.misatv.compose.RuntimeLog.log("LoginPage", "onPageFinished provider=$diagKey url=${url?.take(90)} body=$r")
+                                        }
+                                        // v60：对齐上游 _resetSession——首次加载后清 Cookie + localStorage 并 reload 一次，
+                                        // 让迅雷 SPA 从「打开APP」引导态重新落到扫码登录态。每个 provider 只做一次，防死循环。
+                                        if (diagKey == "thunder" && !sessionResetDone.contains("thunder")) {
+                                            sessionResetDone.add("thunder")
+                                            com.misatv.compose.RuntimeLog.log("LoginPage", "resetSession: clear cookies+storage then reload (thunder)")
+                                            val clearJs = "(function(){try{localStorage.clear();sessionStorage.clear();}catch(e){}})()"
+                                            // 严格按上游顺序：先清所有 Cookie（异步回调）→ 再清 storage → 最后 reload。
+                                            try {
+                                                android.webkit.CookieManager.getInstance().removeAllCookies {
+                                                    view?.evaluateJavascript(clearJs) { view?.reload() }
+                                                }
+                                            } catch (_: Exception) {
+                                                view?.evaluateJavascript(clearJs) { view?.reload() }
+                                            }
+                                            return
                                         }
                                         val cur = driveConfigs[selectedState.value] ?: return
                                         // 非破坏性脚本：把二维码居中到视口 + 点扫码tab，不裁剪页面。
