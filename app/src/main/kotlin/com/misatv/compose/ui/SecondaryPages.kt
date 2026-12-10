@@ -1588,7 +1588,7 @@ fun DriveLoginPage() {
                                         // v63：不再强依赖 isForMainFrame——部分 Android WebView 主文档请求该字段为 false，
                                         // 导致 v61/v62 拦截被整体跳过（日志无 fetchThunderDesktopPage 记录即是铁证）。
                                         // 改用 host + Accept:text/html + 根路径 判定主文档，isForMainFrame 仅作加分项。
-                                        val accept = req.headers["Accept"].orEmpty()
+                                        val accept = req.requestHeaders["Accept"].orEmpty()
                                         val isHtml = accept.contains("text/html", ignoreCase = true)
                                         val path = u.path.orEmpty()
                                         val isGet = "GET".equals(req.method, ignoreCase = true)
