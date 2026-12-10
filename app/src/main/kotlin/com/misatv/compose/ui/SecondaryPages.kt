@@ -768,7 +768,7 @@ private val driveConfigs = mapOf(
         hideSelectors = listOf("#TANGRAM__PSP_3__footerWrapper", ".pass-footer", ".app-download")),
     "115" to DriveCfg("115", "https://115.com/", "https://115.com", listOf("UID", "CID", "SEID")),
     "bili" to DriveCfg("哔哩哔哩", "https://passport.bilibili.com/login", "https://www.bilibili.com", listOf("SESSDATA", "DedeUserID")),
-    "thunder" to DriveCfg("迅雷", "https://pan.xunlei.com/", "https://pan.xunlei.com", listOf("sessionid", "userid"), wideViewport = true),
+    "thunder" to DriveCfg("迅雷", "https://pan.xunlei.com/login", "https://pan.xunlei.com", listOf("sessionid", "userid"), wideViewport = true),
     "guangya" to DriveCfg("光鸭", "https://www.guangyapan.com/home/", "https://www.guangyapan.com", listOf("token", "access_token")),
 )
 
@@ -1583,10 +1583,23 @@ fun DriveLoginPage() {
                                         // 返回 null = 不拦截、交给 WebView 默认网络栈（等价于 super，且避开 Kotlin 两个重载的歧义）
                                         val req = request ?: return null
                                         val u = req.url
-                                        val isMainDoc = req.isForMainFrame &&
-                                            "https".equals(u.scheme, ignoreCase = true) &&
-                                            "pan.xunlei.com".equals(u.host, ignoreCase = true)
-                                        if (selectedState.value != "thunder" || !isMainDoc) return null
+                                        val host = u.host.orEmpty()
+                                        if (!host.equals("pan.xunlei.com", ignoreCase = true)) return null
+                                        // v63：不再强依赖 isForMainFrame——部分 Android WebView 主文档请求该字段为 false，
+                                        // 导致 v61/v62 拦截被整体跳过（日志无 fetchThunderDesktopPage 记录即是铁证）。
+                                        // 改用 host + Accept:text/html + 根路径 判定主文档，isForMainFrame 仅作加分项。
+                                        val accept = req.headers["Accept"].orEmpty()
+                                        val isHtml = accept.contains("text/html", ignoreCase = true)
+                                        val path = u.path.orEmpty()
+                                        val isGet = "GET".equals(req.method, ignoreCase = true)
+                                        // 主文档：GET + (isForMainFrame 或 Accept:text/html)。必须带 isGet，避免误伤 XHR 接口。
+                                        val isDoc = isGet && (req.isForMainFrame || isHtml || path == "/" || path.isEmpty())
+                                        com.misatv.compose.RuntimeLog.log(
+                                            "LoginPage",
+                                            "intercept host=$host main=${req.isForMainFrame} method=${req.method} path=$path accept=${accept.take(24)} sel=${selectedState.value} isDoc=$isDoc"
+                                        )
+                                        if (selectedState.value != "thunder" || !isDoc) return null
+                                        if (!"https".equals(u.scheme, ignoreCase = true)) return null
                                         val cookie = runCatching {
                                             android.webkit.CookieManager.getInstance().getCookie(u.toString()).orEmpty()
                                         }.getOrDefault("")
