@@ -77,19 +77,62 @@ internal object ImageRelay {
         }
     }
 
-    /** 把豆瓣图片原始地址改写成走本地中继；非豆瓣原样返回。 */
+    private const val DEFAULT_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+    /**
+     * 解析 TVBox/CatVod 的图床 URL 格式：`图片地址@Header1=值1@Header2=值2`。
+     * 加固壳返回的 vod_pic 就是这个格式（实测 `@Referer=...@User-Agent=...`），
+     * 之前直接用 URI.create 解析整串会拿到错误 host，导致豆瓣判断与改写全部失效。
+     */
+    private data class ParsedImage(val url: String, val headers: Map<String, String>)
+
+    private fun parseImage(raw: String): ParsedImage {
+        val parts = raw.trim().split('@')
+        val url = parts.firstOrNull()?.trim().orEmpty()
+        val headers = LinkedHashMap<String, String>()
+        for (i in 1 until parts.size) {
+            val part = parts[i]
+            val eq = part.indexOf('=')
+            if (eq > 0) {
+                val key = part.substring(0, eq).trim()
+                val value = part.substring(eq + 1).trim()
+                if (key.isNotEmpty()) headers[key.lowercase(Locale.ROOT)] = value
+            }
+        }
+        return ParsedImage(url, headers)
+    }
+
+    /**
+     * 把图片地址（含 TVBox @header 格式）改写到本地中继：
+     *  · 豆瓣图、或带自定义 header 的图 → 走中继，把 header 交给中继回源；
+     *  · 普通无 header 的非豆瓣图 → 原样返回，交给 Coil 直连。
+     * 幂等：已是本机中继地址则原样返回。
+     */
     fun wrap(raw: String): String {
-        val url = raw.trim()
-        if (url.isEmpty()) return raw
-        if (!isDoubanImage(url)) return raw
-        val target = java.net.URLEncoder.encode(url, "UTF-8")
-        val ref = java.net.URLEncoder.encode("https://www.douban.com/", "UTF-8")
-        return "http://127.0.0.1:$PORT/img?u=$target&ref=$ref"
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return raw
+        if (trimmed.contains("127.0.0.1:$PORT", ignoreCase = true)) return raw
+        val parsed = parseImage(trimmed)
+        if (parsed.url.isEmpty()) return raw
+        val douban = isDoubanImage(parsed.url)
+        // 只有豆瓣图或带 @header 的图需要中继；普通图直连即可。
+        if (!douban && parsed.headers.isEmpty()) return raw
+        val host = runCatching { java.net.URI.create(parsed.url).host }
+            .getOrDefault("")
+        RuntimeLog.log(TAG, "wrap host=$host douban=$douban headers=${parsed.headers.keys} raw=${parsed.url.take(120)}")
+        val referer = parsed.headers["referer"].takeIf { !it.isNullOrBlank() }
+            ?: if (douban) "https://www.douban.com/" else ""
+        val ua = parsed.headers["user-agent"].takeIf { !it.isNullOrBlank() } ?: DEFAULT_UA
+        fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8")
+        return "http://127.0.0.1:$PORT/img?u=${enc(parsed.url)}&ref=${enc(referer)}&ua=${enc(ua)}"
     }
 
     /** 判断是否为豆瓣图床（img*.doubanio.com / douban.com），与上游 isDoubanImageUrl 对齐。 */
     fun isDoubanImage(raw: String): Boolean {
-        val host = runCatching { java.net.URI.create(raw.trim()).host?.lowercase(Locale.ROOT) }
+        // 兼容传入带 @header 的整串：先剥出真实 URL 再解析 host。
+        val url = if (raw.contains('@')) parseImage(raw).url else raw.trim()
+        val host = runCatching { java.net.URI.create(url).host?.lowercase(Locale.ROOT) }
             .getOrNull() ?: return false
         return host.endsWith("doubanio.com") ||
             host.endsWith("douban.com") ||
@@ -123,6 +166,7 @@ internal object ImageRelay {
             }
             val target = (params["u"] ?: params["url"] ?: "").trim()
             val referer = (params["ref"] ?: "").trim()
+            val ua = (params["ua"] ?: "").trim().ifBlank { DEFAULT_UA }
             if (target.isEmpty()) {
                 write(socket, 400, "text/plain; charset=utf-8", "缺少 url".toByteArray(Charsets.UTF_8), isHead)
                 return
@@ -139,7 +183,7 @@ internal object ImageRelay {
             }
 
             val builder = Request.Builder().url(target)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                .header("User-Agent", ua)
             if (referer.isNotBlank()) builder.header("Referer", referer)
             try {
                 client.newCall(builder.build()).execute().use { response ->
