@@ -1031,6 +1031,8 @@ fun PlayerPage(vm: AppViewModel) {
                             onValueChange = { skipOutro = it.toInt() },
                             onValueChangeFinished = { vm.repo.prefs.skipOutroSec = skipOutro })
                         Text("${skipOutro} 秒", style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(8.dp))
+                        TextButton(onClick = { showSkipDialog = false }) { Text("取消") }
                     }
                 },
                 confirmButton = {
@@ -1045,7 +1047,6 @@ fun PlayerPage(vm: AppViewModel) {
                         showSkipDialog = false
                     }) { Text("跳过片尾") }
                 },
-                neutralButton = { TextButton(onClick = { showSkipDialog = false }) { Text("取消") } },
             )
         }
 
