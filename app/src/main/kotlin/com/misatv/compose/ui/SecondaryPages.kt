@@ -790,90 +790,227 @@ private fun jsLiteral(s: String): String =
  */
 private fun scanLoginJs(cfg: DriveCfg): String {
     val hideJson = cfg.hideSelectors.joinToString(",") { jsLiteral(it) }
+    val loginJson = cfg.loginSelectors.joinToString(",") { jsLiteral(it) }
     val cssJson = jsLiteral(cfg.extraCss)
     val isolateJs = cfg.isolate.toString()
     return """
         (function () {
-          // v51：二维码不再用网页内 position:fixed 居中——WebView 的 textZoom 会让 layout viewport
-          // 宽于屏幕，left:50% 落到页面中央而非屏幕中央。改为把二维码图片 dataURL 回调给 Compose，
-          // 由 Compose 在视口正中叠加显示，彻底脱离网页 CSS / WebView viewport 影响。
+          // v52：统一二维码抓取。夸克二维码是 canvas 能被 v51 抓到，但 UC/115/迅雷/光鸭的二维码
+          // 可能是 SVG / background-image / 同源 iframe / 小尺寸 / data URI，v51 只认 canvas+img 且最小 70px，
+          // 全部漏掉。这里统一增强：SVG 转 PNG、背景图、iframe 递归、放宽尺寸比例、更多 qr 选择器。
           function emitQr(src) {
             try {
-              if (src === window.__misatv_qr_data) return;
+              if (!src || src === window.__misatv_qr_data) return;
               window.__misatv_qr_data = src;
               if (window.MisatvQr && window.MisatvQr.onQr) window.MisatvQr.onQr(src);
             } catch (e) {}
           }
+          // SVG 二维码：Compose 侧只认位图 data URL，这里用 canvas 把 SVG 画成 PNG。
+          function svgToPng(svg) {
+            try {
+              var r = svg.getBoundingClientRect();
+              var w = Math.round(r.width) || 240, h = Math.round(r.height) || 240;
+              var clone = svg.cloneNode(true);
+              clone.setAttribute('width', w); clone.setAttribute('height', h);
+              clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+              var xml = new XMLSerializer().serializeToString(clone);
+              var img = new Image();
+              img.onload = function () {
+                try {
+                  var c = document.createElement('canvas'); c.width = w; c.height = h;
+                  c.getContext('2d').drawImage(img, 0, 0, w, h);
+                  emitQr(c.toDataURL('image/png'));
+                } catch (e) {}
+              };
+              img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+            } catch (e) {}
+          }
+          // 从元素里取出二维码图片地址/像素；异步方式(SVG)会自己回调 emitQr。
+          function qrSource(el) {
+            var tag = (el.tagName || '').toUpperCase();
+            try {
+              if (tag === 'CANVAS' && el.width > 0 && el.height > 0) return el.toDataURL('image/png');
+            } catch (e) {}
+            try { if (tag === 'SVG') { svgToPng(el); return ''; } } catch (e) {}
+            try {
+              if (tag === 'IMG') {
+                var s = el.currentSrc || el.src || el.getAttribute('src') || '';
+                if (s && s.indexOf('data:') === 0) return s;
+                if (s && s.indexOf('http') === 0) return s;
+                if (s) { try { return new URL(s, location.href).href; } catch (e) {} }
+              }
+            } catch (e) {}
+            // 二维码是 div 的 background-image（不少站点这么做）。
+            try {
+              var bg = (getComputedStyle(el).backgroundImage || '');
+              var m = /url\(["']?([^"')]+)["']?\)/.exec(bg);
+              if (m && m[1]) {
+                var u = m[1];
+                if (u.indexOf('data:') === 0 || u.indexOf('http') === 0) return u;
+                return new URL(u, location.href).href;
+              }
+            } catch (e) {}
+            return '';
+          }
+          function visibleArea(el) {
+            try {
+              var st = getComputedStyle(el);
+              if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return 0;
+              var r = el.getBoundingClientRect();
+              if (r.width < 36 || r.height < 36) return 0;
+              var ratio = r.width / r.height;
+              if (ratio < 0.45 || ratio > 2.2) return 0;
+              return r.width * r.height;
+            } catch (e) { return 0; }
+          }
+          function isLogo(el) {
+            var s = ((el.id || '') + ' ' + (el.className && el.className.toString ? el.className.toString() : '')).toLowerCase();
+            var logo = /logo|banner|advert|app-download|footer/.test(s);
+            var qr = /qr|code|ewm|erweima/.test(s);
+            return logo && !qr;
+          }
+          function scanDoc(doc, depth) {
+            var best = null, bestScore = 0, seen = [];
+            var selectors = [
+              '[class*=qrcode] canvas','[id*=qrcode] canvas','[class*=qr-code] canvas','[class*=qr] canvas','[id*=qr] canvas',
+              '[class*=qrcode] img','[id*=qrcode] img','[class*=qr-code] img','[class*=qr] img','[id*=qr] img',
+              '[class*=qrcode] svg','[class*=qr] svg','[class*=ewm] img','[class*=ewm] canvas','[class*=ewm] svg',
+              'canvas','img','svg'
+            ];
+            for (var q = 0; q < selectors.length; q++) {
+              var nodes;
+              try { nodes = doc.querySelectorAll(selectors[q]); } catch (e) { continue; }
+              for (var i = 0; i < nodes.length; i++) {
+                var el = nodes[i];
+                if (seen.indexOf(el) >= 0) continue;
+                seen.push(el);
+                if (isLogo(el)) continue;
+                var a = visibleArea(el);
+                if (!a) continue;
+                var hint = ((el.id || '') + ' ' + (el.className && el.className.toString ? el.className.toString() : ''));
+                var explicit = /qr|code|ewm|erweima/i.test(hint);
+                var score = a * (explicit ? 2 : 1);
+                if (score > bestScore) { bestScore = score; best = el; }
+              }
+            }
+            // 背景图形式的二维码容器（class/id 含 qr/ewm）。
+            var divs = doc.querySelectorAll('[class*=qr],[id*=qr],[class*=ewm],[id*=ewm],[class*=erweima]');
+            for (var d = 0; d < divs.length; d++) {
+              var dv = divs[d];
+              if (seen.indexOf(dv) >= 0) continue;
+              var ba = visibleArea(dv);
+              if (!ba) continue;
+              try {
+                var dbi = getComputedStyle(dv).backgroundImage || '';
+                if (dbi && dbi !== 'none') {
+                  var sc = ba * 1.5;
+                  if (sc > bestScore) { bestScore = sc; best = dv; }
+                }
+              } catch (e) {}
+            }
+            if (best) {
+              // 兜底：把网页自身的二维码滚到视口正中。即使 Compose 抽取的 dataURL 显示失败
+              // （跨域图片 Coil 加载不了、SVG 异步未完成），用户也能看到居中的官方二维码。
+              try { best.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+              var src = qrSource(best);
+              if (src) emitQr(src);
+              return true;
+            }
+            // 同源 iframe 递归（UC/115 的登录框常在 iframe 里）。
+            if (depth < 2) {
+              var frames = doc.querySelectorAll('iframe');
+              for (var f = 0; f < frames.length; f++) {
+                try {
+                  var fd = frames[f].contentDocument;
+                  if (fd && fd.body && scanDoc(fd, depth + 1)) return true;
+                } catch (e) {}
+              }
+            }
+            return false;
+          }
+          function clickText(words, maxLen) {
+            var nodes = document.querySelectorAll('div,span,a,button,li');
+            for (var i = 0; i < nodes.length; i++) {
+              var el = nodes[i];
+              var txt = (el.innerText || '').trim();
+              if (txt.length <= maxLen && words.indexOf(txt) >= 0) {
+                var r = el.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0) { try { el.click(); return true; } catch (e) {} }
+              }
+            }
+            return false;
+          }
+          // 网页登录卡片居中兜底（对标上游 _buildLoginScript 逐层祖先 flex 居中）。
+          // v51 删掉这段后，抓取失败的站点二维码会跑到视口外，表现为「不显示」。
+          function centerLoginCard() {
+            var loginSels = [$loginJson];
+            var target = null;
+            for (var i = 0; i < loginSels.length && !target; i++) {
+              try { target = document.querySelector(loginSels[i]); } catch (e) {}
+            }
+            if (!target) return;
+            function keep(el) {
+              var tag = (el.tagName || '').toLowerCase();
+              if (tag === 'iframe' || tag === 'canvas' || tag === 'img' || tag === 'svg' || tag === 'input' || tag === 'form') return true;
+              var hint = ((el.className || '') + ' ' + (el.id || '')).toString();
+              return /login|qrcode|qr|code|ewm|account|passport|tab|sms|phone/i.test(hint);
+            }
+            var hide = [$hideJson];
+            hide.forEach(function (sel) {
+              try { Array.prototype.forEach.call(document.querySelectorAll(sel), function (el) {
+                el.style.setProperty('display', 'none', 'important');
+              }); } catch (e) {}
+            });
+            var chain = [], node = target;
+            while (node && node.parentElement && node.parentElement !== document.documentElement) {
+              var parent = node.parentElement;
+              Array.prototype.forEach.call(parent.children, function (sib) {
+                if (sib === node || sib.contains(target) || keep(sib)) return;
+                sib.style.setProperty('display', 'none', 'important');
+              });
+              chain.push(parent);
+              node = parent;
+            }
+            chain.forEach(function (el, index) {
+              el.style.setProperty('display', 'flex', 'important');
+              el.style.setProperty('align-items', 'center', 'important');
+              el.style.setProperty('justify-content', 'center', 'important');
+              el.style.setProperty('width', '100%', 'important');
+              el.style.setProperty('max-width', 'none', 'important');
+              el.style.setProperty('min-width', '0', 'important');
+              el.style.setProperty('margin', '0', 'important');
+              el.style.setProperty('padding', '0', 'important');
+              el.style.setProperty('transform', 'none', 'important');
+              el.style.setProperty('overflow', 'visible', 'important');
+              el.style.setProperty('float', 'none', 'important');
+              if (index === chain.length - 1) {
+                el.style.setProperty('height', 'auto', 'important');
+                el.style.setProperty('min-height', '100vh', 'important');
+              }
+            });
+            document.documentElement.style.setProperty('overflow', 'hidden', 'important');
+            if (document.body) {
+              document.body.style.setProperty('overflow', 'hidden', 'important');
+              document.body.style.setProperty('background', '#fff', 'important');
+            }
+            try { target.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+          }
           function attempt() {
           try {
             if ($isolateJs) {
-              var hide = [$hideJson];
-              hide.forEach(function (sel) {
-                try { Array.prototype.forEach.call(document.querySelectorAll(sel), function (el) {
-                  el.style.setProperty('display', 'none', 'important');
-                }); } catch (e) {}
-              });
               var st = document.getElementById('__misatv_login_style');
               if (!st) { st = document.createElement('style'); st.id = '__misatv_login_style'; (document.head || document.documentElement).appendChild(st); }
               st.textContent = $cssJson || '';
             }
-            function clickText(words, maxLen) {
-              var nodes = document.querySelectorAll('div,span,a,button,li');
-              for (var i = 0; i < nodes.length; i++) {
-                var el = nodes[i];
-                var txt = (el.innerText || '').trim();
-                if (txt.length <= maxLen && words.indexOf(txt) >= 0) {
-                  var r = el.getBoundingClientRect();
-                  if (r.width > 0 && r.height > 0) { try { el.click(); return true; } catch (e) {} }
-                }
-              }
-              return false;
-            }
             // 两步分开标记：先点「登录」打开登录框，再点「扫码登录」切 tab。
-            // 分开后即使某一步当次没渲染出来，下次注入仍会重试，不会因提前置位而永远停在不二维码的页面。
             if (!window.__misatv_login_opened) {
-              if (clickText(['登录', '立即登录', '登陆', '登录/注册'], 8)) window.__misatv_login_opened = true;
+              if (clickText(['登录', '立即登录', '登陆', '登录/注册', '登录网盘', 'Sign in'], 8)) window.__misatv_login_opened = true;
             }
             if (!window.__misatv_scan_clicked) {
-              if (clickText(['扫码登录', '二维码登录', '扫码', '二维码'], 8)) window.__misatv_scan_clicked = true;
+              if (clickText(['扫码登录', '二维码登录', '扫码', '二维码', '微信扫码', 'UC扫码', 'APP扫码', '扫码授权'], 10)) window.__misatv_scan_clicked = true;
             }
-            function squareArea(el) {
-              try {
-                var r = el.getBoundingClientRect();
-                if (r.width < 70 || r.height < 70) return 0;
-                var ratio = r.width / r.height;
-                if (ratio < 0.72 || ratio > 1.28) return 0;
-                return r.width * r.height;
-              } catch (e) { return 0; }
-            }
-            function isLogo(el) {
-              var s = ((el.id || '') + ' ' + (el.className && el.className.toString ? el.className.toString() : '')).toLowerCase();
-              return el.id === 'react-qrcode-logo' || /logo|banner|advert|download/.test(s);
-            }
-            // 先在「明确的二维码容器」里找，找不到再回退到页面里最大的近正方形可见元素。
-            var best = null, bestArea = 0;
-            var selectors = ['canvas', 'img', '.qrcode canvas', '.qr-code canvas',
-              '[class*=qrcode] canvas', '[id*=qrcode] canvas', '[class*=qr-code] img', '[class*=qr] img'];
-            for (var q = 0; q < selectors.length; q++) {
-              var nodes;
-              try { nodes = document.querySelectorAll(selectors[q]); } catch (e) { continue; }
-              for (var i = 0; i < nodes.length; i++) {
-                var el = nodes[i];
-                if (isLogo(el)) continue;
-                var a = squareArea(el);
-                if (a > bestArea) { bestArea = a; best = el; }
-              }
-            }
-            if (best) {
-              var src = '';
-              try { if (best.tagName === 'CANVAS') src = best.toDataURL('image/png'); } catch (e) {}
-              if (!src) { try { src = best.src || best.getAttribute('src') || ''; } catch (e) {} }
-              // 相对地址补成绝对地址，Compose 侧 AsyncImage 才能加载。
-              if (src && src.indexOf('data:') !== 0 && src.indexOf('http') !== 0) {
-                try { src = new URL(src, location.href).href; } catch (e) {}
-              }
-              if (src) emitQr(src);
-            }
+            scanDoc(document, 0);
+            if ($isolateJs) centerLoginCard();
           } catch (e) {}
           }
           attempt();
