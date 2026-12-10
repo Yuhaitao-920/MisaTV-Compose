@@ -152,18 +152,33 @@ private val playerBottomGradient = Brush.verticalGradient(listOf(Color.Transpare
 
 /** 统一「强制横屏全屏」：播放器与网盘登录返回共用，避免各写一套时序不一致导致登录返回不横屏。 */
 internal fun forceLandscape(activity: Activity) {
-    runCatching {
-        activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        val w = activity.window
-        val p = w.attributes
-        @Suppress("DEPRECATION")
-        p.flags = p.flags or WindowManager.LayoutParams.FLAG_FULLSCREEN
-        w.attributes = p
-        WindowCompat.getInsetsController(w, w.decorView)?.let { c ->
-            c.hide(WindowInsetsCompat.Type.systemBars())
-            c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        }
-    }.onFailure { com.misatv.compose.RuntimeLog.warn("Player", "强制横屏失败: ${it.message}") }
+    fun apply() {
+        runCatching {
+            // v75：与 forcePortrait 对称，必须用「强制」LANDSCAPE 而非 SENSOR_LANDSCAPE。
+            // SENSOR_LANDSCAPE 跟随传感器/受用户旋转锁影响，在部分 ROM 与横屏物理设备上
+            // 设置了也不会真正转横屏——这正是「网盘登录返回不横屏 / 竖屏全屏按钮没反应」的根因。
+            activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            val w = activity.window
+            val p = w.attributes
+            @Suppress("DEPRECATION")
+            p.flags = p.flags or WindowManager.LayoutParams.FLAG_FULLSCREEN
+            w.attributes = p
+            WindowCompat.getInsetsController(w, w.decorView)?.let { c ->
+                c.hide(WindowInsetsCompat.Type.systemBars())
+                c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+            com.misatv.compose.RuntimeLog.log(
+                "Orientation",
+                "forceLandscape applied requested=${activity.requestedOrientation} finishing=${activity.isFinishing}",
+            )
+        }.onFailure { com.misatv.compose.RuntimeLog.warn("Player", "强制横屏失败: ${it.message}") }
+    }
+    apply()
+    // 网盘登录成功返回时，登录页退场动画/系统栏恢复可能覆盖首次方向申请；
+    // 延迟补一次，确保最终停在横屏。Activity 已销毁则跳过。
+    activity.window.decorView.postDelayed({
+        if (!activity.isFinishing && !activity.isDestroyed) apply()
+    }, 260L)
 }
 
 /** 统一恢复竖屏 + 系统栏（离开播放器/直播页时调用）。 */
@@ -583,7 +598,7 @@ fun PlayerPage(vm: AppViewModel) {
             // 关键：真正请求横屏/竖屏，而不是只隐藏状态栏。configChanges 已声明
             // orientation|screenSize，旋转不会重建 Activity。
             activity.requestedOrientation = if (fullscreen)
-                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             else
                 android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             val win = activity.window

@@ -1600,17 +1600,10 @@ fun DriveLoginPage() {
     // 也避免「返回播放器→再横屏」来回抖动。返回播放器时播放器会重新申请横屏。
     DisposableEffect(Unit) {
         runCatching {
-            (context as? android.app.Activity)?.let { act ->
-                act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
-                val w = act.window
-                val p = w.attributes
-                @Suppress("DEPRECATION")
-                p.flags = p.flags and android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN.inv()
-                w.attributes = p
-                androidx.core.view.WindowCompat.getInsetsController(w, w.decorView)?.show(
-                    androidx.core.view.WindowInsetsCompat.Type.systemBars()
-                )
-            }
+            // v75：改用强制 PORTRAIT。原来的 SCREEN_ORIENTATION_USER 随传感器/旋转锁，
+            // 在横屏物理设备或自动旋转开时不会真正竖屏（v55 已在 forcePortrait 修过同类问题），
+            // 导致登录页卡横屏、二维码被裁。forcePortrait 同包含清全屏标志 + 显示系统栏。
+            (context as? android.app.Activity)?.let { forcePortrait(it) }
         }
         onDispose {
             // v51 关键：登录成功返回播放器前就把屏幕切回横屏，避免「登录成功→回到播放器仍是竖屏」。
