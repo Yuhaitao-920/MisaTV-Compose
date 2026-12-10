@@ -169,7 +169,10 @@ internal fun forceLandscape(activity: Activity) {
 /** 统一恢复竖屏 + 系统栏（离开播放器/直播页时调用）。 */
 internal fun forcePortrait(activity: Activity) {
     runCatching {
-        activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
+        // 用 PORTRAIT 强制竖屏，不能用 USER：USER 跟随传感器/用户偏好，
+        // 横屏物理方向或自动旋转开时从 SENSOR_LANDSCAPE 切过去不会真正竖屏，
+        // 表现为「点竖屏/全屏按钮没效果」。
+        activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         val p = activity.window.attributes
         @Suppress("DEPRECATION")
         p.flags = p.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN.inv()
@@ -582,7 +585,7 @@ fun PlayerPage(vm: AppViewModel) {
             activity.requestedOrientation = if (fullscreen)
                 android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             else
-                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             val win = activity.window
             val p = win.attributes
             if (fullscreen) p.flags = p.flags or WindowManager.LayoutParams.FLAG_FULLSCREEN
