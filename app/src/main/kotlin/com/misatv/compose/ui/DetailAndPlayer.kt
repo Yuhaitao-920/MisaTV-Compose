@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -103,6 +105,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -364,8 +367,10 @@ fun PlayerPage(vm: AppViewModel) {
     // 之前「进入播放器立即横屏」会导致需要网盘登录的线路先横屏、再跳登录页，
     // 用户看到横竖屏来回跳。改为竖屏解析，needLogin 时保持竖屏直接进登录页显示二维码。
     // configChanges 已声明 orientation|screenSize，旋转不会重建 Activity；离开时由 onDispose 恢复竖屏。
-    fun enterFullscreen() {
-        if (fullscreen) return
+    fun enterFullscreen(force: Boolean = false) {
+        // 网盘登录返回后，登录页曾把 Activity 强制竖屏并恢复系统栏，此时 fullscreen 标志可能仍为 true
+        // 但屏幕实际是竖屏——必须 force 跳过早退，重新申请横屏并隐藏三键栏。
+        if (fullscreen && !force) return
         runCatching {
             (context as? Activity)?.let { act ->
                 act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -410,7 +415,10 @@ fun PlayerPage(vm: AppViewModel) {
         if (outcome.url.isNotBlank()) {
             error = null
             // 确认有真实播放地址才横屏播放（needLogin/失败时保持竖屏）。
-            enterFullscreen()
+            // 网盘登录返回后强制横屏：登录页把 Activity 改成了竖屏，normal enterFullscreen 可能因标志残留早退。
+            val wasResume = vm.resumeFullscreenAfterLogin
+            enterFullscreen(force = wasResume)
+            if (wasResume) vm.resumeFullscreenAfterLogin = false
             PlayerHub.play(context, outcome.url, current.name, ep.name)
         } else if (outcome.needLogin.isNotBlank()) {
             val providerName = when (outcome.needLogin) {
@@ -431,6 +439,18 @@ fun PlayerPage(vm: AppViewModel) {
                     else "未能解析「${current.name}」的播放地址（线路：${ep.flag.ifBlank { "默认" }}）。可点「换源」，或到设置→运行日志查看原因。"
         }
         buffering = false
+    }
+
+    // 网盘登录成功返回后的兜底横屏：即使播放地址解析慢/失败，也先把屏幕恢复成横屏全屏，
+    // 与正常点播体验一致。成功分支会先消费标志，这里的延迟检查只会命中未消费的情况。
+    LaunchedEffect(vm.resumeFullscreenAfterLogin) {
+        if (vm.resumeFullscreenAfterLogin) {
+            kotlinx.coroutines.delay(600)
+            if (vm.resumeFullscreenAfterLogin) {
+                enterFullscreen(force = true)
+                vm.resumeFullscreenAfterLogin = false
+            }
+        }
     }
 
     // 播放状态轮询
@@ -731,17 +751,17 @@ fun PlayerPage(vm: AppViewModel) {
                     }
                 }
 
-                // 底栏
-                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp)) {
+                // 底栏：navigationBarsPadding 让竖屏时避开系统三键栏，不再重叠。
+                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(start = 14.dp, end = 14.dp, bottom = 12.dp)) {
                     // 进度条 + 时间
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(fmtTime(position), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
                         Spacer(Modifier.width(10.dp))
-                        // 自绘细进度条：轨道 3dp、拖动 seek，避免 Slider 默认轨道过粗。
-                        Box(
-                            Modifier.weight(1f).height(20.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(Color.White.copy(alpha = 0.24f))
+                        // 细线进度条（对齐用户参考图）：轨道 2dp、圆点 thumb 9dp，整条 24dp 高便于按住拖动。
+                        BoxWithConstraints(
+                            Modifier.weight(1f).height(24.dp)
                                 .pointerInput(duration) {
                                     fun seekAt(x: Float) {
                                         val w = size.width
@@ -764,10 +784,19 @@ fun PlayerPage(vm: AppViewModel) {
                                 },
                         ) {
                             val frac = if (duration > 0) (position.coerceIn(0, duration).toFloat() / duration) else 0f
-                            Box(
-                                Modifier.fillMaxHeight().fillMaxWidth(frac)
-                                    .background(Color.White)
-                            )
+                            val thumb = 9.dp
+                            val thumbPx = with(LocalDensity.current) { thumb.toPx() }
+                            val xPx = (constraints.maxWidth * frac - thumbPx / 2f).coerceAtLeast(0f)
+                            val xDp = with(LocalDensity.current) { xPx.toDp() }
+                            // 轨道（2dp 细线，垂直居中）
+                            Box(Modifier.align(Alignment.CenterStart).fillMaxWidth().height(2.dp)
+                                .clip(RoundedCornerShape(1.dp)).background(Color.White.copy(alpha = 0.32f)))
+                            // 已播放部分（2dp 细线）
+                            Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(frac.coerceAtLeast(0f)).height(2.dp)
+                                .clip(RoundedCornerShape(1.dp)).background(Color.White))
+                            // 圆点 thumb：按 frac 定位并垂直居中（容器 24dp、thumb 9dp → top 7.5dp）
+                            Box(Modifier.align(Alignment.TopStart).offset(x = xDp, y = 7.5.dp)
+                                .size(thumb).clip(CircleShape).background(Color.White))
                         }
                         Spacer(Modifier.width(10.dp))
                         Text(fmtTime(duration), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)

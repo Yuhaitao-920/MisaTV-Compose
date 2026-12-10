@@ -941,6 +941,7 @@ fun DriveLoginPage() {
                 vm.pendingLoginProvider = ""
                 vm.autoLoginJumpKey = "" // 登录成功后清标记，下次换线路可再自动跳转
                 vm.playRetryTick++ // 触发播放器重新解析播放地址，实现登录后自动续播
+                vm.resumeFullscreenAfterLogin = true // 返回播放页后立即恢复横屏全屏
                 message = "✅ ${cfg.name}登录成功，正在返回继续播放…"
                 polling = false
                 kotlinx.coroutines.delay(700)
@@ -1059,6 +1060,7 @@ fun DriveLoginPage() {
                     vm.pendingLoginProvider = ""
                     vm.autoLoginJumpKey = ""
                     vm.playRetryTick++
+                    vm.resumeFullscreenAfterLogin = true // 返回播放页后立即恢复横屏全屏
                     polling = false
                     message = "✅ ${cfg.name} Cookie 已保存并注入，正在返回继续播放…"
                     loginScope.launch {

@@ -110,6 +110,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 已因 needLogin 自动跳过登录页的剧集 key，避免从登录页返回后反复自动跳转导致横竖屏死循环。 */
     var autoLoginJumpKey: String by mutableStateOf("")
+
+    /** 网盘登录成功后置位：播放页据此立即恢复横屏全屏（登录页曾强制竖屏）。 */
+    var resumeFullscreenAfterLogin: Boolean by mutableStateOf(false)
     /**
      * 订阅地址输入框内容提升到 VM：无论从主页站点胶囊/设置页哪个入口进入，
      * 导航重建或输入法弹出都不会丢失已输入内容（修复"要输两遍"）。
