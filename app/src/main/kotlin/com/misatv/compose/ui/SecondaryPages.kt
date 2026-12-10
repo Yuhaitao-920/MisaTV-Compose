@@ -788,14 +788,33 @@ private fun jsLiteral(s: String): String =
  *
  * 找不到二维码时页面原样显示——宁可让用户看到官方页手动扫码，也不要白屏。
  */
-private fun scanLoginJs(cfg: DriveCfg): String {
+private fun scanLoginJs(cfg: DriveCfg, desktopViewport: Boolean = false): String {
     val hideJson = cfg.hideSelectors.joinToString(",") { jsLiteral(it) }
     val loginJson = cfg.loginSelectors.joinToString(",") { jsLiteral(it) }
     val cssJson = jsLiteral(cfg.extraCss)
     val isolateJs = cfg.isolate.toString()
+    val desktopJs = desktopViewport.toString()
     return """
         (function () {
-          // v52：统一二维码抓取。夸克二维码是 canvas 能被 v51 抓到，但 UC/115/迅雷/光鸭的二维码
+          // v53：问题站点(UC/115/迅雷/光鸭)在手机宽度视口下给的是「移动营销首页」没有二维码，
+          // 上游 WebView2 是桌面宽度才看得到登录二维码。这里把 viewport 改成桌面宽度并重载一次
+          // （sessionStorage 标记防死循环），站点即渲染桌面登录页。
+          if ($desktopJs) {
+            try {
+              if (!sessionStorage.getItem('__misatv_deskvp')) {
+                var vm = document.querySelector('meta[name="viewport"]');
+                if (!vm) { vm = document.createElement('meta'); vm.name = 'viewport'; document.head.appendChild(vm); }
+                vm.setAttribute('content', 'width=1220, initial-scale=1, maximum-scale=1, user-scalable=no');
+                sessionStorage.setItem('__misatv_deskvp', '1');
+                location.reload();
+                return;
+              }
+            } catch (e) {}
+          }
+          // v53：二维码识别改为「像素本质特征」——黑白二值 + 彩色占比极低。
+          // v51/v52 用「最大近正方形元素」，把营销图/Logo/广告当成二维码（用户截图里白卡片显示
+          // 光鸭宣传图、迅雷云Logo、115耳机、UC 6TB图就是这么来的）。营销图几乎都是彩色的，
+          // 二维码是黑白模块，用颜色饱和度就能可靠区分。
           // 可能是 SVG / background-image / 同源 iframe / 小尺寸 / data URI，v51 只认 canvas+img 且最小 70px，
           // 全部漏掉。这里统一增强：SVG 转 PNG、背景图、iframe 递归、放宽尺寸比例、更多 qr 选择器。
           function emitQr(src) {
@@ -857,17 +876,56 @@ private fun scanLoginJs(cfg: DriveCfg): String {
               var st = getComputedStyle(el);
               if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return 0;
               var r = el.getBoundingClientRect();
-              if (r.width < 36 || r.height < 36) return 0;
+              if (r.width < 60 || r.height < 60) return 0;
               var ratio = r.width / r.height;
-              if (ratio < 0.45 || ratio > 2.2) return 0;
+              if (ratio < 0.6 || ratio > 1.6) return 0;
               return r.width * r.height;
             } catch (e) { return 0; }
           }
           function isLogo(el) {
             var s = ((el.id || '') + ' ' + (el.className && el.className.toString ? el.className.toString() : '')).toLowerCase();
-            var logo = /logo|banner|advert|app-download|footer/.test(s);
-            var qr = /qr|code|ewm|erweima/.test(s);
+            var logo = /logo|banner|advert|promo|sale|app-download|footer|guide|intro|marketing/.test(s);
+            var qr = /qrcode|qr-code|erweima|ewm/.test(s);
             return logo && !qr;
+          }
+          // 像素本质检测：二维码是黑白模块图，彩色像素占比极低、深浅两色占绝大多数。
+          // 营销图/Logo/插画都是彩色，此处会被判 false，从根上杜绝「白卡片显示广告图」。
+          // 返回 true=确认二维码 / false=确认不是 / -1=无法判断(跨域或采样失败)。
+          function looksLikeQrPixels(el) {
+            var cw = 0, ch = 0, drawable = null;
+            try {
+              var tag = (el.tagName || '').toUpperCase();
+              if (tag === 'CANVAS') {
+                if (!el.width || !el.height) return -1;
+                cw = el.width; ch = el.height; drawable = el;
+              } else if (tag === 'IMG') {
+                if (!el.complete || !el.naturalWidth || !el.naturalHeight) return -1;
+                cw = el.naturalWidth; ch = el.naturalHeight; drawable = el;
+              } else return -1;
+              if (cw < 21 || ch < 21) return false;
+              var ratio = cw / ch;
+              if (ratio < 0.6 || ratio > 1.6) return false;
+              // 缩到 64x64 采样，兼顾速度与抗锯齿容错
+              var n = 64;
+              var off = document.createElement('canvas'); off.width = n; off.height = n;
+              var ctx = off.getContext('2d');
+              ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, n, n);
+              ctx.drawImage(drawable, 0, 0, n, n);
+              var d;
+              try { d = ctx.getImageData(0, 0, n, n).data; } catch (e) { return -1; } // 跨域污染
+              var colored = 0, dark = 0, total = n * n;
+              for (var i = 0; i < d.length; i += 4) {
+                var r = d[i], g = d[i + 1], b = d[i + 2];
+                var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+                if (mx - mn > 42) colored++; // 彩色像素（二维码几乎为 0）
+                if (mx < 128) dark++;        // 深色模块
+              }
+              var cr = colored / total, dr = dark / total;
+              // 二维码：彩色占比 < 12%，深色占比 12%~72%（太黑/太白都不是码）
+              if (cr > 0.12) return false;
+              if (dr < 0.12 || dr > 0.72) return false;
+              return true;
+            } catch (e) { return -1; }
           }
           function scanDoc(doc, depth) {
             var best = null, bestScore = 0, seen = [];
@@ -877,35 +935,38 @@ private fun scanLoginJs(cfg: DriveCfg): String {
               '[class*=qrcode] svg','[class*=qr] svg','[class*=ewm] img','[class*=ewm] canvas','[class*=ewm] svg',
               'canvas','img','svg'
             ];
+            function consider(el, baseBoost) {
+              if (seen.indexOf(el) >= 0) return;
+              seen.push(el);
+              if (isLogo(el)) return;
+              var a = visibleArea(el);
+              if (!a) return;
+              var hint = ((el.id || '') + ' ' + (el.className && el.className.toString ? el.className.toString() : '')).toLowerCase();
+              var explicit = /qrcode|qr-code|erweima|ewm/.test(hint);
+              var px = looksLikeQrPixels(el);
+              // 像素确认是彩色的 → 一定不是二维码，直接丢弃（营销图/Logo 全在这里被过滤）。
+              if (px === false) return;
+              // px===true 确认是码；px===-1 无法判断时只信任明确命名的 qr 容器。
+              if (px === -1 && !explicit) return;
+              var score = a * (px === true ? 3 : 1) * (explicit ? 2 : 1) * (baseBoost || 1);
+              if (score > bestScore) { bestScore = score; best = el; }
+            }
             for (var q = 0; q < selectors.length; q++) {
               var nodes;
               try { nodes = doc.querySelectorAll(selectors[q]); } catch (e) { continue; }
-              for (var i = 0; i < nodes.length; i++) {
-                var el = nodes[i];
-                if (seen.indexOf(el) >= 0) continue;
-                seen.push(el);
-                if (isLogo(el)) continue;
-                var a = visibleArea(el);
-                if (!a) continue;
-                var hint = ((el.id || '') + ' ' + (el.className && el.className.toString ? el.className.toString() : ''));
-                var explicit = /qr|code|ewm|erweima/i.test(hint);
-                var score = a * (explicit ? 2 : 1);
-                if (score > bestScore) { bestScore = score; best = el; }
-              }
+              for (var i = 0; i < nodes.length; i++) consider(nodes[i], 1);
             }
-            // 背景图形式的二维码容器（class/id 含 qr/ewm）。
-            var divs = doc.querySelectorAll('[class*=qr],[id*=qr],[class*=ewm],[id*=ewm],[class*=erweima]');
+            // 背景图形式的二维码容器（class/id 明确含 qr/ewm，且像素无法直读时兜底）。
+            var divs = doc.querySelectorAll('[class*=qrcode],[id*=qrcode],[class*=qr-code],[class*=ewm],[id*=ewm],[class*=erweima]');
             for (var d = 0; d < divs.length; d++) {
               var dv = divs[d];
               if (seen.indexOf(dv) >= 0) continue;
+              seen.push(dv);
               var ba = visibleArea(dv);
               if (!ba) continue;
               try {
                 var dbi = getComputedStyle(dv).backgroundImage || '';
-                if (dbi && dbi !== 'none') {
-                  var sc = ba * 1.5;
-                  if (sc > bestScore) { bestScore = sc; best = dv; }
-                }
+                if (dbi && dbi !== 'none' && bestScore < ba) { bestScore = ba; best = dv; }
               } catch (e) {}
             }
             if (best) {
@@ -916,7 +977,7 @@ private fun scanLoginJs(cfg: DriveCfg): String {
               if (src) emitQr(src);
               return true;
             }
-            // 同源 iframe 递归（UC/115 的登录框常在 iframe 里）。
+            // 同源 iframe 递归（UC 的微信扫码二维码就在 drive.uc.cn/account/wxlogin iframe 里）。
             if (depth < 2) {
               var frames = doc.querySelectorAll('iframe');
               for (var f = 0; f < frames.length; f++) {
@@ -1028,20 +1089,38 @@ private fun scanLoginJs(cfg: DriveCfg): String {
  * 本地 Base64 解码成 Bitmap 一定能显示；http(s) 图片则交给 Coil。
  */
 @Composable
+/** v53：解码 data URL 位图并做二维码像素校验；彩色营销图返回 null。 */
+private fun decodeQrBitmap(src: String): android.graphics.Bitmap? = runCatching {
+    val b64 = src.substringAfter(",", "")
+    val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+    val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
+    val n = 64
+    val small = android.graphics.Bitmap.createScaledBitmap(bmp, n, n, true)
+    val px = IntArray(n * n)
+    small.getPixels(px, 0, n, 0, 0, n, n)
+    var colored = 0
+    var dark = 0
+    for (c in px) {
+        val r = android.graphics.Color.red(c)
+        val g = android.graphics.Color.green(c)
+        val b = android.graphics.Color.blue(c)
+        if (maxOf(r, g, b) - minOf(r, g, b) > 42) colored++
+        if (maxOf(r, g, b) < 128) dark++
+    }
+    val total = n * n
+    val cr = colored.toFloat() / total
+    val dr = dark.toFloat() / total
+    if (cr <= 0.15f && dr in 0.10f..0.75f) bmp else null
+}.getOrNull()
+
 private fun QrImage(src: String, modifier: Modifier) {
     if (src.startsWith("data:image", ignoreCase = true)) {
-        val bitmap = remember(src) {
-            runCatching {
-                val b64 = src.substringAfter(",", "")
-                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    ?.asImageBitmap()
-            }.getOrNull()
-        }
+        val bitmap = remember(src) { decodeQrBitmap(src)?.asImageBitmap() }
         if (bitmap != null) {
             androidx.compose.foundation.Image(bitmap, "扫码登录二维码", modifier = modifier, contentScale = ContentScale.Fit)
         }
     } else {
+        // http(s) 跨域二维码：Coil 可能加载失败，但网页侧已 scrollIntoView 兜底，不额外拦截。
         AsyncImage(model = src, contentDescription = "扫码登录二维码", contentScale = ContentScale.Fit, modifier = modifier)
     }
 }
@@ -1154,6 +1233,9 @@ fun DriveLoginPage() {
                                     @android.webkit.JavascriptInterface
                                     fun onQr(dataUrl: String) {
                                         if (dataUrl.isBlank()) return
+                                        // v53：data URL 先解码做像素校验，彩色营销图直接拒收，
+                                        // 这样叠加白卡片根本不会出现（网页自身二维码已 scrollIntoView 兜底）。
+                                        if (dataUrl.startsWith("data:image", ignoreCase = true) && decodeQrBitmap(dataUrl) == null) return
                                         android.os.Handler(android.os.Looper.getMainLooper()).post { qrDataUrl = dataUrl }
                                     }
                                 }, "MisatvQr")
@@ -1183,7 +1265,9 @@ fun DriveLoginPage() {
                                         val cur = driveConfigs[selectedState.value] ?: return
                                         // 非破坏性脚本：把二维码居中到视口 + 点扫码tab，不裁剪页面。
                                         // 脚本内部自带 12 秒定时重试应对异步渲染，这里只注入一次，避免多个定时器叠加。
-                                        val js = scanLoginJs(cur)
+                                        // v53：这 4 家在手机视口下只给营销首页，注入桌面 viewport 让官方二维码出现。
+                                        val needDesktopVp = selectedState.value in setOf("uc", "115", "thunder", "guangya")
+                                        val js = scanLoginJs(cur, needDesktopVp)
                                         if (js.isBlank()) return
                                         view?.evaluateJavascript(js, null)
                                     }
