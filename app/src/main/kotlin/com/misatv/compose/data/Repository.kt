@@ -65,10 +65,38 @@ class Repository private constructor(context: Context) {
     companion object {
         @Volatile
         private var INSTANCE: Repository? = null
+        @Volatile
+        private var APP_CTX: Context? = null
         fun get(context: Context): Repository = INSTANCE ?: synchronized(this) {
+            APP_CTX = context.applicationContext
             INSTANCE ?: Repository(context).also { INSTANCE = it }
         }
+        /** 供无 Context 的工具类（如 XunleiApi）拿 applicationContext。 */
+        fun appContext(): Context =
+            APP_CTX ?: error("Repository 尚未初始化")
+
+        /** 迅雷登录设备指纹（固定复用，避免风控）。返回 Pair(deviceId, peerId)。 */
+        fun xunleiDevicePair(): Pair<String, String>? {
+            val ctx = APP_CTX ?: return null
+            val sp = ctx.getSharedPreferences("misatv_compose", Context.MODE_PRIVATE)
+            val d = sp.getString("xl_device_id", "").orEmpty()
+            val p = sp.getString("xl_peer_id", "").orEmpty()
+            return if (d.isNotBlank() && p.isNotBlank()) d to p else null
+        }
+        fun saveXunleiDevicePair(deviceId: String, peerId: String) {
+            val ctx = APP_CTX ?: return
+            ctx.getSharedPreferences("misatv_compose", Context.MODE_PRIVATE).edit()
+                .putString("xl_device_id", deviceId)
+                .putString("xl_peer_id", peerId)
+                .apply()
+        }
     }
+
+    /** 迅雷设备指纹读取（实例方法，委托 companion）。 */
+    fun xunleiDevice(): Pair<String, String>? = xunleiDevicePair()
+
+    /** 迅雷设备指纹保存（实例方法，委托 companion）。 */
+    fun saveXunleiDevice(deviceId: String, peerId: String) = saveXunleiDevicePair(deviceId, peerId)
 
     private fun parseSite(o: JsonObject) = SiteConfig(
         key = o["key"]?.jsonPrimitive?.content.orEmpty(),
