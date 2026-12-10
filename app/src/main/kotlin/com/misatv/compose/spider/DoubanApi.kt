@@ -66,7 +66,8 @@ object DoubanApi {
         client.newCall(b.build()).execute().use { r ->
             Resp(r.code, r.body?.string().orEmpty())
         }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        com.misatv.compose.RuntimeLog.warn("DoubanApi", "GET failed url=$url err=${e.javaClass.simpleName}: ${e.message}")
         Resp(-1, "")
     }
 

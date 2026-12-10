@@ -114,7 +114,11 @@ fun DetailPage(vm: AppViewModel) {
     var selectedReview by remember(vod.id) { mutableStateOf<com.misatv.compose.spider.DoubanApi.Review?>(null) }
     LaunchedEffect(vod.id, vod.name) {
         recLoading = true
-        doubanExtra = com.misatv.compose.spider.DoubanApi.loadDetailExtra(vod.name, vod.year)
+        // loadDetailExtra 是同步 OkHttp 请求，必须在 IO 线程执行；主线程会抛
+        // NetworkOnMainThreadException 并被吞成 -1，导致「暂无相关推荐」。
+        doubanExtra = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.misatv.compose.spider.DoubanApi.loadDetailExtra(vod.name, vod.year)
+        }
         recLoading = false
     }
     val doubanRecs = doubanExtra?.recommendations.orEmpty()
