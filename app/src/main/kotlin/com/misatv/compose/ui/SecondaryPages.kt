@@ -1572,19 +1572,17 @@ fun DriveLoginPage() {
                                         view: android.webkit.WebView?,
                                         request: android.webkit.WebResourceRequest?
                                     ): android.webkit.WebResourceResponse? {
-                                        val req = request ?: return super.shouldInterceptRequest(view, request)
+                                        // 返回 null = 不拦截、交给 WebView 默认网络栈（等价于 super，且避开 Kotlin 两个重载的歧义）
+                                        val req = request ?: return null
                                         val u = req.url
                                         val isMainDoc = req.isForMainFrame &&
                                             "https".equals(u.scheme, ignoreCase = true) &&
                                             "pan.xunlei.com".equals(u.host, ignoreCase = true)
-                                        if (selectedState.value != "thunder" || !isMainDoc) {
-                                            return super.shouldInterceptRequest(view, request)
-                                        }
+                                        if (selectedState.value != "thunder" || !isMainDoc) return null
                                         val cookie = runCatching {
                                             android.webkit.CookieManager.getInstance().getCookie(u.toString()).orEmpty()
                                         }.getOrDefault("")
                                         return fetchThunderDesktopPage(u.toString(), cookie)
-                                            ?: super.shouldInterceptRequest(view, request)
                                     }
 
                                     override fun onPageStarted(view: android.webkit.WebView?, url: String?, favicon: android.graphics.Bitmap?) {
