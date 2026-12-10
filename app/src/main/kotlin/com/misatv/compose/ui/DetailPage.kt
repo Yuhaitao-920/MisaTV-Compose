@@ -105,7 +105,35 @@ fun DetailPage(vm: AppViewModel) {
         else -> "播放"
     }
 
-    val related = remember(vod.name) { DemoCatalog.home("推荐").items.filter { it.id != vod.id }.take(12) }
+    // 相关推荐：按上游用豆瓣 API 拉真实数据（取消原来的 DemoCatalog 假数据）。
+    // 异步加载，失败保留空列表，不影响选集与播放。
+    var doubanRecs by remember(vod.id) { mutableStateOf<List<com.misatv.compose.spider.DoubanApi.Rec>>(emptyList()) }
+    var recLoading by remember(vod.id) { mutableStateOf(true) }
+    LaunchedEffect(vod.id, vod.name) {
+        recLoading = true
+        doubanRecs = com.misatv.compose.spider.DoubanApi.loadRecommendations(vod.name, vod.year)
+        recLoading = false
+    }
+    // 豆瓣条目 → Vod 映射，供横向卡片墙复用 PosterCard（1:1 上游样式）
+    val related = remember(doubanRecs) {
+        doubanRecs.map { rec ->
+            com.misatv.compose.data.Vod(
+                id = "douban:" + rec.id,
+                name = rec.title,
+                pic = rec.poster,
+                year = rec.year,
+                remarks = rec.rating?.let { "豆瓣 ${String.format(java.util.Locale.US, "%.1f", it)}" }.orEmpty(),
+                description = rec.subtitle,
+            )
+        }
+    }
+    // 点击推荐：对齐上游「回主界面并执行一次全源搜索」（而非直接开详情）。
+    fun onRecommend(item: com.misatv.compose.data.Vod) {
+        val kw = item.name
+        vm.pendingSearch = kw
+        vm.searchScopeSite = false // 全源
+        actions.go("search")
+    }
     val bg = MaterialTheme.colorScheme.background
     // 浅色主题下详情头是浅色背景，白字会看不清 → 跟随主题选文字色。
     val isLight = (0.299f * bg.red + 0.587f * bg.green + 0.114f * bg.blue) > 0.5f
@@ -368,15 +396,34 @@ fun DetailPage(vm: AppViewModel) {
                 }
                 Spacer(Modifier.height(10.dp))
             }
-            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(minSize = 160.dp),
-                modifier = Modifier.fillMaxWidth().height((related.size / 3 * 260 + 300).coerceAtLeast(400).dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                userScrollEnabled = false,
-            ) {
-                items(related) { item -> PosterCard(item, { actions.openDetail(item) }) }
+            // 相关推荐：对齐上游 — 豆瓣真实数据 + 横向滚动卡片墙（124dp 竖海报 + 年份 + 豆瓣评分）。
+            // 未选「视频」时显示推荐墙；点击条目回主界面全源搜索。
+            if (recommendTab == "相关推荐") {
+                when {
+                    recLoading -> {
+                        Box(Modifier.fillMaxWidth().height(200.dp), Alignment.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+                        }
+                    }
+                    related.isEmpty() -> {
+                        Box(Modifier.fillMaxWidth().height(160.dp), Alignment.Center) {
+                            Text("暂无相关推荐", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                        }
+                    }
+                    else -> {
+                        androidx.compose.foundation.lazy.LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        ) {
+                            items(related.size) { idx ->
+                                Box(Modifier.width(124.dp)) {
+                                    PosterCard(related[idx], { onRecommend(related[idx]) })
+                                }
+                            }
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(40.dp))
         }

@@ -1,0 +1,290 @@
+package com.misatv.compose.spider
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/**
+ * 豆瓣数据层（按上游 discover_service.dart 移植）：详情页「相关推荐 / 影评」。
+ *
+ * 上游链路：subject_suggest（已被限流返回空）→ HTML 搜索兜底 → rexxar search。
+ * 实测 2026-12：subject_suggest 恒返回 []，rexxar search `/search/subjects` 与
+ * `/{movie|tv}/{id}/recommendations` 均可用，故以 rexxar 为主链路、subject_suggest 为辅。
+ * 所有失败返回空结果，不向 UI 抛错；连续 403/429 熔断 10 分钟，避免拖死页面。
+ */
+object DoubanApi {
+    private const val BASE = "https://m.douban.com/rexxar/api/v2"
+    private val PC_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+    private val MOBILE_UA =
+        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+    private val JSON_HEADERS = mapOf(
+        "Accept" to "application/json",
+        "Referer" to "https://m.douban.com/",
+    )
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
+        .build()
+
+    // 与上游一致的内存缓存，6 小时有效
+    private const val TTL = 6 * 60 * 60 * 1000L
+    private val subjectCache = mutableMapOf<String, Pair<Long, Subject?>>()
+    private val extraCache = mutableMapOf<String, Pair<Long, DetailExtra?>>()
+    private var blockedUntil = 0L
+    private var blockStreak = 0
+
+    data class Subject(val id: String, val mediaType: String, val title: String, val year: String)
+    data class Rec(
+        val id: String,
+        val title: String,
+        val poster: String,
+        val year: String,
+        val rating: Double?,
+        val subtitle: String,
+    )
+    data class Review(
+        val id: String,
+        val title: String,
+        val abstract: String,
+        val rating: Double?,
+        val author: String,
+    )
+    data class DetailExtra(val recommendations: List<Rec>, val reviews: List<Review>)
+
+    private data class Resp(val status: Int, val body: String)
+
+    private fun get(url: String, ua: String, headers: Map<String, String> = JSON_HEADERS): Resp = try {
+        val b = Request.Builder().url(url).header("User-Agent", ua)
+        headers.forEach { (k, v) -> b.header(k, v) }
+        client.newCall(b.build()).execute().use { r ->
+            Resp(r.code, r.body?.string().orEmpty())
+        }
+    } catch (_: Exception) {
+        Resp(-1, "")
+    }
+
+    private fun noteStatus(code: Int) {
+        if (code == 403 || code == 429) {
+            blockStreak++
+            if (blockStreak >= 3) blockedUntil = System.currentTimeMillis() + 10 * 60 * 1000L
+        } else if (code == 200) {
+            blockStreak = 0
+        }
+    }
+
+    private fun breakerOpen() = System.currentTimeMillis() < blockedUntil
+
+    /** 按片名找豆瓣条目：subject_suggest 优先，rexxar search 兜底（实测主链路）。 */
+    private fun findSubject(name: String, year: String): Subject? {
+        val key = "$name|$year"
+        subjectCache[key]?.let { if (System.currentTimeMillis() - it.first < TTL) return it.value }
+        if (breakerOpen()) return null
+
+        // 1) subject_suggest（未登录常被限流返回 []，保留兼容）
+        val sug = get(
+            "https://movie.douban.com/j/subject_suggest?q=${java.net.URLEncoder.encode(name, "UTF-8")}",
+            PC_UA,
+            mapOf("Accept" to "application/json", "Referer" to "https://movie.douban.com/"),
+        )
+        if (sug.status == 200) {
+            val rows = runCatching { JSONArray(sug.body) }.getOrNull()
+            val subject = pickSubject(rows, name, year)
+            if (subject != null) {
+                subjectCache[key] = System.currentTimeMillis() to subject
+                return subject
+            }
+        } else {
+            noteStatus(sug.status)
+        }
+
+        // 2) rexxar search（实测可用）
+        val rx = get(
+            "$BASE/search/subjects?q=${java.net.URLEncoder.encode(name, "UTF-8")}&for_mobile=1",
+            MOBILE_UA,
+            mapOf("Accept" to "application/json", "Referer" to "https://m.douban.com/search/"),
+        )
+        noteStatus(rx.status)
+        if (rx.status != 200) return null
+        val root = runCatching { JSONObject(rx.body) }.getOrNull() ?: return null
+        val subjects = root.optJSONObject("subjects")
+        val items = subjects?.optJSONArray("items")
+        val rows = JSONArray()
+        if (items != null) {
+            for (i in 0 until items.length()) {
+                val target = items.optJSONObject(i)?.optJSONObject("target") ?: continue
+                val uri = target.optString("uri", "")
+                val id = target.optString("id", "")
+                if (id.isBlank()) continue
+                val type = when {
+                    uri.contains("/tv/") -> "tv"
+                    uri.contains("/movie/") -> "movie"
+                    else -> continue // 排除 book / subject_collection 等
+                }
+                rows.put(
+                    JSONObject()
+                        .put("id", id)
+                        .put("type", type)
+                        .put("title", target.optString("title", ""))
+                        .put("year", target.optString("year", "")),
+                )
+            }
+        }
+        val subject = pickSubject(rows, name, year)
+        if (subject != null) subjectCache[key] = System.currentTimeMillis() to subject
+        return subject
+    }
+
+    /** 从候选里挑当前片：先精确标题+同年，再精确标题，最后长度接近的包含项。 */
+    private fun pickSubject(rows: JSONArray?, name: String, year: String): Subject? {
+        if (rows == null) return null
+        val want = normalize(name)
+        if (want.isEmpty()) return null
+        val wantYear = if (year.trim().length == 4) year.trim() else ""
+        val usable = mutableListOf<JSONObject>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val type = row.optString("type", "")
+            val id = row.optString("id", "")
+            if (type != "movie" && type != "tv") continue
+            if (!id.matches(Regex("^\\d{5,}$"))) continue
+            usable.add(row)
+        }
+        fun asSubject(row: JSONObject) = Subject(
+            id = row.optString("id"),
+            mediaType = row.optString("type"),
+            title = row.optString("title").trim(),
+            year = row.optString("year").trim(),
+        )
+        fun titleKeys(row: JSONObject): List<String> {
+            val raw = row.optString("title")
+            return listOf(normalize(raw), normalize(doubanLeadCjk(raw))).filter { it.isNotEmpty() }.distinct()
+        }
+        fun sameTitle(row: JSONObject) = titleKeys(row).contains(want)
+
+        if (wantYear.isNotEmpty()) {
+            for (row in usable) {
+                if (row.optString("year").trim() == wantYear && sameTitle(row)) return asSubject(row)
+            }
+        }
+        val same = usable.filter { sameTitle(it) }
+        if (same.isNotEmpty()) {
+            if (wantYear.isNotEmpty()) {
+                val wy = wantYear.toIntOrNull()
+                if (wy != null) {
+                    val close = same.filter {
+                        val y = it.optString("year").trim().toIntOrNull() ?: return@filter false
+                        kotlin.math.abs(y - wy) <= 1
+                    }
+                    if (close.isNotEmpty()) return asSubject(close.minByOrNull {
+                        kotlin.math.abs((it.optString("year").toIntOrNull() ?: 0) - wy)
+                    }!!)
+                    return null // 同名多季年份差太大，宁可不配错
+                }
+            }
+            return asSubject(same.first())
+        }
+        // 最后一级：标题互相包含且长度接近（避免"庆余年"→"庆余年第二季"）
+        val loose = usable.filter { row ->
+            titleKeys(row).any { k -> (k.contains(want) || want.contains(k)) && kotlin.math.min(k.length, want.length).toFloat() / kotlin.math.max(k.length, want.length) >= 0.75f }
+        }
+        return loose.firstOrNull()?.let { asSubject(it) }
+    }
+
+    /** 相关推荐 + 影评（无命中 / 风控中返回 null）。IO 线程调用。 */
+    fun loadDetailExtra(name: String, year: String): DetailExtra? {
+        val key = "$name|$year"
+        extraCache[key]?.let { if (System.currentTimeMillis() - it.first < TTL) return it.value }
+        if (breakerOpen()) return null
+        val subject = findSubject(name, year) ?: return null
+        val mediaTypes = listOf(subject.mediaType, if (subject.mediaType == "movie") "tv" else "movie")
+
+        for (mediaType in mediaTypes) {
+            val recResp = get("$BASE/$mediaType/${subject.id}/recommendations?start=0&count=12&for_mobile=1", PC_UA)
+            noteStatus(recResp.status)
+            if (recResp.status == 400 || recResp.status == 404) continue
+            val rvResp = get("$BASE/$mediaType/${subject.id}/reviews?start=0&count=6&order=hot&for_mobile=1", PC_UA)
+            noteStatus(rvResp.status)
+            val recs = if (recResp.status == 200) parseRecs(recResp.body) else emptyList()
+            val reviews = if (rvResp.status == 200) parseReviews(rvResp.body) else emptyList()
+            if (recs.isEmpty() && reviews.isEmpty()) return null
+            val data = DetailExtra(recs, reviews)
+            extraCache[key] = System.currentTimeMillis() to data
+            return data
+        }
+        return null
+    }
+
+    suspend fun loadRecommendations(name: String, year: String): List<Rec> = withContext(Dispatchers.IO) {
+        loadDetailExtra(name, year)?.recommendations.orEmpty()
+    }
+
+    private fun parseRecs(body: String): List<Rec> {
+        val rows = runCatching { JSONArray(body) }.getOrElse {
+            val obj = runCatching { JSONObject(body) }.getOrNull()
+            obj?.optJSONArray("recommendations") ?: return emptyList()
+        }
+        val out = mutableListOf<Rec>()
+        val seen = HashSet<String>()
+        for (i in 0 until rows.length()) {
+            val raw = rows.optJSONObject(i) ?: continue
+            val id = raw.optString("id", "").trim()
+            val title = raw.optString("title", "").trim()
+            if (!id.matches(Regex("^\\d{5,}$")) || title.isEmpty() || !seen.add(id)) continue
+            val pic = raw.optJSONObject("pic")
+            val poster = pic?.let { it.optString("large", "").ifBlank { it.optString("normal", "") } }.orEmpty().trim()
+            val ratingObj = raw.optJSONObject("rating")
+            val rating = ratingObj?.opt("value")?.let { asDouble(it) }
+            val subtitle = raw.optString("card_subtitle", "")
+            out.add(Rec(id, title, poster, yearOf(subtitle), rating, oneLine(subtitle, 80)))
+        }
+        return out
+    }
+
+    private fun parseReviews(body: String): List<Review> {
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val rows = root.optJSONArray("reviews") ?: return emptyList()
+        val out = mutableListOf<Review>()
+        val seen = HashSet<String>()
+        for (i in 0 until rows.length()) {
+            val raw = rows.optJSONObject(i) ?: continue
+            val id = raw.optString("id", "")
+            val title = raw.optString("title", "").trim()
+            if (id.isEmpty() || title.isEmpty() || !seen.add(id)) continue
+            val ratingObj = raw.optJSONObject("rating")
+            val rating = ratingObj?.opt("value")?.let { asDouble(it) }
+            val author = (raw.optJSONObject("user")?.optString("name", "") ?: "").trim()
+            out.add(Review(id, title, oneLine(raw.optString("abstract", ""), 220), rating, author))
+        }
+        return out
+    }
+
+    private fun normalize(v: String): String =
+        v.lowercase().replace(Regex("[\\s\\u3000·:：,，。.!！?？\\-—_()（）\\[\\]【】'\"]"), "").trim()
+
+    /** 标题里「中文名 外文原名」取开头中文段作匹配键。 */
+    private fun doubanLeadCjk(raw: String): String {
+        val m = Regex("^[\\u4e00-\\u9fff]{2,}").find(raw) ?: return ""
+        return m.value
+    }
+
+    private fun yearOf(subtitle: String): String =
+        Regex("(19|20)\\d{2}").find(subtitle)?.value.orEmpty()
+
+    private fun oneLine(text: String, max: Int): String {
+        val s = text.replace(Regex("\\s+"), " ").trim()
+        return if (s.length > max) s.substring(0, max) + "…" else s
+    }
+
+    private fun asDouble(v: Any?): Double? = when (v) {
+        is Number -> v.toDouble()
+        is String -> v.toDoubleOrNull()
+        else -> null
+    }
+}
