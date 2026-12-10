@@ -36,6 +36,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -253,6 +255,7 @@ fun PosterCard(
     // 豆瓣图片有防盗链（无 Referer 返回 418）：统一改写到本机 /img 中继补 Referer + UA，
     // 覆盖实时解析、持久缓存（旧原始 URL）、豆瓣推荐等所有来源；非豆瓣原样加载。
     val context = LocalContext.current
+    var imageFailed by remember(vod.pic) { mutableStateOf(false) }
     val imageModel = remember(vod.pic) {
         val displayUrl = ImageRelay.wrap(vod.pic)
         if (displayUrl != vod.pic) {
@@ -284,12 +287,13 @@ fun PosterCard(
                 .aspectRatio(0.68f)
                 .clip(RoundedCornerShape(16.dp))
         ) {
-            if (vod.pic.isNotBlank()) {
+            if (vod.pic.isNotBlank() && !imageFailed) {
                 AsyncImage(
                     model = imageModel,
                     contentDescription = vod.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
+                    onError = { imageFailed = true },
                 )
             } else {
                 Box(

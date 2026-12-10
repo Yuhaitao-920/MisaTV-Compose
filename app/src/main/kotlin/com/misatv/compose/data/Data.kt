@@ -176,6 +176,9 @@ data class HomeResult(
  * `vod_play_url` / `vod_play_list` in one place. */
 object VodParser {
 
+    @Volatile
+    private var diagnosticLogged = 0
+
     fun parseHome(json: String, siteKey: String): HomeResult {
         val root = runCatching { AppJson.parseToJsonElement(json).jsonObject }.getOrElse { return HomeResult(emptyList(), emptyList(), emptyList()) }
         val list = root["list"]?.jsonArray.orEmpty()
@@ -217,6 +220,14 @@ object VodParser {
         // 上游口径：豆瓣图床无 Referer 返回 418，统一改写到本机 /img 中继，
         // 由中继补 Referer + UA 回源（覆盖首页/详情/搜索/追片所有入口）。
         val rawPic = o["vod_pic"].str()
+        // v73 诊断：把首页前几条原始 pic 打到运行日志，定位灰图根因（域名/空值/代理地址）。
+        if (diagnosticLogged < 6 && rawPic.isNotBlank()) {
+            diagnosticLogged++
+            com.misatv.compose.RuntimeLog.log(
+                "PicDiag",
+                "name=${o["vod_name"].str("?")} rawPic=${rawPic.take(240)} wrapped=${ImageRelay.wrap(rawPic).take(240)}",
+            )
+        }
         return Vod(
             id = o["vod_id"].str(),
             name = o["vod_name"].str("未命名"),

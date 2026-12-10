@@ -49,6 +49,12 @@ internal object ImageRelay {
 
     private data class CachedImage(val contentType: String, val bytes: ByteArray)
 
+    /** 供诊断日志读取中继实际监听状态。 */
+    fun describe(): String {
+        val s = server
+        return "port=$PORT listening=" + (s != null && !s.isClosed) + " bound=" + (s?.localPort ?: -1)
+    }
+
     @Synchronized
     fun start() {
         if (server?.isClosed == false) return
