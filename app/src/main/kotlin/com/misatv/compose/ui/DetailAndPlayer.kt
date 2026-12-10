@@ -1390,20 +1390,24 @@ fun LivePlayerPage(vm: AppViewModel) {
             }
         }
 
-        // ── 竖屏底部「全屏播放」按钮：直播页点它回到横屏，与点播一致居中显示 ──
-        if (!fullscreen && playError == null) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.primary,
-                shadowElevation = 6.dp,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)
-                    .clickable { toggleFullscreen() },
+        // ── 竖屏常驻全屏按钮（画圈小圆钮）：直播页与点播一致，控制栏隐藏时仍可见 ──
+        // v76：取消原底部居中「全屏播放」胶囊，改为右下角常驻圆钮。
+        if (!fullscreen && playError == null && !controls) {
+            Box(
+                modifier = Modifier.align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 18.dp, bottom = 76.dp)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                    .clickable {
+                        (context as? Activity)?.let { forceLandscape(it) }
+                        fullscreen = true
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                Row(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Fullscreen, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("全屏播放", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                }
+                Icon(Icons.Default.Fullscreen, "全屏播放", tint = Color.White, modifier = Modifier.size(24.dp))
             }
         }
 
