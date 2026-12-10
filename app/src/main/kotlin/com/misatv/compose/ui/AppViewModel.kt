@@ -404,18 +404,47 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         homeLoading = false
     }
 
+    /** 每次发起新搜索自增；旧搜索的延迟结果/回调据此丢弃，避免覆盖新关键词的结果。 */
+    private var searchGeneration = 0
+
     fun search(query: String) = viewModelScope.launch {
         searchText = query
+        val gen = ++searchGeneration
         if (query.isBlank()) {
             searchResults = emptyList()
+            searchLoading = false
             return@launch
         }
         addSearchHistory(query)
+        searchResults = emptyList()
         searchLoading = true
-        runCatching { repo.search(query, if (searchScopeSite) site else null) }
-            .onSuccess { searchResults = it }
-            .onFailure { searchResults = emptyList() }
-        searchLoading = false
+        // 实时回填：任一站点出结果就立刻追加并关掉骨架屏；用累加 Map 去重，
+        // 回调来自 IO 并发协程，加锁保护，最终再由 onSuccess 用完整结果覆盖。
+        val acc = LinkedHashMap<String, Vod>()
+        val lock = Any()
+        runCatching {
+            repo.search(query, if (searchScopeSite) site else null) { batch ->
+                synchronized(lock) {
+                    batch.forEach { acc[it.id + it.name] = it }
+                    if (gen == searchGeneration && acc.isNotEmpty()) {
+                        searchResults = acc.values.toList()
+                        searchLoading = false
+                    }
+                }
+            }
+        }
+            .onSuccess { final ->
+                if (gen == searchGeneration) {
+                    searchResults = final
+                    searchLoading = false
+                }
+            }
+            .onFailure {
+                if (gen == searchGeneration) {
+                    searchLoading = false
+                    if (searchResults.isEmpty() && acc.isEmpty()) searchResults = emptyList()
+                }
+            }
     }
 
     suspend fun loadDetail(vod: Vod): Vod {

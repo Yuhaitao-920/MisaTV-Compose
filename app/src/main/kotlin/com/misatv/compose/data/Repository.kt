@@ -10,6 +10,8 @@ import com.misatv.compose.spider.SpiderStateInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -436,24 +438,54 @@ class Repository private constructor(context: Context) {
         )
     }
 
-    suspend fun search(keyword: String, site: SiteConfig? = null): List<Vod> = withContext(Dispatchers.IO) {
+    /**
+     * 全源搜索。v82：由串行 for 循环改为并发 + 单站点硬超时 + 实时回填。
+     * 旧实现串行遍历 83 个站点，每个站点同步请求且无总超时；Spider 站点还带全局锁，
+     * 任一站点卡住（坏链/等待解包/无响应）整批搜索就永远停在 loading，用户看到的就是一直转的骨架屏。
+     * 现在：每个站点一个 async 协程 + withTimeout 兜底，任一站点超时只影响它自己；
+     * 每有站点返回结果立刻通过 onBatch 回调推给 UI，边搜边显示，不再等最慢的站点。
+     */
+    suspend fun search(
+        keyword: String,
+        site: SiteConfig? = null,
+        onBatch: ((List<Vod>) -> Unit)? = null,
+    ): List<Vod> = withContext(Dispatchers.IO) {
         val targets = if (site != null) listOf(site) else _sites.value.filter { it.canSearch }
-        val found = mutableListOf<Vod>()
-        for (s in targets) {
-            runCatching {
-                // 加固壳站点的 token 为空、api 是 csp_ 类名：只要全局 JAR 就绪就要走 Spider。
-                if (prefs.remoteSpider && (spiderReady() || s.spiderToken.isNotBlank())) {
-                    val ctx = SpiderContext(s.api, s.ext, s.type, true, s.quickSearch != 0, s.filterable != 0)
-                    val res = spider.call("search", ctx, mapOf("keyword" to keyword, "page" to "1"))
-                    res.data?.let { found += VodParser.parseHome(it, s.key).items }
-                } else if (s.api.startsWith("http")) {
-                    val url = "${s.api}${if (s.api.contains('?')) '&' else '?'}ac=search&at=26&wd=${java.net.URLEncoder.encode(keyword, "UTF-8")}"
-                    found += VodParser.parseHome(Net.get(url), s.key).items
+        val t0 = System.currentTimeMillis()
+        RuntimeLog.log("Search", "开始 keyword=$keyword sites=${targets.size}")
+        kotlinx.coroutines.coroutineScope {
+            targets.map { s ->
+                async {
+                    runCatching {
+                        // 单站点硬超时 12s：坏站点/慢响应不会拖垮整批，也不会让 UI 无限等待。
+                        withTimeout(12_000) {
+                            // 加固壳站点的 token 为空、api 是 csp_ 类名：只要全局 JAR 就绪就要走 Spider。
+                            val items: List<Vod> = if (prefs.remoteSpider && (spiderReady() || s.spiderToken.isNotBlank())) {
+                                val ctx = SpiderContext(s.api, s.ext, s.type, true, s.quickSearch != 0, s.filterable != 0)
+                                val res = spider.call("search", ctx, mapOf("keyword" to keyword, "page" to "1"))
+                                res.data?.let { VodParser.parseHome(it, s.key).items }.orEmpty()
+                            } else if (s.api.startsWith("http")) {
+                                val url = "${s.api}${if (s.api.contains('?')) '&' else '?'}ac=search&at=26&wd=${java.net.URLEncoder.encode(keyword, "UTF-8")}"
+                                VodParser.parseHome(Net.get(url), s.key).items
+                            } else emptyList()
+                            if (items.isNotEmpty()) {
+                                val batch = applyBlocked(items)
+                                RuntimeLog.log("Search", "站点命中 name=${s.name} count=${batch.size}")
+                                onBatch?.invoke(batch)
+                                batch
+                            } else emptyList()
+                        }
+                    }.onFailure { e ->
+                        RuntimeLog.warn("Search", "站点失败/超时 name=${s.name} api=${s.api.take(60)} err=${e.message}")
+                    }.getOrDefault(emptyList())
                 }
-            }
+            }.awaitAll().flatten()
+        }.let { found ->
+            val result = applyBlocked(found).ifEmpty { DemoCatalog.search(keyword) }
+            val distinct = result.distinctBy { it.id + it.name }
+            RuntimeLog.log("Search", "完成 keyword=$keyword sites=${targets.size} results=${distinct.size} cost=${System.currentTimeMillis() - t0}ms")
+            distinct
         }
-        val result = applyBlocked(found).ifEmpty { DemoCatalog.search(keyword) }
-        result.distinctBy { it.id + it.name }
     }
 
     suspend fun detail(vod: Vod): Vod = withContext(Dispatchers.IO) {
