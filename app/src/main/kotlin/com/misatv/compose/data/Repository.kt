@@ -7,11 +7,19 @@ import com.misatv.compose.spider.SpiderCallResult
 import com.misatv.compose.spider.SpiderContext
 import com.misatv.compose.spider.SpiderManager
 import com.misatv.compose.spider.SpiderStateInfo
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -92,6 +100,13 @@ class Repository private constructor(context: Context) {
                 .putString("xl_peer_id", peerId)
                 .apply()
         }
+
+        // ── 搜索常量（v83 对齐上游 SearchService）──────────────────
+        const val SEARCH_ROUND_BUDGET_MS = 35_000L     // 一轮搜索硬预算
+        const val SEARCH_SITE_TTL_MS = 5 * 60 * 1000L
+        const val SEARCH_QUERY_TTL_MS = 3 * 60 * 1000L
+        const val SEARCH_TAIL_MIN = 12                  // 结果够这些条且只剩慢源时启动尾部收口
+        const val SEARCH_TAIL_GRACE_MS = 6_000L
     }
 
     /** 迅雷设备指纹读取（实例方法，委托 companion）。 */
@@ -389,8 +404,13 @@ class Repository private constructor(context: Context) {
                 if (recommend) add("category" to mapOf("tid" to "1", "page" to page.toString()))
             }
             var cachedCategories: List<Category> = emptyList()
+            // v83 对齐上游：首页各次 spider 调用带超时（普通 45s / 加固壳 90s），
+            // 坏站点超时后继续下一个 attempt，不再让整页卡死等待。
+            val homeTimeoutMs = if (token.isNotBlank() || site.type == 3) 90_000L else 45_000L
             for ((method, extra) in attempts) {
-                val result = runCatching { spider.call(method, ctx, extra) }.getOrElse {
+                val result = runCatching {
+                    withTimeout(homeTimeoutMs) { spider.call(method, ctx, extra) }
+                }.getOrElse {
                     SpiderCallResult(data = null, errorMessage = it.javaClass.name + ": " + it.message)
                 }
                 if (!result.errorMessage.isNullOrBlank()) {
@@ -438,6 +458,46 @@ class Repository private constructor(context: Context) {
         )
     }
 
+    // ── 搜索轮次 / 缓存（v83 对齐上游 SearchService）─────────────────
+    private data class SearchCache<T>(val at: Long, val value: T)
+    /** 同源同词缓存 5 分钟：切关键词来回不重复打源站。 */
+    private val searchSiteCache = ConcurrentHashMap<String, SearchCache<List<Vod>>>()
+    /** 关键词级聚合缓存 3 分钟：详情返回再搜同词直接回放上一轮合并结果。 */
+    private val searchQueryCache = ConcurrentHashMap<String, SearchCache<List<Vod>>>()
+    private val searchGen = AtomicInteger(0)
+    @Volatile
+    private var activeSearchCancel: (() -> Unit)? = null
+
+    /** 打开详情/播放时调用：立即作废本轮搜索，停止在途源请求与回填。 */
+    fun cancelActiveSearch() {
+        activeSearchCancel?.invoke()
+    }
+
+    /** 单源超时：蜘蛛/加固壳(JAR 冷启动 + 网络)给 40s，普通 CMS 给 10s（对齐上游分源策略）。 */
+    private fun searchTimeoutMs(site: SiteConfig): Long =
+        if (site.type == 3 || site.spiderToken.isNotBlank()) 40_000L else 10_000L
+
+    /** 源分层：CMS=0 < Kazumi=1 < JS/PY=2 < JAR/加固壳=3，慢源不把快源结果往后挤。 */
+    private fun siteTier(site: SiteConfig?): Int = when {
+        site == null -> 4
+        site.spiderToken.isNotBlank() || site.type == 3 -> 3
+        else -> 0
+    }
+
+    /** 相关度：完全匹配 > 前缀 > 包含 > 模糊（全部字出现）> 无关。 */
+    private fun titleScore(query: String, name: String): Int {
+        val q = query.trim().lowercase()
+        val n = name.trim().lowercase()
+        if (n.isEmpty() || q.isEmpty()) return 0
+        return when {
+            n == q -> 4
+            n.startsWith(q) -> 3
+            n.contains(q) -> 2
+            q.all { n.contains(it) } -> 1
+            else -> 0
+        }
+    }
+
     /**
      * 全源搜索。v82：由串行 for 循环改为并发 + 单站点硬超时 + 实时回填。
      * 旧实现串行遍历 83 个站点，每个站点同步请求且无总超时；Spider 站点还带全局锁，
@@ -450,58 +510,183 @@ class Repository private constructor(context: Context) {
         site: SiteConfig? = null,
         onBatch: ((List<Vod>) -> Unit)? = null,
     ): List<Vod> = withContext(Dispatchers.IO) {
+        val query = keyword.trim()
+        if (query.isEmpty()) return@withContext emptyList()
         val targets = if (site != null) listOf(site) else _sites.value.filter { it.canSearch }
         val t0 = System.currentTimeMillis()
-        RuntimeLog.log("Search", "开始 keyword=$keyword sites=${targets.size}")
-        kotlinx.coroutines.coroutineScope {
-            targets.map { s ->
-                async {
-                    runCatching {
-                        // 单站点硬超时 12s：坏站点/慢响应不会拖垮整批，也不会让 UI 无限等待。
-                        withTimeout(12_000) {
-                            // 加固壳站点的 token 为空、api 是 csp_ 类名：只要全局 JAR 就绪就要走 Spider。
-                            val items: List<Vod> = if (prefs.remoteSpider && (spiderReady() || s.spiderToken.isNotBlank())) {
-                                val ctx = SpiderContext(s.api, s.ext, s.type, true, s.quickSearch != 0, s.filterable != 0)
-                                val res = spider.call("search", ctx, mapOf("keyword" to keyword, "page" to "1"))
-                                res.data?.let { VodParser.parseHome(it, s.key).items }.orEmpty()
-                            } else if (s.api.startsWith("http")) {
-                                val url = "${s.api}${if (s.api.contains('?')) '&' else '?'}ac=search&at=26&wd=${java.net.URLEncoder.encode(keyword, "UTF-8")}"
-                                VodParser.parseHome(Net.get(url), s.key).items
-                            } else emptyList()
-                            if (items.isNotEmpty()) {
-                                val batch = applyBlocked(items)
-                                RuntimeLog.log("Search", "站点命中 name=${s.name} count=${batch.size}")
-                                onBatch?.invoke(batch)
-                                batch
-                            } else emptyList()
-                        }
-                    }.onFailure { e ->
-                        RuntimeLog.warn("Search", "站点失败/超时 name=${s.name} api=${s.api.take(60)} err=${e.message}")
-                    }.getOrDefault(emptyList())
-                }
-            }.awaitAll().flatten()
-        }.let { found ->
-            val result = applyBlocked(found).ifEmpty { DemoCatalog.search(keyword) }
-            val distinct = result.distinctBy { it.id + it.name }
-            RuntimeLog.log("Search", "完成 keyword=$keyword sites=${targets.size} results=${distinct.size} cost=${System.currentTimeMillis() - t0}ms")
-            distinct
+        val gen = searchGen.incrementAndGet()
+        val cancelled = AtomicBoolean(false)
+        val finishSignal = CompletableDeferred<Unit>()
+        fun stale() = cancelled.get() || gen != searchGen.get()
+        val cancelRound: () -> Unit = {
+            if (!cancelled.get()) {
+                cancelled.set(true)
+                finishSignal.complete(Unit)
+            }
         }
+        activeSearchCancel = cancelRound
+        RuntimeLog.log("Search", "开始 gen=$gen keyword=$query sites=${targets.size}")
+
+        // 关键词级聚合缓存命中：直接回放上一轮合并结果，不重打源站。
+        val queryKey = "$query\u0000${targets.joinToString(",") { it.key }}"
+        val cachedRound = searchQueryCache[queryKey]
+        if (cachedRound != null && System.currentTimeMillis() - cachedRound.at < SEARCH_QUERY_TTL_MS) {
+            RuntimeLog.log("Search", "聚合缓存命中 keyword=$query count=${cachedRound.value.size}")
+            onBatch?.invoke(cachedRound.value)
+            activeSearchCancel = null
+            return@withContext cachedRound.value
+        }
+        if (cachedRound != null) searchQueryCache.remove(queryKey)
+
+        // 增量合并：key = id|name；保留源层级更高的那条（快源优先），补封面。
+        val merged = Collections.synchronizedMap(LinkedHashMap<String, Vod>())
+        val siteByKey = targets.associateBy { it.key }
+        fun absorb(list: List<Vod>) {
+            for (v in list) {
+                val k = v.id + "\u0000" + v.name
+                val exist = merged[k]
+                if (exist == null) {
+                    merged[k] = v
+                } else if (siteTier(siteByKey[v.siteKey]) < siteTier(siteByKey[exist.siteKey])) {
+                    merged[k] = if (v.pic.isBlank()) v.copy(pic = exist.pic) else v
+                } else if (v.pic.isBlank() && exist.pic.isNotBlank()) {
+                    merged[k] = exist
+                }
+            }
+        }
+        fun snapshot(): List<Vod> = synchronized(merged) {
+            merged.values.toList().sortedWith(
+                compareByDescending<Vod> { titleScore(query, it.name) }
+                    .thenBy { siteTier(siteByKey[it.siteKey]) }
+                    .thenBy { it.name }
+            )
+        }
+
+        // 统计快源/慢源完成数，供尾部收口判断。
+        val fastTotal = targets.count { it.type != 3 && it.spiderToken.isBlank() }
+        val slowTotal = targets.size - fastTotal
+        val fastDone = AtomicInteger(0)
+        val slowDone = AtomicInteger(0)
+        val done = AtomicInteger(0)
+        var anyFailed = false
+
+        runCatching {
+            withTimeout(SEARCH_ROUND_BUDGET_MS) {
+                coroutineScope {
+                    // 每个源一个协程：同源同词缓存 → Spider/HTTP 请求 → 增量合并 + 实时回填。
+                    val jobs = targets.map { s ->
+                        async {
+                            if (stale()) return@async
+                            runCatching {
+                                val cacheKey = s.key + "\u0000" + query
+                                val cached = searchSiteCache[cacheKey]
+                                val items: List<Vod> = if (cached != null &&
+                                    System.currentTimeMillis() - cached.at < SEARCH_SITE_TTL_MS
+                                ) {
+                                    cached.value
+                                } else {
+                                    val fetched: List<Vod> = withTimeout(searchTimeoutMs(s)) {
+                                        if (prefs.remoteSpider && (spiderReady() || s.spiderToken.isNotBlank())) {
+                                            val ctx = SpiderContext(s.api, s.ext, s.type, true, s.quickSearch != 0, s.filterable != 0)
+                                            val res = spider.call("search", ctx, mapOf("keyword" to query, "page" to "1"))
+                                            res.data?.let { VodParser.parseHome(it, s.key).items }.orEmpty()
+                                        } else if (s.api.startsWith("http")) {
+                                            val url = "${s.api}${if (s.api.contains('?')) '&' else '?'}ac=search&at=26&wd=${java.net.URLEncoder.encode(query, "UTF-8")}"
+                                            VodParser.parseHome(Net.get(url), s.key).items
+                                        } else emptyList()
+                                    }
+                                    if (fetched.isNotEmpty() && !stale()) {
+                                        searchSiteCache[cacheKey] = SearchCache(System.currentTimeMillis(), fetched)
+                                    }
+                                    fetched
+                                }
+                                if (items.isNotEmpty() && !stale()) {
+                                    absorb(applyBlocked(items))
+                                    RuntimeLog.log("Search", "站点命中 name=${s.name} count=${items.size}")
+                                    onBatch?.invoke(snapshot())
+                                }
+                                Unit
+                            }.onFailure { e ->
+                                if (e !is CancellationException && !stale()) {
+                                    anyFailed = true
+                                    RuntimeLog.warn("Search", "站点失败/超时 name=${s.name} api=${s.api.take(60)} err=${e.message}")
+                                }
+                            }.getOrElse { Unit }
+                            if (s.type == 3 || s.spiderToken.isNotBlank()) slowDone.incrementAndGet()
+                            else fastDone.incrementAndGet()
+                            done.incrementAndGet()
+
+                            // 尾部收口：结果够用、快源全完成、只剩慢源时，再等 grace 就收口。
+                            if (!stale() && merged.size >= SEARCH_TAIL_MIN &&
+                                fastDone.get() >= fastTotal && slowDone.get() < slowTotal
+                            ) {
+                                launch {
+                                    kotlinx.coroutines.delay(SEARCH_TAIL_GRACE_MS)
+                                    if (!stale()) {
+                                        RuntimeLog.log("Search", "尾部收口：结果已够且只剩慢源，不再等待")
+                                        cancelRound()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // 收口/取消信号到达时，取消所有在途 job（尾部收口与主动取消都走这里）。
+                    val watcher = launch {
+                        finishSignal.await()
+                        jobs.forEach { it.cancel() }
+                    }
+                    jobs.awaitAll()
+                    watcher.cancel()
+                }
+            }
+        }.onFailure { e ->
+            if (e is TimeoutCancellationException || e is CancellationException) {
+                RuntimeLog.warn("Search", "达到 ${SEARCH_ROUND_BUDGET_MS / 1000}s 硬预算，收口已返回结果 keyword=$query")
+            } else {
+                RuntimeLog.error("Search", "搜索异常 keyword=$query", e)
+            }
+        }
+
+        activeSearchCancel = null
+        val result = snapshot()
+        val final = if (result.isEmpty()) DemoCatalog.search(query) else result
+        // 只缓存"干净"的一轮：无失败、非超时、未被取消。
+        if (!anyFailed && !cancelled.get() && final.isNotEmpty()) {
+            searchQueryCache[queryKey] = SearchCache(System.currentTimeMillis(), final)
+            if (searchQueryCache.size > 40) searchQueryCache.remove(searchQueryCache.keys.first())
+        }
+        RuntimeLog.log(
+            "Search", "完成 gen=$gen keyword=$query sites=${targets.size} done=${done.get()}/${targets.size} " +
+                "results=${final.size} timeout=${cancelled.get()} cost=${System.currentTimeMillis() - t0}ms"
+        )
+        final
     }
 
+    /**
+     * 详情加载。v83 对齐上游：整段带超时保护（JAR 源 90s / 其它 45s），
+     * 卡住时返回原始 vod 而非永久挂起，让 UI 至少能展示已有信息。
+     */
     suspend fun detail(vod: Vod): Vod = withContext(Dispatchers.IO) {
         val site = _sites.value.firstOrNull { it.key == vod.siteKey }
         if (site == null) return@withContext DemoCatalog.detail(vod.id) ?: vod
-        if (prefs.remoteSpider && (spiderReady() || site.spiderToken.isNotBlank())) {
-            val ctx = SpiderContext(site.api, site.ext, site.type, site.canSearch, site.quickSearch != 0, site.filterable != 0)
-            val res = spider.call("detail", ctx, mapOf("id" to vod.id))
-            res.data?.let { VodParser.parseDetail(it, site.key).firstOrNull() }?.let { return@withContext it }
-        }
-        if (site.api.startsWith("http")) {
-            val url = "${site.api}${if (site.api.contains('?')) '&' else '?'}ac=detail&at=26&id=${java.net.URLEncoder.encode(vod.id, "UTF-8")}"
-            val text = Net.get(url)
-            VodParser.parseDetail(text, site.key).firstOrNull()?.let { return@withContext it }
-        }
-        vod
+        val timeoutMs = if (site.spiderToken.isNotBlank() || site.type == 3) 90_000L else 45_000L
+        runCatching {
+            withTimeout(timeoutMs) {
+                if (prefs.remoteSpider && (spiderReady() || site.spiderToken.isNotBlank())) {
+                    val ctx = SpiderContext(site.api, site.ext, site.type, site.canSearch, site.quickSearch != 0, site.filterable != 0)
+                    val res = spider.call("detail", ctx, mapOf("id" to vod.id))
+                    res.data?.let { VodParser.parseDetail(it, site.key).firstOrNull() }?.let { return@withTimeout it }
+                }
+                if (site.api.startsWith("http")) {
+                    val url = "${site.api}${if (site.api.contains('?')) '&' else '?'}ac=detail&at=26&id=${java.net.URLEncoder.encode(vod.id, "UTF-8")}"
+                    val text = Net.get(url)
+                    VodParser.parseDetail(text, site.key).firstOrNull()?.let { return@withTimeout it }
+                }
+                vod
+            }
+        }.onFailure { e ->
+            RuntimeLog.warn("Detail", "详情加载超时/失败 name=${vod.name} err=${e.message}，返回原始条目")
+        }.getOrDefault(vod)
     }
 
     /**
@@ -539,7 +724,22 @@ class Repository private constructor(context: Context) {
         // flag 必须用该集所属线路名（vod_play_from），硬编码"播放"会让加固壳取不到播放源。
         val flag = episode.flag.ifBlank { "播放" }
         com.misatv.compose.RuntimeLog.log("Play", "playerContent flag=$flag id=${episode.url.take(120)} api=${site.api}")
-        val res = spider.call("play", ctx, mapOf("id" to episode.url, "flag" to flag))
+        // v83 对齐上游：取链带超时（JAR/加固壳 5min、type=3 90s、普通 45s），
+        // 卡住时不再永久 buffering，返回诊断 outcome 让 UI 提示换线路。
+        val playTimeoutMs = when {
+            site.spiderToken.isNotBlank() -> 300_000L
+            site.type == 3 -> 90_000L
+            else -> 45_000L
+        }
+        val res = runCatching {
+            withTimeout(playTimeoutMs) {
+                spider.call("play", ctx, mapOf("id" to episode.url, "flag" to flag))
+            }
+        }.onFailure { e ->
+            RuntimeLog.warn("Play", "playerContent 超时/失败 flag=$flag err=${e.message}")
+        }.getOrNull() ?: return@withContext PlayOutcome(
+            message = "取链超时（${playTimeoutMs / 1000}s），请换线路或稍后重试"
+        )
         if (!res.errorMessage.isNullOrBlank()) {
             com.misatv.compose.RuntimeLog.error("Play", "playerContent 调用失败: ${res.errorMessage}")
         }

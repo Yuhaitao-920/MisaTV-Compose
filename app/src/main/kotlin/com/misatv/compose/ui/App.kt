@@ -23,12 +23,16 @@ data class AppActions(
     // 顶层 NavHost 未注册这些路由；由 MainShell 在创建 inner 后注入，go() 据此跳转，避免导航到不存在路由而闪退。
     var bottomNav: NavHostController? = null
     fun openDetail(vod: Vod) {
+        // v83 对齐上游：打开详情立即作废本轮全源搜索，停止在途源请求与回填，
+        // 避免搜索占用 JAR host 导致详情页取链排队卡死。
+        vm.repo.cancelActiveSearch()
         vm.detail = vod
         vm.currentEpisode = null
         if (nav.currentDestination?.route != "detail") nav.navigate("detail")
     }
 
     fun openPlayer(vod: Vod, episode: Episode? = null) {
+        vm.repo.cancelActiveSearch()
         vm.detail = vod
         vm.currentEpisode = episode ?: vod.episodes.firstOrNull()
         nav.navigate("player")
