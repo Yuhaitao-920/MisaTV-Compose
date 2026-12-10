@@ -742,6 +742,9 @@ private data class DriveCfg(
     val loginSelectors: List<String> = emptyList(),
     val hideSelectors: List<String> = emptyList(),
     val extraCss: String = "",
+    // v58：true=用移动 UA（手机宽度视口）。迅雷 PC 版 SPA 在桌面 UA + useWideViewPort=false 下
+    // 会以设备宽度渲染 PC 布局导致白屏，改用移动 UA 让迅雷返回移动端登录页。
+    val useMobileUA: Boolean = false,
 )
 
 private val driveConfigs = mapOf(
@@ -764,13 +767,20 @@ private val driveConfigs = mapOf(
         hideSelectors = listOf("#TANGRAM__PSP_3__footerWrapper", ".pass-footer", ".app-download")),
     "115" to DriveCfg("115", "https://115.com/", "https://115.com", listOf("UID", "CID", "SEID")),
     "bili" to DriveCfg("哔哩哔哩", "https://passport.bilibili.com/login", "https://www.bilibili.com", listOf("SESSDATA", "DedeUserID")),
-    "thunder" to DriveCfg("迅雷", "https://pan.xunlei.com/", "https://pan.xunlei.com", listOf("sessionid", "userid")),
+    "thunder" to DriveCfg("迅雷", "https://pan.xunlei.com/", "https://pan.xunlei.com", listOf("sessionid", "userid"), useMobileUA = true),
     "guangya" to DriveCfg("光鸭", "https://www.guangyapan.com/home/", "https://www.guangyapan.com", listOf("token", "access_token")),
 )
 
 /** 桌面 UA：手机 UA 访问官方登录页会被导向「下载 App」页，根本不显示二维码。 */
 private const val DESKTOP_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+/** 移动 UA：迅雷 PC 版 SPA 在手机宽度 + 桌面 UA 下白屏，用移动 UA 返回移动端登录页。 */
+private const val MOBILE_UA =
+    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+/** 按站点选择 UA：useMobileUA 的站点（迅雷）用移动 UA，其余沿用桌面 UA。 */
+private fun uaFor(cfg: DriveCfg): String = if (cfg.useMobileUA) MOBILE_UA else DESKTOP_UA
 
 /** Kotlin 侧把字符串转成 JS 字符串字面量，避免选择器/CSS 里的引号破坏注入脚本。 */
 private fun jsLiteral(s: String): String =
@@ -1383,7 +1393,7 @@ fun DriveLoginPage() {
                         loadError = null
                         pageLoading = true
                         qrDataUrl = ""
-                        webView?.settings?.userAgentString = DESKTOP_UA
+                        webView?.settings?.userAgentString = uaFor(cfg)
                         webView?.loadUrl(cfg.url)
                     }, label = { Text(if (saved[key].isNullOrBlank()) cfg.name else "${cfg.name}✓") })
                     Spacer(Modifier.width(8.dp))
@@ -1433,8 +1443,8 @@ fun DriveLoginPage() {
                                         android.os.Handler(android.os.Looper.getMainLooper()).post { qrDataUrl = dataUrl }
                                     }
                                 }, "MisatvQr")
-                                // 桌面 UA：手机 UA 访问 pan.quark.cn 会被导向「下载 App」页，不显示二维码。
-                                settings.userAgentString = DESKTOP_UA
+                                // v58：按站点选 UA——迅雷用移动 UA 避免 PC 版 SPA 白屏，其余桌面 UA。
+                                settings.userAgentString = uaFor(cfg)
                                 // 不做 overview 缩放——会把整页缩成一小团，看起来像空白。
                                 // 用 textZoom 适度放大文字/二维码，页面按正常宽度渲染，可横向滚动。
                                 settings.useWideViewPort = false
@@ -1459,8 +1469,11 @@ fun DriveLoginPage() {
                                         val cur = driveConfigs[selectedState.value] ?: return
                                         // 非破坏性脚本：把二维码居中到视口 + 点扫码tab，不裁剪页面。
                                         // 脚本内部自带 12 秒定时重试应对异步渲染，这里只注入一次，避免多个定时器叠加。
-                                        // v53：这 4 家在手机视口下只给营销首页，注入桌面 viewport 让官方二维码出现。
-                                        val needDesktopVp = selectedState.value in setOf("uc", "115", "thunder", "guangya")
+                                        // v53：这几家在手机视口下只给营销首页，注入桌面 viewport 让官方二维码出现。
+                                        // v58：迅雷改回网页登录后，桌面 viewport 的 width=1220 + location.reload()
+                                        // 会让手机视口 WebView 白屏（实测 pan.xunlei.com 本身 HTTP200、256KB 完整内容）。
+                                        // 迅雷手机/桌面 UA 都返回完整 SSR 登录页，无需桌面重载，移除即可正常显示。
+                                        val needDesktopVp = selectedState.value in setOf("uc", "115", "guangya")
                                         val js = scanLoginJs(cur, needDesktopVp)
                                         if (js.isBlank()) return
                                         view?.evaluateJavascript(js, null)
