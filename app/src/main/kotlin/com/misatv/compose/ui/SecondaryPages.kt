@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -1394,6 +1395,184 @@ private fun ProtocolLoginPanel(
     }
 }
 
+/**
+ * 迅雷云盘官方 API 登录面板（对齐上游 xunlei_login_dialog.dart）。
+ * 不走 WebView——网页版在 Android WebView 必被降级成「打开APP」。
+ * 支持：账号密码登录（触发安全验证时转短信）、refresh_token 登录。
+ */
+@Composable
+private fun XunleiLoginPanel(onSuccess: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var mode by remember { mutableStateOf(0) } // 0=账号密码 1=refresh_token
+    var account by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var refreshToken by remember { mutableStateOf("") }
+    var mobile by remember { mutableStateOf("") }
+    var smsCode by remember { mutableStateOf("") }
+    var needSms by remember { mutableStateOf(false) }
+    var creditKey by remember { mutableStateOf("") }
+    var smsToken by remember { mutableStateOf("") }
+    var reviewUrl by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp)) {
+                Text("登录迅雷云盘", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text("走官方 API 登录（账号密码 / 刷新令牌），登录后自动返回继续播放。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(14.dp))
+
+                if (!needSms) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = mode == 0, onClick = { mode = 0; error = "" }, label = { Text("账号密码") })
+                        FilterChip(selected = mode == 1, onClick = { mode = 1; error = "" }, label = { Text("刷新令牌") })
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+
+                if (!needSms && mode == 0) {
+                    OutlinedTextField(account, { account = it }, label = { Text("迅雷账号") },
+                        placeholder = { Text("手机号 / 邮箱 / 用户名") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(password, { password = it }, label = { Text("密码") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                    Spacer(Modifier.height(14.dp))
+                    Button(onClick = {
+                        if (account.isBlank() || password.isEmpty()) { error = "请填写迅雷账号和密码"; return@Button }
+                        busy = true; error = ""; status = "正在登录…"
+                        scope.launch {
+                            val step = runCatching { withContextIO { com.misatv.compose.spider.XunleiApi.loginWithPassword(account, password) } }
+                                .getOrElse { busy = false; error = "登录失败：${it.message}"; null }
+                            if (step == null) return@launch
+                            if (step.success) {
+                                status = "✅ 迅雷登录成功，正在返回继续播放…"
+                                onSuccess(step.creditKey)
+                            } else if (step.needSms) {
+                                busy = false
+                                needSms = true
+                                creditKey = step.creditKey
+                                smsToken = step.smsToken
+                                reviewUrl = step.reviewUrl
+                                if (mobile.isBlank() && account.trim().length in 11..18) {
+                                    mobile = account.trim().removePrefix("+86")
+                                }
+                                status = step.message.ifBlank { "账号密码登录触发安全验证，请输入短信验证码" }
+                            } else {
+                                busy = false; error = step.message.ifBlank { "登录失败" }
+                            }
+                        }
+                    }, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
+                        Text(if (busy) "登录中…" else "登录")
+                    }
+                } else if (!needSms && mode == 1) {
+                    Text("在已登录迅雷的机器上抓包 POST /v1/auth/token 取 refresh_token，或从 OpenList 等工具导出。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(refreshToken, { refreshToken = it }, label = { Text("refresh_token") },
+                        modifier = Modifier.fillMaxWidth().height(110.dp), enabled = !busy)
+                    Spacer(Modifier.height(14.dp))
+                    Button(onClick = {
+                        if (refreshToken.isBlank()) { error = "请粘贴 refresh_token"; return@Button }
+                        busy = true; error = ""; status = "正在登录…"
+                        scope.launch {
+                            val token = runCatching { withContextIO { com.misatv.compose.spider.XunleiApi.loginWithRefreshToken(refreshToken.trim()) } }
+                                .getOrElse { busy = false; error = "登录失败：${it.message}"; null }
+                            if (token != null) {
+                                status = "✅ 迅雷登录成功，正在返回继续播放…"
+                                onSuccess(token)
+                            }
+                        }
+                    }, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
+                        Text(if (busy) "登录中…" else "登录")
+                    }
+                } else {
+                    // 短信验证阶段
+                    Text("账号密码登录触发了迅雷安全验证", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(4.dp))
+                    Text(status.ifBlank { "请输入短信验证码完成登录。" }, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(mobile, { mobile = it }, label = { Text("手机号") },
+                        placeholder = { Text("接收验证码的手机号（不带 +86）") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(smsCode, { smsCode = it }, label = { Text("短信验证码") },
+                            modifier = Modifier.weight(1f), singleLine = true, enabled = !busy)
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = {
+                            if (mobile.isBlank()) { error = "请填写手机号"; return@TextButton }
+                            busy = true; error = ""
+                            scope.launch {
+                                val step = runCatching { withContextIO { com.misatv.compose.spider.XunleiApi.sendSms(mobile.trim()) } }
+                                    .getOrElse { busy = false; error = "发送失败：${it.message}"; null }
+                                if (step != null) {
+                                    busy = false
+                                    creditKey = step.creditKey
+                                    smsToken = step.smsToken
+                                    status = "验证码已发送"
+                                }
+                            }
+                        }, enabled = !busy) { Text("发送验证码") }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Button(onClick = {
+                        if (mobile.isBlank() || smsCode.isBlank()) { error = "请填写手机号和短信验证码"; return@Button }
+                        busy = true; error = ""; status = "正在验证…"
+                        scope.launch {
+                            val token = runCatching {
+                                withContextIO { com.misatv.compose.spider.XunleiApi.loginWithSms(mobile.trim(), smsCode.trim(), creditKey, smsToken) }
+                            }.getOrElse { busy = false; error = "验证失败：${it.message}"; null }
+                            if (token != null) {
+                                status = "✅ 迅雷登录成功，正在返回继续播放…"
+                                onSuccess(token)
+                            }
+                        }
+                    }, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
+                        Text(if (busy) "验证中…" else "验证并登录")
+                    }
+                    if (reviewUrl.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("收不到短信？可在浏览器打开下方安全验证链接完成验证后重试密码登录：",
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        SelectionContainer {
+                            Text(reviewUrl, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary)
+                        }
+                        TextButton(onClick = {
+                            needSms = false; mode = 0; error = ""; status = "已验证，请重新输入密码登录"
+                        }) { Text("已验证，重试密码登录") }
+                    }
+                }
+
+                if (busy) {
+                    Spacer(Modifier.height(12.dp))
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                if (status.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(status, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (error.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    }
+}
+
 /** 把协议请求切到 IO 线程执行。 */
 private suspend fun <T> withContextIO(block: () -> T): T =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { block() }
@@ -1525,14 +1704,32 @@ fun DriveLoginPage() {
                 }
             }
             val cfg = driveConfigs[selected]!!
-            // v57：迅雷改回官方网页登录（协议 refreshToken 登录用户不便使用）。
+            // v64：迅雷按上游官方 API 登录（账号密码/短信/refresh_token），网页版在 WebView 必降级。
             val useProtocol = selected in setOf("uc", "guangya")
-            InfoLine(if (useProtocol)
-                "通过${cfg.name}官方授权登录，成功后自动注入并继续播放。"
+            val isXunlei = selected == "thunder"
+            InfoLine(if (isXunlei) "通过迅雷官方 API 登录（账号密码/短信/刷新令牌），成功后自动注入并继续播放。"
+                else if (useProtocol) "通过${cfg.name}官方授权登录，成功后自动注入并继续播放。"
                 else if (vm.pendingLoginProvider == selected) "这条线路需要登录${cfg.name}：请在下方网页扫码，或粘贴 Cookie。"
                 else "在下方官方网页扫码登录；成功后自动读取 Cookie 并注入。")
-            if (useProtocol) {
-                // UC / 光鸭 / 迅雷：网页版在 WebView 下无二维码，走官方授权协议。
+            if (isXunlei) {
+                // 迅雷：官方 API 登录面板（对齐上游 xunlei_login_dialog.dart）。
+                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    XunleiLoginPanel { credential ->
+                        vm.repo.saveDriveCookie("thunder", credential)
+                        vm.pendingLoginProvider = ""
+                        vm.autoLoginJumpKey = ""
+                        vm.playRetryTick++
+                        vm.resumeFullscreenAfterLogin = true
+                        polling = false
+                        loginScope.launch {
+                            kotlinx.coroutines.delay(600)
+                            actions.back()
+                        }
+                    }
+                }
+            } else if (useProtocol) {
+                // UC / 光鸭：网页版在 WebView 下无二维码，走官方授权协议。
                 Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 20.dp, vertical = 8.dp)) {
                     ProtocolLoginPanel(provider = selected, cfg = cfg) { provider, credential ->
