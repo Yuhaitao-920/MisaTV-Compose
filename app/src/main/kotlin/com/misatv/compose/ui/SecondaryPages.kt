@@ -800,22 +800,21 @@ private fun applyLoginViewport(settings: android.webkit.WebSettings, cfg: DriveC
 private fun desktopEnvJs(): String = """
 (function(){
   try{
-    // 1) navigator.userAgentData.mobile 与 brands/platform 伪装为桌面 Chrome
     if (window.navigator && !navigator.__misatv_ua_patched) {
-      var uad = navigator.userAgentData;
       var fake = {
         mobile: false,
         platform: 'Windows',
         brands: [{brand:'Chromium',version:'126'},{brand:'Google Chrome',version:'126'},{brand:'Not;A=Brand',version:'99'}],
         getHighEntropyValues: function(){ return Promise.resolve({architecture:'x86',bitness:'64',model:'',platformVersion:'14.0.0',wow64:false}); }
       };
-      if (uad) {
-        try { Object.defineProperty(uad, 'mobile', {configurable:true, get:function(){return false;}}); } catch(e){}
-        try { Object.defineProperty(uad, 'brands', {configurable:true, value:fake.brands}); } catch(e){}
-        try { Object.defineProperty(uad, 'platform', {configurable:true, value:'Windows'}); } catch(e){}
-      } else {
-        try { Object.defineProperty(navigator, 'userAgentData', {configurable:true, value:fake}); } catch(e){}
-      }
+      // 最强方式：整个替换 navigator.userAgentData 为一个 mobile=false 的对象。
+      // 迅雷 le() 只读 navigator.userAgentData.mobile，替换后即为 false → 判 pc。
+      try { Object.defineProperty(navigator, 'userAgentData', {configurable:true, value:fake}); } catch(e){}
+      // 兜底：如果整个替换失败，逐个覆盖原对象的 mobile/brands/platform。
+      try { if (navigator.userAgentData && navigator.userAgentData.mobile !== false) {
+        Object.defineProperty(navigator.userAgentData, 'mobile', {configurable:true, get:function(){return false;}});
+      }} catch(e){}
+      try { Object.defineProperty(navigator, 'maxTouchPoints', {configurable:true, value:0}); } catch(e){}
       try { Object.defineProperty(navigator, '__misatv_ua_patched', {configurable:true, value:true}); } catch(e){}
     }
   }catch(e){}
@@ -847,10 +846,19 @@ private fun fetchThunderDesktopPage(url: String, cookie: String): android.webkit
         if (code !in 200..299) return null
         val bytes = conn.inputStream.use { it.readBytes() }
         val html = String(bytes, Charsets.UTF_8)
-        // SSR 里若带 mobile 状态，强制改写成 pc，双保险
-        val patched = html
-            .replace("platform:\"mobi\"", "platform:\"pc\"")
-            .replace("platform:'mobi'", "platform:'pc'")
+        // v61b 关键修复：把桌面 UA-CH 伪装脚本直接嵌入 HTML，随文档第一个执行。
+        // v61 用 evaluateJavascript 在 onPageStarted/onPageFinished 注入时机不对
+        // （onPageStarted 注入到旧文档被丢弃、onPageFinished 时 app.js 已判定完毕），
+        // 导致 navigator.userAgentData.mobile 仍为 true → le() 判 mobi → 降级「打开APP」。
+        // 迅雷页面第一个 <script> 在 <head> 之前（位置约 113），必须插到它前面才生效。
+        val envScript = "<script>${desktopEnvJs()}</script>"
+        val firstScript = html.indexOf("<script", ignoreCase = true)
+        val patched = if (firstScript >= 0) {
+            html.substring(0, firstScript) + envScript + html.substring(firstScript)
+        } else {
+            envScript + html
+        }
+        com.misatv.compose.RuntimeLog.log("LoginPage", "fetchThunderDesktopPage OK len=${html.length} injected at $firstScript")
         val headers = mutableMapOf<String, String>("Content-Type" to "text/html; charset=utf-8")
         conn.headerFields.forEach { (k, v) ->
             if (k != null && v.isNotEmpty() && k.lowercase() !in setOf("content-encoding", "content-length", "transfer-encoding")) {
