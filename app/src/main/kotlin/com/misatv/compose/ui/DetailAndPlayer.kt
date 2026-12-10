@@ -830,14 +830,6 @@ fun PlayerPage(vm: AppViewModel) {
                         }
                         Spacer(Modifier.width(10.dp))
                         Text(fmtTime(duration), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
-                        // v78：竖屏全屏按钮放入底部控制栏（进度条行右端），不再右下角悬浮。
-                        if (!fullscreen) {
-                            Spacer(Modifier.width(4.dp))
-                            IconButton(onClick = { toggleFullscreen() }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Default.Fullscreen, "全屏播放", tint = Color.White,
-                                    modifier = Modifier.size(20.dp))
-                            }
-                        }
                     }
                     Spacer(Modifier.height(2.dp))
                     // 功能按钮行
@@ -880,18 +872,18 @@ fun PlayerPage(vm: AppViewModel) {
                         IconButton(onClick = { showSpeed = true }) {
                             Icon(Icons.Default.Speed, "倍速", tint = Color.White)
                         }
-                        // v78：竖屏全屏按钮已移到进度条行右端，这里只保留横屏的退出全屏入口，避免重复。
-                        if (fullscreen) {
-                            IconButton(onClick = { toggleFullscreen() }) {
-                                Icon(Icons.Default.FullscreenExit, "退出全屏", tint = Color.White)
-                            }
+                        // v80：全屏按钮并入底部功能栏，与「倍速」等图标同排对齐（对齐用户截图红圈栏）。
+                        // 竖屏显示「全屏」、横屏显示「退出全屏」，始终可见，点击强制切换方向。
+                        IconButton(onClick = { toggleFullscreen() }) {
+                            Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                if (fullscreen) "退出全屏" else "全屏", tint = Color.White)
                         }
                     }
                 }
             }
         }
 
-        // v78：已移除右下角常驻圆形全屏按钮；竖屏全屏按钮改放底部控制栏（见进度条行右侧）。
+        // v80：已移除右下角常驻圆形全屏按钮；全屏按钮统一放在底部功能栏末尾（与倍速同排）。
 
         // ── HUD ──（左半屏亮度、右半屏音量，位置与手势分区一致）
         Box(Modifier.align(Alignment.BottomStart).padding(start = 24.dp, bottom = 120.dp)) {
