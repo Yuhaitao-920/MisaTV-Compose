@@ -771,28 +771,39 @@ private fun jsLiteral(s: String): String =
     "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""
 
 /**
- * 非破坏性登录页脚本：绝不 display:none 祖先链（那是上游 Windows WebView2 的做法，
- * 移植到 Android WebView 会把登录卡片连同整页裁成空白）。
- * 只做三件事：①隐藏明确的广告/banner；②必要时点一次「扫码登录」tab；③放大登录二维码并滚动定位。
- * 找不到二维码时页面原样显示——宁可让用户看到官方页手动操作，也不要白屏。
+ * 网盘登录页统一脚本（对全部站点生效）：
+ * ① 隔离站点隐藏广告 banner + 注入额外 CSS（非破坏式，v47 教训：绝不 display:none 祖先链）；
+ * ② 需要时点一次「登录 / 扫码登录」tab，两步各自成功后不再重试；
+ * ③ 把识别到的二维码放进「挂到 documentElement 的 fixed 卡片」并相对视口正中显示。
+ *
+ * 居中原理解释（这是之前一直不居中的根因）：旧版给二维码元素设 margin:auto + scrollIntoView。
+ * margin:auto 只在父容器为块级且宽度撑满时才水平居中，而登录卡片几乎都是 flex / 绝对定位，
+ * auto margin 完全失效；scrollIntoView 只做垂直滚动、不保证水平居中。
+ * 新版改为：卡片 position:fixed; left/top:50%; transform:translate(-50%,-50%) + flex 居中，
+ * 只依赖视口、不依赖任何祖先布局；canvas 用 toDataURL 转成 img，clone 内容而不移动原节点，
+ * 既避开 canvas 不能 cloneNode 拷贝像素的问题，也不会因搬运节点破坏官方页结构而白屏。
+ *
+ * 找不到二维码时页面原样显示——宁可让用户看到官方页手动扫码，也不要白屏。
  */
 private fun scanLoginJs(cfg: DriveCfg): String {
-    if (!cfg.isolate) return ""
     val hideJson = cfg.hideSelectors.joinToString(",") { jsLiteral(it) }
     val cssJson = jsLiteral(cfg.extraCss)
+    val isolateJs = cfg.isolate.toString()
     return """
         (function () {
+          function attempt() {
           try {
-            var hide = [$hideJson];
-            hide.forEach(function (sel) {
-              try { Array.prototype.forEach.call(document.querySelectorAll(sel), function (el) {
-                el.style.setProperty('display', 'none', 'important');
-              }); } catch (e) {}
-            });
-            var st = document.getElementById('__misatv_login_style');
-            if (!st) { st = document.createElement('style'); st.id = '__misatv_login_style'; (document.head || document.documentElement).appendChild(st); }
-            st.textContent = $cssJson || '';
-            // 只点一次：先「登录」打开登录框，再切「扫码登录」tab。避免反复点击刷新二维码。
+            if ($isolateJs) {
+              var hide = [$hideJson];
+              hide.forEach(function (sel) {
+                try { Array.prototype.forEach.call(document.querySelectorAll(sel), function (el) {
+                  el.style.setProperty('display', 'none', 'important');
+                }); } catch (e) {}
+              });
+              var st = document.getElementById('__misatv_login_style');
+              if (!st) { st = document.createElement('style'); st.id = '__misatv_login_style'; (document.head || document.documentElement).appendChild(st); }
+              st.textContent = $cssJson || '';
+            }
             function clickText(words, maxLen) {
               var nodes = document.querySelectorAll('div,span,a,button,li');
               for (var i = 0; i < nodes.length; i++) {
@@ -805,37 +816,70 @@ private fun scanLoginJs(cfg: DriveCfg): String {
               }
               return false;
             }
-            if (!window.__misatv_scan_clicked) {
-              // 夸克/UC 桌面首页需先点「登录」才有登录框；若页面本身就是登录页则点不到、无副作用。
-              var opened = clickText(['登录', '立即登录', '登陆', '登录/注册'], 8);
-              clickText(['扫码登录', '二维码登录', '扫码', '二维码'], 8);
-              window.__misatv_scan_clicked = true;
+            // 两步分开标记：先点「登录」打开登录框，再点「扫码登录」切 tab。
+            // 分开后即使某一步当次没渲染出来，下次注入仍会重试，不会因提前置位而永远停在不二维码的页面。
+            if (!window.__misatv_login_opened) {
+              if (clickText(['登录', '立即登录', '登陆', '登录/注册'], 8)) window.__misatv_login_opened = true;
             }
-            // 找最大的近正方形可见 canvas/img 作为二维码，排除夸克「扫码下载」用的 #react-qrcode-logo。
+            if (!window.__misatv_scan_clicked) {
+              if (clickText(['扫码登录', '二维码登录', '扫码', '二维码'], 8)) window.__misatv_scan_clicked = true;
+            }
+            var card = document.getElementById('__misatv_qr_card');
+            function squareArea(el) {
+              try {
+                var r = el.getBoundingClientRect();
+                if (r.width < 70 || r.height < 70) return 0;
+                var ratio = r.width / r.height;
+                if (ratio < 0.72 || ratio > 1.28) return 0;
+                return r.width * r.height;
+              } catch (e) { return 0; }
+            }
+            function isLogo(el) {
+              var s = ((el.id || '') + ' ' + (el.className && el.className.toString ? el.className.toString() : '')).toLowerCase();
+              return el.id === 'react-qrcode-logo' || /logo|banner|advert|download/.test(s);
+            }
+            // 先在「明确的二维码容器」里找，找不到再回退到页面里最大的近正方形可见元素。
             var best = null, bestArea = 0;
-            var all = document.querySelectorAll('canvas,img');
-            for (var i = 0; i < all.length; i++) {
-              var el = all[i];
-              if (el.id === 'react-qrcode-logo') continue;
-              var r = el.getBoundingClientRect();
-              if (r.width < 70 || r.height < 70) continue;
-              var ratio = r.width / r.height;
-              if (ratio < 0.85 || ratio > 1.18) continue;
-              var area = r.width * r.height;
-              if (area > bestArea) { bestArea = area; best = el; }
+            var selectors = ['canvas', 'img', '.qrcode canvas', '.qr-code canvas',
+              '[class*=qrcode] canvas', '[id*=qrcode] canvas', '[class*=qr-code] img', '[class*=qr] img'];
+            for (var q = 0; q < selectors.length; q++) {
+              var nodes;
+              try { nodes = document.querySelectorAll(selectors[q]); } catch (e) { continue; }
+              for (var i = 0; i < nodes.length; i++) {
+                var el = nodes[i];
+                if (card && card.contains(el)) continue;
+                if (isLogo(el)) continue;
+                var a = squareArea(el);
+                if (a > bestArea) { bestArea = a; best = el; }
+              }
             }
             if (best) {
+              if (!card) {
+                card = document.createElement('div');
+                card.id = '__misatv_qr_card';
+                card.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);' +
+                  'z-index:2147483647;display:flex;align-items:center;justify-content:center;' +
+                  'padding:14px;background:#fff;border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.28);';
+                (document.documentElement || document.body).appendChild(card);
+              }
               var vw = Math.min(window.innerWidth, window.innerHeight);
-              var size = Math.min(vw * 0.72, 320);
-              best.style.setProperty('width', size + 'px', 'important');
-              best.style.setProperty('height', size + 'px', 'important');
-              best.style.setProperty('max-width', 'none', 'important');
-              best.style.setProperty('object-fit', 'contain', 'important');
-              best.style.setProperty('display', 'block', 'important');
-              best.style.setProperty('margin', '14px auto', 'important');
-              try { best.scrollIntoView({ block: 'center' }); } catch (e) {}
+              var size = Math.min(vw * 0.7, 360);
+              var img = card.querySelector('img');
+              if (!img) { img = document.createElement('img'); card.appendChild(img); }
+              img.style.cssText = 'display:block;width:' + size + 'px;height:' + size + 'px;object-fit:contain;';
+              var src = '';
+              try { if (best.tagName === 'CANVAS') src = best.toDataURL('image/png'); } catch (e) {}
+              if (!src) { try { src = best.src || best.getAttribute('src') || ''; } catch (e) {} }
+              if (src && img.getAttribute('src') !== src) img.setAttribute('src', src);
             }
           } catch (e) {}
+          }
+          attempt();
+          var tries = 0;
+          window.__misatv_qr_timer = setInterval(function () {
+            attempt();
+            if (++tries >= 30) { clearInterval(window.__misatv_qr_timer); window.__misatv_qr_timer = null; }
+          }, 400);
         })();
     """.trimIndent()
 }
@@ -947,17 +991,21 @@ fun DriveLoginPage() {
                                     override fun onPageStarted(view: android.webkit.WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                         pageLoading = true
                                         loadError = null
+                                        // 切站点时清掉上一个页面遗留的定时器与居中卡片，避免跨站点串扰。
+                                        view?.evaluateJavascript(
+                                            "(function(){try{if(window.__misatv_qr_timer){clearInterval(window.__misatv_qr_timer);" +
+                                                "window.__misatv_qr_timer=null;}var c=document.getElementById('__misatv_qr_card');" +
+                                                "if(c&&c.parentNode)c.parentNode.removeChild(c);}catch(e){}})();", null)
                                     }
                                     override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
                                         pageLoading = false
                                         polling = true
                                         val cur = driveConfigs[selectedState.value] ?: return
-                                        // 非破坏性脚本：只放大二维码/点扫码tab，不裁剪页面，多次注入应对异步渲染。
+                                        // 非破坏性脚本：把二维码居中到视口 + 点扫码tab，不裁剪页面。
+                                        // 脚本内部自带 12 秒定时重试应对异步渲染，这里只注入一次，避免多个定时器叠加。
                                         val js = scanLoginJs(cur)
                                         if (js.isBlank()) return
-                                        listOf(0L, 800L, 1800L, 3200L).forEach { d ->
-                                            view?.postDelayed({ view.evaluateJavascript(js, null) }, d)
-                                        }
+                                        view?.evaluateJavascript(js, null)
                                     }
                                     override fun onReceivedError(
                                         view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?,
