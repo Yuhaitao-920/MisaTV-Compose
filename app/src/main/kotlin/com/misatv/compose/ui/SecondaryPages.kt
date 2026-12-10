@@ -789,6 +789,83 @@ private fun applyLoginViewport(settings: android.webkit.WebSettings, cfg: DriveC
     settings.textZoom = if (cfg.wideViewport) 100 else 130
 }
 
+/**
+ * v61 根因修复：迅雷 app.js 的 le() 判定逻辑为
+ *   platform=pc 时，只要 `sec-ch-ua-mobile=="?1"` 或 `navigator.userAgentData.mobile`
+ *   就强制改成 mobi → 页面降级成只有「打开APP」的引导页（body 仅 11 字符）。
+ * 改 userAgentString 改不掉这两项：Android WebView 自带 mobile=true 的 UA-CH。
+ * 这段脚本在文档开始时注入，把 UA-CH / navigator 伪装成桌面，让迅雷渲染真正的登录页。
+ * 通过 addJavascriptInterface 无需 WebView 额外权限；用 page 级 evaluateJavascript 注入。
+ */
+private fun desktopEnvJs(): String = """
+(function(){
+  try{
+    // 1) navigator.userAgentData.mobile 与 brands/platform 伪装为桌面 Chrome
+    if (window.navigator && !navigator.__misatv_ua_patched) {
+      var uad = navigator.userAgentData;
+      var fake = {
+        mobile: false,
+        platform: 'Windows',
+        brands: [{brand:'Chromium',version:'126'},{brand:'Google Chrome',version:'126'},{brand:'Not;A=Brand',version:'99'}],
+        getHighEntropyValues: function(){ return Promise.resolve({architecture:'x86',bitness:'64',model:'',platformVersion:'14.0.0',wow64:false}); }
+      };
+      if (uad) {
+        try { Object.defineProperty(uad, 'mobile', {configurable:true, get:function(){return false;}}); } catch(e){}
+        try { Object.defineProperty(uad, 'brands', {configurable:true, value:fake.brands}); } catch(e){}
+        try { Object.defineProperty(uad, 'platform', {configurable:true, value:'Windows'}); } catch(e){}
+      } else {
+        try { Object.defineProperty(navigator, 'userAgentData', {configurable:true, value:fake}); } catch(e){}
+      }
+      try { Object.defineProperty(navigator, '__misatv_ua_patched', {configurable:true, value:true}); } catch(e){}
+    }
+  }catch(e){}
+})();
+""".trimIndent()
+
+/**
+ * v61：拦截迅雷主文档请求，去掉 WebView 自动附加的 `sec-ch-ua-mobile: ?1` 等
+ * 移动端 Client Hints，用纯桌面请求头重新请求，从根本上避免服务端把页面判成移动版。
+ * 返回 null 表示不拦截、交给 WebView 原样处理（网络失败时降级，不影响可用性）。
+ */
+private fun fetchThunderDesktopPage(url: String, cookie: String): android.webkit.WebResourceResponse? {
+    return try {
+        val conn = java.net.URL(url).openConnection() as javax.net.ssl.HttpsURLConnection
+        conn.requestMethod = "GET"
+        conn.connectTimeout = 15000
+        conn.readTimeout = 20000
+        conn.instanceFollowRedirects = true
+        conn.setRequestProperty("User-Agent", DESKTOP_UA)
+        conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+        conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+        // 关键：明确声明桌面 Client Hints，覆盖 WebView 默认的 ?1
+        conn.setRequestProperty("sec-ch-ua", "\"Chromium\";v=\"126\", \"Google Chrome\";v=\"126\", \"Not;A=Brand\";v=\"99\"")
+        conn.setRequestProperty("sec-ch-ua-mobile", "?0")
+        conn.setRequestProperty("sec-ch-ua-platform", "\"Windows\"")
+        conn.setRequestProperty("Upgrade-Insecure-Requests", "1")
+        if (cookie.isNotBlank()) conn.setRequestProperty("Cookie", cookie)
+        val code = conn.responseCode
+        if (code !in 200..299) return null
+        val bytes = conn.inputStream.use { it.readBytes() }
+        val html = String(bytes, Charsets.UTF_8)
+        // SSR 里若带 mobile 状态，强制改写成 pc，双保险
+        val patched = html
+            .replace("platform:\"mobi\"", "platform:\"pc\"")
+            .replace("platform:'mobi'", "platform:'pc'")
+        val headers = mutableMapOf<String, String>("Content-Type" to "text/html; charset=utf-8")
+        conn.headerFields.forEach { (k, v) ->
+            if (k != null && v.isNotEmpty() && k.lowercase() !in setOf("content-encoding", "content-length", "transfer-encoding")) {
+                headers[k] = v.last()
+            }
+        }
+        android.webkit.WebResourceResponse("text/html", "utf-8", java.io.ByteArrayInputStream(patched.toByteArray(Charsets.UTF_8))).apply {
+            responseHeaders = headers
+        }
+    } catch (e: Exception) {
+        com.misatv.compose.RuntimeLog.log("LoginPage", "fetchThunderDesktopPage failed: ${e.message}")
+        null
+    }
+}
+
 /** Kotlin 侧把字符串转成 JS 字符串字面量，避免选择器/CSS 里的引号破坏注入脚本。 */
 private fun jsLiteral(s: String): String =
     "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""
@@ -1327,9 +1404,6 @@ fun DriveLoginPage() {
     var pageLoading by remember { mutableStateOf(true) }
     // v51：JS 识别到二维码后把图片 dataURL 回调到这里，由 Compose 在视口正中叠加显示（不依赖网页 CSS）。
     var qrDataUrl by remember { mutableStateOf("") }
-    // v60：对齐上游 _resetSession——每个站点首次加载后只清一次会话并 reload，让 SPA 落到扫码态。
-    // 用 mutableSet 记录已重置过的 provider，切站点不重复；退出页面即销毁，下次进入重新清一次。
-    val sessionResetDone = remember { mutableSetOf<String>() }
     // WebViewClient 在 factory 里创建，闭包捕获的 selected 会过时；用 rememberUpdatedState 取最新值。
     val selectedState = androidx.compose.runtime.rememberUpdatedState(selected)
     val saved = vm.repo.driveCookies()
@@ -1492,10 +1566,35 @@ fun DriveLoginPage() {
                                 settings.displayZoomControls = false
                                 settings.setSupportZoom(true)
                                 webViewClient = object : android.webkit.WebViewClient() {
+                                    // v61：拦截迅雷主文档，去掉 WebView 自动附加的移动端 Client Hints（sec-ch-ua-mobile:?1），
+                                    // 用桌面请求头重取真正的登录页。这是「打开APP」降级页的根因修复。
+                                    override fun shouldInterceptRequest(
+                                        view: android.webkit.WebView?,
+                                        request: android.webkit.WebResourceRequest?
+                                    ): android.webkit.WebResourceResponse? {
+                                        val req = request ?: return super.shouldInterceptRequest(view, request)
+                                        val u = req.url
+                                        val isMainDoc = req.isForMainFrame &&
+                                            "https".equals(u.scheme, ignoreCase = true) &&
+                                            "pan.xunlei.com".equals(u.host, ignoreCase = true)
+                                        if (selectedState.value != "thunder" || !isMainDoc) {
+                                            return super.shouldInterceptRequest(view, request)
+                                        }
+                                        val cookie = runCatching {
+                                            android.webkit.CookieManager.getInstance().getCookie(u.toString()).orEmpty()
+                                        }.getOrDefault("")
+                                        return fetchThunderDesktopPage(u.toString(), cookie)
+                                            ?: super.shouldInterceptRequest(view, request)
+                                    }
+
                                     override fun onPageStarted(view: android.webkit.WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                         pageLoading = true
                                         loadError = null
                                         qrDataUrl = ""
+                                        // v61：文档开始时注入桌面 UA-CH 伪装，先于页面脚本执行。
+                                        if (selectedState.value == "thunder") {
+                                            view?.evaluateJavascript(desktopEnvJs(), null)
+                                        }
                                         // 切站点时清掉上一个页面遗留的定时器，避免跨站点串扰。
                                         view?.evaluateJavascript(
                                             "(function(){try{if(window.__misatv_qr_timer){clearInterval(window.__misatv_qr_timer);" +
@@ -1512,29 +1611,18 @@ fun DriveLoginPage() {
                                         ) { r ->
                                             com.misatv.compose.RuntimeLog.log("LoginPage", "onPageFinished provider=$diagKey url=${url?.take(90)} body=$r")
                                         }
-                                        // v60：对齐上游 _resetSession——首次加载后清 Cookie + localStorage 并 reload 一次，
-                                        // 让迅雷 SPA 从「打开APP」引导态重新落到扫码登录态。每个 provider 只做一次，防死循环。
-                                        if (diagKey == "thunder" && !sessionResetDone.contains("thunder")) {
-                                            sessionResetDone.add("thunder")
-                                            com.misatv.compose.RuntimeLog.log("LoginPage", "resetSession: clear cookies+storage then reload (thunder)")
-                                            val clearJs = "(function(){try{localStorage.clear();sessionStorage.clear();}catch(e){}})()"
-                                            // 严格按上游顺序：先清所有 Cookie（异步回调）→ 再清 storage → 最后 reload。
-                                            try {
-                                                android.webkit.CookieManager.getInstance().removeAllCookies {
-                                                    view?.evaluateJavascript(clearJs) { view?.reload() }
-                                                }
-                                            } catch (_: Exception) {
-                                                view?.evaluateJavascript(clearJs) { view?.reload() }
-                                            }
+                                        // v61：迅雷走「直接网页登录」——不再清 Cookie、不再抓取二维码。
+                                        // 桌面化已由 shouldInterceptRequest(桌面请求头) + onPageStarted(UA-CH 伪装) 完成。
+                                        // 这里仅补一次桌面环境脚本（onPageFinished 时 SPA 已挂载，覆盖其运行时检测），
+                                        // 然后原样显示官方页面，由用户自己在网页上登录。
+                                        if (diagKey == "thunder") {
+                                            view?.evaluateJavascript(desktopEnvJs(), null)
                                             return
                                         }
                                         val cur = driveConfigs[selectedState.value] ?: return
                                         // 非破坏性脚本：把二维码居中到视口 + 点扫码tab，不裁剪页面。
                                         // 脚本内部自带 12 秒定时重试应对异步渲染，这里只注入一次，避免多个定时器叠加。
                                         // v53：这几家在手机视口下只给营销首页，注入桌面 viewport 让官方二维码出现。
-                                        // v58：迅雷改回网页登录后，桌面 viewport 的 width=1220 + location.reload()
-                                        // 会让手机视口 WebView 白屏（实测 pan.xunlei.com 本身 HTTP200、256KB 完整内容）。
-                                        // 迅雷手机/桌面 UA 都返回完整 SSR 登录页，无需桌面重载，移除即可正常显示。
                                         val needDesktopVp = selectedState.value in setOf("uc", "115", "guangya")
                                         val js = scanLoginJs(cur, needDesktopVp)
                                         if (js.isBlank()) return
