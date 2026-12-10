@@ -1088,7 +1088,6 @@ private fun scanLoginJs(cfg: DriveCfg, desktopViewport: Boolean = false): String
  * 二维码图片：canvas.toDataURL 产出 data:image/png;base64,... —— Coil 对 data URI 支持不稳定，
  * 本地 Base64 解码成 Bitmap 一定能显示；http(s) 图片则交给 Coil。
  */
-@Composable
 /** v53：解码 data URL 位图并做二维码像素校验；彩色营销图返回 null。 */
 private fun decodeQrBitmap(src: String): android.graphics.Bitmap? = runCatching {
     val b64 = src.substringAfter(",", "")
@@ -1113,6 +1112,7 @@ private fun decodeQrBitmap(src: String): android.graphics.Bitmap? = runCatching 
     if (cr <= 0.15f && dr in 0.10f..0.75f) bmp else null
 }.getOrNull()
 
+@Composable
 private fun QrImage(src: String, modifier: Modifier) {
     if (src.startsWith("data:image", ignoreCase = true)) {
         val bitmap = remember(src) { decodeQrBitmap(src)?.asImageBitmap() }
