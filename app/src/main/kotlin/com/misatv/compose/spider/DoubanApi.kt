@@ -81,13 +81,52 @@ object DoubanApi {
 
     private fun breakerOpen() = System.currentTimeMillis() < blockedUntil
 
-    /** 按片名找豆瓣条目：subject_suggest 优先，rexxar search 兜底（实测主链路）。 */
+    /** 按片名找豆瓣条目：rexxar search 优先（uri 能准确区分 movie/tv），subject_suggest 兜底。 */
     private fun findSubject(name: String, year: String): Subject? {
         val key = "$name|$year"
         subjectCache[key]?.let { if (System.currentTimeMillis() - it.first < TTL) return it.second }
         if (breakerOpen()) return null
 
-        // 1) subject_suggest（未登录常被限流返回 []，保留兼容）
+        // 1) rexxar search（主链路：uri 里 /tv/ 或 /movie/ 是准确类型）
+        val rx = get(
+            "$BASE/search/subjects?q=${java.net.URLEncoder.encode(name, "UTF-8")}&for_mobile=1",
+            MOBILE_UA,
+            mapOf("Accept" to "application/json", "Referer" to "https://m.douban.com/search/"),
+        )
+        noteStatus(rx.status)
+        if (rx.status == 200) {
+            val root = runCatching { JSONObject(rx.body) }.getOrNull()
+            val items = root?.optJSONObject("subjects")?.optJSONArray("items")
+            val rows = JSONArray()
+            if (items != null) {
+                for (i in 0 until items.length()) {
+                    val target = items.optJSONObject(i)?.optJSONObject("target") ?: continue
+                    val uri = target.optString("uri", "")
+                    val id = target.optString("id", "")
+                    if (id.isBlank()) continue
+                    val type = when {
+                        uri.contains("/tv/") -> "tv"
+                        uri.contains("/movie/") -> "movie"
+                        else -> continue // 排除 book / subject_collection 等
+                    }
+                    rows.put(
+                        JSONObject()
+                            .put("id", id)
+                            .put("type", type)
+                            .put("title", target.optString("title", ""))
+                            .put("year", target.optString("year", "")),
+                    )
+                }
+            }
+            val subject = pickSubject(rows, name, year)
+            if (subject != null) {
+                com.misatv.compose.RuntimeLog.log("DoubanApi", "findSubject rexxar: ${subject.id}/${subject.mediaType} ${subject.title} ${subject.year}")
+                subjectCache[key] = System.currentTimeMillis() to subject
+                return subject
+            }
+        }
+
+        // 2) subject_suggest 兜底（未登录常被限流；类型也不可靠，剧集常被标成 movie）
         val sug = get(
             "https://movie.douban.com/j/subject_suggest?q=${java.net.URLEncoder.encode(name, "UTF-8")}",
             PC_UA,
@@ -97,48 +136,15 @@ object DoubanApi {
             val rows = runCatching { JSONArray(sug.body) }.getOrNull()
             val subject = pickSubject(rows, name, year)
             if (subject != null) {
+                com.misatv.compose.RuntimeLog.log("DoubanApi", "findSubject suggest: ${subject.id}/${subject.mediaType} ${subject.title} ${subject.year}")
                 subjectCache[key] = System.currentTimeMillis() to subject
                 return subject
             }
         } else {
             noteStatus(sug.status)
         }
-
-        // 2) rexxar search（实测可用）
-        val rx = get(
-            "$BASE/search/subjects?q=${java.net.URLEncoder.encode(name, "UTF-8")}&for_mobile=1",
-            MOBILE_UA,
-            mapOf("Accept" to "application/json", "Referer" to "https://m.douban.com/search/"),
-        )
-        noteStatus(rx.status)
-        if (rx.status != 200) return null
-        val root = runCatching { JSONObject(rx.body) }.getOrNull() ?: return null
-        val subjects = root.optJSONObject("subjects")
-        val items = subjects?.optJSONArray("items")
-        val rows = JSONArray()
-        if (items != null) {
-            for (i in 0 until items.length()) {
-                val target = items.optJSONObject(i)?.optJSONObject("target") ?: continue
-                val uri = target.optString("uri", "")
-                val id = target.optString("id", "")
-                if (id.isBlank()) continue
-                val type = when {
-                    uri.contains("/tv/") -> "tv"
-                    uri.contains("/movie/") -> "movie"
-                    else -> continue // 排除 book / subject_collection 等
-                }
-                rows.put(
-                    JSONObject()
-                        .put("id", id)
-                        .put("type", type)
-                        .put("title", target.optString("title", ""))
-                        .put("year", target.optString("year", "")),
-                )
-            }
-        }
-        val subject = pickSubject(rows, name, year)
-        if (subject != null) subjectCache[key] = System.currentTimeMillis() to subject
-        return subject
+        com.misatv.compose.RuntimeLog.warn("DoubanApi", "findSubject miss: name=$name year=$year rexxar=${rx.status} suggest=${sug.status}")
+        return null
     }
 
     /** 从候选里挑当前片：先精确标题+同年，再精确标题，最后长度接近的包含项。 */
@@ -213,11 +219,17 @@ object DoubanApi {
             noteStatus(rvResp.status)
             val recs = if (recResp.status == 200) parseRecs(recResp.body) else emptyList()
             val reviews = if (rvResp.status == 200) parseReviews(rvResp.body) else emptyList()
-            if (recs.isEmpty() && reviews.isEmpty()) return null
+            com.misatv.compose.RuntimeLog.log(
+                "DoubanApi", "loadDetailExtra $name: $mediaType rec=${recResp.status}/${recResp.body.length}->${recs.size} " +
+                    "review=${rvResp.status}/${rvResp.body.length}->${reviews.size}",
+            )
+            // 空结果不能提前 return：类型可能标错（movie↔tv），必须继续试另一个类型。
+            if (recs.isEmpty() && reviews.isEmpty()) continue
             val data = DetailExtra(recs, reviews)
             extraCache[key] = System.currentTimeMillis() to data
             return data
         }
+        com.misatv.compose.RuntimeLog.warn("DoubanApi", "loadDetailExtra empty: name=$name id=${subject.id} tried=$mediaTypes")
         return null
     }
 
