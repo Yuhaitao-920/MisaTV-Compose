@@ -1148,7 +1148,8 @@ fun LivePlayerPage(vm: AppViewModel) {
     var volumeHudVisible by remember { mutableStateOf(false) }
     var brightness by remember { mutableFloatStateOf(windowBrightness(context)) }
     var brightnessHudVisible by remember { mutableStateOf(false) }
-    var fit by remember { mutableIntStateOf(vm.repo.prefs.playerFit) }
+    // 直播默认 ZOOM：2.2:1 横屏下 FIT 会四周留黑边，ZOOM 裁剪铺满且不变形。
+    var fit by remember { mutableIntStateOf(2) }
     var showInfo by remember { mutableStateOf(false) }
     var playError by remember { mutableStateOf<String?>(null) }
     var autoSwitchTried by remember { mutableStateOf(false) }
@@ -1353,7 +1354,13 @@ fun LivePlayerPage(vm: AppViewModel) {
                     Text("直播", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.W600)
                     Spacer(Modifier.weight(1f))
                     Text("实时", color = Color.White.copy(alpha = 0.42f), fontSize = 11.sp)
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(4.dp))
+                    // 画面比例切换：铺满(ZOOM，默认无黑边) ↔ 自适应(FIT，完整画面)。
+                    IconButton(onClick = { fit = if (fit == 2) 0 else 2 }) {
+                        Icon(Icons.Default.AspectRatio,
+                            if (fit == 2) "画面铺满" else "完整画面", tint = Color.White)
+                    }
+                    Spacer(Modifier.width(4.dp))
                     // 底部全屏切换：横屏时显示「竖屏播放」图标，竖屏时显示「全屏播放」图标。
                     IconButton(onClick = { toggleFullscreen() }) {
                         Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,

@@ -90,6 +90,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import com.misatv.compose.spider.DriveAuth
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 二级页面通用骨架
@@ -1125,6 +1128,174 @@ private fun QrImage(src: String, modifier: Modifier) {
     }
 }
 
+/**
+ * 协议登录面板（UC / 光鸭 / 迅雷）。
+ *
+ * 这三家的网页版在 Android WebView 下只渲染营销页 / 下载 App 空白页，抓网页二维码无效。
+ * 按上游实现直接走官方授权协议：
+ *  - UC：authorize 接口直接返回 base64 PNG 二维码，轮询 code 后兑换 token
+ *  - 光鸭：设备码授权，把授权链接生成二维码，轮询 token
+ *  - 迅雷：无二维码，用 refreshToken / 授权 JSON 登录（其余账号密码场景用下方手动 Cookie）
+ * 登录成功后统一走 vm.repo.saveDriveCookie(...)+返回播放页，与网页登录完全一致。
+ */
+@Composable
+private fun ProtocolLoginPanel(
+    provider: String,
+    cfg: DriveCfg,
+    onSuccess: (String, String) -> Unit, // (provider, credential)
+) {
+    val scope = rememberCoroutineScope()
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    var sessionKey by remember(provider) { mutableStateOf(0) }
+    var qrUrl by remember(provider) { mutableStateOf("") }
+    var userCode by remember(provider) { mutableStateOf("") }
+    var status by remember(provider) { mutableStateOf("正在获取官方二维码…") }
+    var busy by remember(provider) { mutableStateOf(true) }
+    var error by remember(provider) { mutableStateOf("") }
+    var refreshToken by remember(provider) { mutableStateOf("") }
+
+    // 切换站点或点「刷新」时启动协议会话；离开页面协程自动取消。
+    LaunchedEffect(provider, sessionKey) {
+        qrUrl = ""
+        userCode = ""
+        error = ""
+        busy = true
+        when (provider) {
+            "uc" -> {
+                status = "正在获取 UC 扫码二维码…"
+                val session = runCatching { withContextIO { DriveAuth.ucCreate() } }
+                    .getOrElse {
+                        busy = false
+                        error = "获取 UC 二维码失败：${it.message}"
+                        return@LaunchedEffect
+                    }
+                qrUrl = session.qrDataUrl
+                busy = false
+                status = "请用 UC 浏览器 / UC 网盘 App 扫码授权"
+                while (isActive) {
+                    delay(2000)
+                    when (val r = runCatching { withContextIO { DriveAuth.ucPoll(session) } }.getOrNull()) {
+                        is DriveAuth.PollResult.Ok -> {
+                            val token = runCatching { withContextIO { DriveAuth.ucExchange(session, r.code) } }
+                                .getOrNull()
+                            if (token != null) {
+                                status = "✅ UC 授权成功，正在返回继续播放…"
+                                onSuccess("uc", token)
+                                return@LaunchedEffect
+                            } else error = "UC token 兑换失败，请刷新重试"
+                        }
+                        is DriveAuth.PollResult.Expired -> {
+                            busy = true; error = r.hint; status = "二维码已过期，点下方刷新"
+                            return@LaunchedEffect
+                        }
+                        is DriveAuth.PollResult.Error -> { /* 网络抖动，继续轮询 */ }
+                        is DriveAuth.PollResult.Wait, null -> { /* 等待扫码 */ }
+                    }
+                }
+            }
+            "guangya" -> {
+                status = "正在获取光鸭授权码…"
+                val dc = runCatching { withContextIO { DriveAuth.guangyaDeviceCode() } }
+                    .getOrElse {
+                        busy = false
+                        error = "获取光鸭授权失败：${it.message}"
+                        return@LaunchedEffect
+                    }
+                qrUrl = DriveAuth.qrServerUrl(dc.authUrl)
+                userCode = dc.userCode
+                busy = false
+                status = if (dc.userCode.isNotBlank()) "请用光鸭 App 扫码授权（授权码：${dc.userCode}）" else "请用光鸭 App 扫码授权"
+                while (isActive) {
+                    delay(2000)
+                    val token = runCatching { withContextIO { DriveAuth.guangyaPoll(dc) } }.getOrNull()
+                    if (token != null) {
+                        status = "✅ 光鸭授权成功，正在返回继续播放…"
+                        onSuccess("guangya", token)
+                        return@LaunchedEffect
+                    }
+                }
+            }
+            "thunder" -> {
+                busy = false
+                status = "请使用迅雷授权：填入 refreshToken 或在下方粘贴 Cookie"
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        if (provider == "thunder") {
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                Column(Modifier.padding(20.dp)) {
+                    Text("迅雷云盘使用授权令牌登录", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text("可从已登录的迅雷客户端导出 refreshToken；也可直接在页面下方粘贴 Cookie。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(refreshToken, { refreshToken = it },
+                        label = { Text("refreshToken") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = {
+                        if (refreshToken.isBlank()) { error = "请先填入 refreshToken"; return@Button }
+                        error = ""
+                        busy = true
+                        status = "正在用 refreshToken 登录…"
+                        scope.launch {
+                            val token = runCatching { withContextIO { DriveAuth.xunleiRefresh(refreshToken.trim()) } }
+                                .getOrElse { busy = false; error = "登录失败：${it.message}"; null }
+                            if (token != null) {
+                                status = "✅ 迅雷登录成功，正在返回继续播放…"
+                                onSuccess("thunder", token)
+                            }
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("登录迅雷") }
+                }
+            }
+        } else {
+            Surface(shape = RoundedCornerShape(18.dp), color = Color.White, shadowElevation = 8.dp,
+                modifier = Modifier.size(300.dp)) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (busy) CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    else if (qrUrl.isNotBlank()) QrImage(qrUrl, Modifier.fillMaxSize().padding(16.dp))
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        if (userCode.isNotBlank()) {
+            SelectionContainer { Text("授权码：$userCode", fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium) }
+            Spacer(Modifier.height(8.dp))
+        }
+        Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.Center) {
+            OutlinedButton(onClick = { sessionKey++ }) {
+                Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("刷新")
+            }
+            if (provider == "guangya") {
+                Spacer(Modifier.width(10.dp))
+                OutlinedButton(onClick = {
+                    runCatching { clipboard.setText(androidx.compose.ui.text.AnnotatedString(userCode)) }
+                }) { Text("复制授权码") }
+            }
+        }
+        if (error.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
+    }
+}
+
+/** 把协议请求切到 IO 线程执行。 */
+private suspend fun <T> withContextIO(block: () -> T): T =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { block() }
+
 @Composable
 fun DriveLoginPage() {
     val actions = LocalAppActions.current
@@ -1219,7 +1390,29 @@ fun DriveLoginPage() {
                 }
             }
             val cfg = driveConfigs[selected]!!
-            InfoLine(if (vm.pendingLoginProvider == selected) "这条线路需要登录${cfg.name}：请在下方网页扫码，或粘贴 Cookie。" else "在下方官方网页扫码登录；成功后自动读取 Cookie 并注入。")
+            val useProtocol = selected in setOf("uc", "guangya", "thunder")
+            InfoLine(if (useProtocol)
+                "通过${cfg.name}官方授权登录，成功后自动注入并继续播放。"
+                else if (vm.pendingLoginProvider == selected) "这条线路需要登录${cfg.name}：请在下方网页扫码，或粘贴 Cookie。"
+                else "在下方官方网页扫码登录；成功后自动读取 Cookie 并注入。")
+            if (useProtocol) {
+                // UC / 光鸭 / 迅雷：网页版在 WebView 下无二维码，走官方授权协议。
+                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    ProtocolLoginPanel(provider = selected, cfg = cfg) { provider, credential ->
+                        vm.repo.saveDriveCookie(provider, credential)
+                        vm.pendingLoginProvider = ""
+                        vm.autoLoginJumpKey = ""
+                        vm.playRetryTick++
+                        vm.resumeFullscreenAfterLogin = true
+                        polling = false
+                        loginScope.launch {
+                            kotlinx.coroutines.delay(600)
+                            actions.back()
+                        }
+                    }
+                }
+            } else {
             // 内嵌官方登录页
             Surface(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 20.dp, vertical = 8.dp)) {
                 Box(Modifier.fillMaxSize()) {
@@ -1326,6 +1519,7 @@ fun DriveLoginPage() {
                     }
                 }
             }
+            } // end else (webview)
             // 手动 Cookie 兜底
             OutlinedTextField(manualCookie, { manualCookie = it }, label = { Text("或粘贴 ${cfg.name} Cookie") }, minLines = 2,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp))
