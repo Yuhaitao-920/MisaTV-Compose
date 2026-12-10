@@ -1,11 +1,61 @@
 package com.misatv.compose
 
 import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
 import com.misatv.compose.data.Repository
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 
-class MisaApplication : Application() {
+/**
+ * Coil 2.6.0 全局 ImageLoader：给豆瓣图片 CDN 请求补 Referer + 桌面 UA。
+ *
+ * 背景：img*.doubanio.com 有防盗链，无 Referer / 非浏览器 UA 一律返回 418，
+ * 导致首页、详情、追片、搜索等所有海报加载成灰块。v70b 只在 PosterCard
+ * 单个组件用 ImageRequest.addHeader 兜底，其它入口（详情页背景/海报、
+ * 追片页、沉浸页）仍会失败。这里在全局 OkHttp 层统一拦截，一次覆盖所有
+ * AsyncImage 调用点。
+ *
+ * 编译要点：Coil 2.6.0 的全局工厂接口是 coil.ImageLoaderFactory（不是 1.x
+ * 的 SingletonImageLoaderFactory），由 coil-compose -> coil 2.6.0 传递依赖提供，
+ * 无需新增 gradle 依赖。v70a 用错接口名导致 Unresolved reference。
+ */
+class MisaApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         Repository.get(this)
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        // 豆瓣图片防盗链：img*.doubanio.com 需要 douban Referer + 浏览器 UA，否则 418。
+        val refererInterceptor = Interceptor { chain ->
+            val req = chain.request()
+            val host = req.url.host
+            if (host.contains("doubanio.com", ignoreCase = true) ||
+                host.equals("douban.com", ignoreCase = true) ||
+                host.endsWith(".douban.com", ignoreCase = true)
+            ) {
+                chain.proceed(
+                    req.newBuilder()
+                        .header("Referer", "https://www.douban.com/")
+                        .header(
+                            "User-Agent",
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                        )
+                        .build(),
+                )
+            } else {
+                chain.proceed(req)
+            }
+        }
+        val client = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .addInterceptor(refererInterceptor)
+            .build()
+        return ImageLoader.Builder(this)
+            .okHttpClient(client)
+            .build()
     }
 }
