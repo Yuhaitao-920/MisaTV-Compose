@@ -98,8 +98,7 @@ object QuoteService {
                 val quotes = try {
                     val req = Request.Builder().url("$base$bundle").build()
                     client.newCall(req).execute().use { r ->
-                        if (!r.isSuccessful) continue
-                        parseBundle(r.body?.string().orEmpty())
+                        if (r.isSuccessful) parseBundle(r.body?.string().orEmpty()) else emptyList()
                     }
                 } catch (_: Exception) {
                     emptyList()

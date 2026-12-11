@@ -265,7 +265,7 @@ private fun SearchResultGrid(
         contentPadding = PaddingValues(horizontal = gridPadding.dp, vertical = 4.dp),
         userScrollEnabled = false,
     ) {
-        gridItems(count) { index ->
+        gridItems((0 until count).toList()) { index ->
             if (skeleton) {
                 Column(Modifier.fillMaxWidth().height(292.dp)) {
                     Surface(
