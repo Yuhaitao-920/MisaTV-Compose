@@ -71,6 +71,16 @@ class SpiderManager(
      * 创建/读取各自的 Guard；普通 HashMap 并发写会破坏内部结构，必须换成并发容器。
      */
     private val guards = java.util.concurrent.ConcurrentHashMap<String, GuardHolder>()
+    /**
+     * v97 闪退根治：Guard 构造会调用加固壳 native `Init.getSpider(类名)` 解包真实 spider，
+     * 该 native 解密缓冲区在同一进程内**不是线程安全的**。v93 移除全局锁后，89 个搜索源
+     * 在同一毫秒并发构造 Guard（日志铁证：12:20:09 约 40ms 内密集出现 30+「已解析 Guard 类」），
+     * 并发 native 解包触发 SIGSEGV——Java 层来不及写堆栈、进程直接重启（两次「应用启动」之间
+     * 无任何异常）。上游 Flutter 用 isolate **跨进程** 并发（每进程独立 native 状态），我们把
+     * 并发搬进同一进程才有此问题。用这把专用小锁只串行化「构造」阶段（每个几毫秒，89 个
+     * 总计 <1s，不影响提速），dispatch(各 spider 独立 OkHttp 请求)仍全并发。
+     */
+    private val guardInitLock = Any()
     @Volatile
     private var activeHolder: GuardHolder? = null
 
@@ -466,47 +476,51 @@ class SpiderManager(
             // 壳 stub 的构造函数会调用 Init.getSpider(类名) 拿真实实现，解包失败时
             // native 层直接抛 RuntimeException(类名)（例如 "NewDouBanGuard"）。
             // 这里必须兜住，否则裸异常会冒到 UI 上，只剩一个莫名其妙的类名。
-            val holder = try {
-                guards.computeIfAbsent(bare) {
-                    val prevTccl = Thread.currentThread().contextClassLoader
-                    Thread.currentThread().contextClassLoader = activeLoader
-                    try {
-                        var resolved: Class<*>? = null
-                        var firstError: Throwable? = null
-                        for (candidate in classCandidates) {
-                            try {
-                                // loadClass 不触发初始化，避免候选试探时执行 stub 的 <clinit>。
-                                resolved = activeLoader.loadClass(candidate)
-                                break
-                            } catch (e: Throwable) {
-                                if (firstError == null) firstError = e
-                            }
-                        }
-                        val clazz = resolved ?: throw (firstError ?: ClassNotFoundException(bare))
-                        RuntimeLog.log("Spider", "已解析 Guard 类 api=$apiRaw -> ${clazz.name}")
-                        val obj = clazz.getDeclaredConstructor().newInstance()
-                        // init(Context, ext) — shell spiders read cookies from ext.
+            // v97：先无锁快读，命中直接返回（绝大多数 call 都走这里，不抢锁）。
+            val holder = guards[bare] ?: try {
+                // 未命中才进专用锁串行构造——native Init.getSpider 解包不可并发。
+                synchronized(guardInitLock) {
+                    guards[bare] ?: guards.computeIfAbsent(bare) {
+                        val prevTccl = Thread.currentThread().contextClassLoader
+                        Thread.currentThread().contextClassLoader = activeLoader
                         try {
-                            clazz.getMethod("init", Context::class.java, String::class.java)
-                                .invoke(obj, context.applicationContext, siteContext.ext)
-                        } catch (_: NoSuchMethodException) {
+                            var resolved: Class<*>? = null
+                            var firstError: Throwable? = null
+                            for (candidate in classCandidates) {
+                                try {
+                                    // loadClass 不触发初始化，避免候选试探时执行 stub 的 <clinit>。
+                                    resolved = activeLoader.loadClass(candidate)
+                                    break
+                                } catch (e: Throwable) {
+                                    if (firstError == null) firstError = e
+                                }
+                            }
+                            val clazz = resolved ?: throw (firstError ?: ClassNotFoundException(bare))
+                            RuntimeLog.log("Spider", "已解析 Guard 类 api=$apiRaw -> ${clazz.name}")
+                            val obj = clazz.getDeclaredConstructor().newInstance()
+                            // init(Context, ext) — shell spiders read cookies from ext.
                             try {
-                                clazz.getMethod("init", Context::class.java)
-                                    .invoke(obj, context.applicationContext)
+                                clazz.getMethod("init", Context::class.java, String::class.java)
+                                    .invoke(obj, context.applicationContext, siteContext.ext)
                             } catch (_: NoSuchMethodException) {
+                                try {
+                                    clazz.getMethod("init", Context::class.java)
+                                        .invoke(obj, context.applicationContext)
+                                } catch (_: NoSuchMethodException) {
+                                }
                             }
+                            // 与上游对齐：可选 initApi(SpiderApi)，加固壳真实实现会用它
+                            // 查询本地代理地址/端口，缺失时部分站点的 category 会失败。
+                            try {
+                                val apiCls = Class.forName("com.github.catvod.crawler.SpiderApi", true, activeLoader)
+                                val api = apiCls.getDeclaredConstructor().newInstance()
+                                clazz.getMethod("initApi", apiCls).invoke(obj, api)
+                            } catch (_: Throwable) {
+                            }
+                            GuardHolder(obj, clazz)
+                        } finally {
+                            Thread.currentThread().contextClassLoader = prevTccl
                         }
-                        // 与上游对齐：可选 initApi(SpiderApi)，加固壳真实实现会用它
-                        // 查询本地代理地址/端口，缺失时部分站点的 category 会失败。
-                        try {
-                            val apiCls = Class.forName("com.github.catvod.crawler.SpiderApi", true, activeLoader)
-                            val api = apiCls.getDeclaredConstructor().newInstance()
-                            clazz.getMethod("initApi", apiCls).invoke(obj, api)
-                        } catch (_: Throwable) {
-                        }
-                        GuardHolder(obj, clazz)
-                    } finally {
-                        Thread.currentThread().contextClassLoader = prevTccl
                     }
                 }
             } catch (e: Throwable) {
