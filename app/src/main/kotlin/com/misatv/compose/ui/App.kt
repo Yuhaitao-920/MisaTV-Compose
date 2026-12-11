@@ -2,10 +2,14 @@ package com.misatv.compose.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -68,7 +72,10 @@ data class AppActions(
         // 必须在清空前读取——功能/设置页纯账号登录时它为空，登录后不应强制跳播放页。
         val forPlay = vm.pendingLoginProvider.isNotBlank()
         vm.pendingLoginProvider = ""
-        vm.autoLoginJumpKey = ""
+        // 关键：不清空 autoLoginJumpKey。它记录「本集已自动跳过登录」，
+        // 若这里清空，登录返回后播放页重新解析若仍 needLogin（cookie 未即时生效）
+        // 会再次自动 go("driveLogin")，造成播放器↔登录页循环、返回键又进登录页。
+        // 换线路需要重新登录时，由选集/换源入口单独清空。
         vm.loginForPlay = forPlay
         vm.playRetryTick++
         vm.resumeFullscreenAfterLogin = true
@@ -84,6 +91,21 @@ fun AppRoot() {
     val vm: AppViewModel = viewModel(factory = viewModelFactory { AppViewModel(context.applicationContext as android.app.Application) })
     val actions = remember(nav, vm) { AppActions(nav, vm) }
 
+    // 回主屏/切后台立即停音：按 Home 键只触发 Activity ON_STOP，播放器页面不会 dispose，
+    // 全局单例 PlayerHub 会继续出声。这里在生命周期层统一暂停（画中画模式 Activity 不 STOP，天然例外）。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                com.misatv.compose.RuntimeLog.log("Playback", "App ON_STOP -> pauseAll (回主屏停音)")
+                com.misatv.compose.player.PlayerHub.pauseAll()
+            }
+        }
+        val lifecycle = lifecycleOwner.lifecycle
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
     // v79：全局横屏恢复兜底——只依赖标志，不依赖任何具体页面是否在前台。
     // 登录成功后 resumeAfterLogin() 置位；这里负责：①回到播放页；②多次强制横屏，
     // 对抗 nav 返回动画/系统栏恢复对首次方向申请的覆盖。播放页自身的 effect 保留作双保险。
@@ -98,6 +120,11 @@ fun AppRoot() {
             // 否则方向申请会被登录页退场动画 / 系统栏恢复覆盖。
             kotlinx.coroutines.delay(900)
             if (!vm.resumeFullscreenAfterLogin) return@LaunchedEffect
+            // 把网盘登录页从返回栈彻底移除：否则登录成功返回横屏后，
+            // 用户点「返回」会先回到 driveLogin（而不是详情页），甚至再次进入登录页。
+            while (nav.currentDestination?.route == "driveLogin") {
+                nav.popBackStack()
+            }
             if (forPlay) {
                 // 从详情页进登录的场景：登录后主动回到播放页；playRetryTick 会触发重新解析+播放。
                 if (nav.currentDestination?.route != "player" && vm.detail != null) {
