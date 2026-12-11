@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -94,8 +95,13 @@ fun SearchPage(vm: AppViewModel) {
         fun keyOf(v: Vod) = vm.repo.dedupeKeyOf(v)
         val target = keyOf(vod)
         val all = progress?.sourceItems?.values?.flatten().orEmpty()
+        // v94：候选来自 sourceItems 的原始 Vod，只有合并快照才补 sourceName，
+        // 这里直接用会 fallback 到英文 siteKey。用站点表的 displayName 兜底，
+        // 保证弹层显示中文站点名（与结果卡角标、命中日志同一口径）。
+        val nameByKey = vm.repo.sites.value.associate { it.key to it.displayName }
         val candidates = all.filter { keyOf(it) == target }
             .distinctBy { it.siteKey + "\u0000" + it.id }
+            .map { v -> if (v.sourceName.isBlank()) v.copy(sourceName = nameByKey[v.siteKey] ?: v.siteKey) else v }
             .sortedBy { it.sourceName }
         if (candidates.size > 1) variantsSheet = vod to candidates
     }
@@ -356,7 +362,9 @@ private fun SourceVariantsSheet(
             Surface(
                 shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
                 color = Color.White, // 上游 showModalBottomSheet 浅色主题为纯白底
-                modifier = Modifier.fillMaxWidth(),
+                // v94：Dialog 独立 window 不继承主界面 navigationBarsPadding，
+                // edge-to-edge 下最后一行会被系统三键栏压住；这里补齐避让。
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
             ) {
                 Column(Modifier.fillMaxWidth().heightIn(max = maxSheetH)) {
                     // 拖手（Flutter showDragHandle 的灰色圆角小横条）
