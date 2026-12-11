@@ -394,6 +394,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         site = next
         // 持久化选中站点：冷启动恢复，不再回到订阅里的第一个站点。
         repo.prefs.selectedSiteKey = next?.key.orEmpty()
+        homeNavForce = false // v107：切站点不沿用切分类的 force 标志
         category = "推荐"
         page = 1
         // v103：切站点立即切到目标站点的缓存/空壳，避免加载期间残留上一站的内容与分类（串站：
@@ -433,20 +434,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * 加固壳 native 并发不安全，第二次抽风返回空（dataLen=73）覆盖了第一次的成功结果 → "加载失败"。
      * 与 switchSite 的既有约定一致：状态变化交给 LaunchedEffect 唯一入口。
      */
+    /**
+     * v107：用户主动切分类/翻页时置位，让 HomePage 的 LaunchedEffect 用 force=true 拉新内容。
+     * 修复"重启后点分类 chip 高亮了但内容还是上一分类"——非 force 的 loadHome 命中该分类的
+     * 陈旧内存缓存（或持久化缓存串到分类 key）就直接 return，不再拉网络。
+     * force 且清除内存缓存后，内容一定对应用户所选分类。消费后由 LaunchedEffect 复位。
+     */
+    var homeNavForce: Boolean by mutableStateOf(false)
+
     fun switchCategory(next: String) {
         val target = next
         val unchanged = target == category && page == 1
         category = target
         page = 1
+        repo.clearHomeMemory(site?.key, target, 1)
+        homeNavForce = true
         // 点已选中的分类：状态没变，LaunchedEffect 不会触发，手动补一次；否则交给 LaunchedEffect。
-        if (unchanged) loadHome()
+        if (unchanged) { homeNavForce = false; loadHome(force = true) }
     }
 
     fun switchPage(next: Int) {
         val target = next.coerceIn(1, home.pageCount)
         val unchanged = target == page
         page = target
-        if (unchanged) loadHome()
+        repo.clearHomeMemory(site?.key, category, target)
+        homeNavForce = true
+        if (unchanged) { homeNavForce = false; loadHome(force = true) }
     }
 
     /**
@@ -455,6 +468,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      *   对齐上游 stale-while-revalidate：内容照常更新，只是不把"后台刷新"暴露成可见转圈。
      */
     fun loadHome(force: Boolean = false, silent: Boolean = false) = viewModelScope.launch {
+        // v107 诊断：记录每次首页加载的分类与强制标志，定位"点分类 chip 高亮但内容不更新"。
+        com.misatv.compose.RuntimeLog.log("HomeNav", "loadHome site=${site?.key} category=$category page=$page force=$force")
         // 加固壳站点未就绪且已有缓存：先显示缓存，跳过会阻塞 ~16 秒的 home() 调用。
         val shellPending = site != null && site!!.api.startsWith("csp_") &&
             repo.prefs.remoteSpider && !repo.spiderReady()
