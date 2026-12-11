@@ -539,6 +539,35 @@ class Repository private constructor(context: Context) {
         else -> 0
     }
 
+    /**
+     * v88 对齐上游 `searchDedupeKey(name, year)`：同一部片在各源的 id 各不相同，
+     * 用 id 合并会让「另有 N 个源」永远算成 0。按「规范化片名|年份」去重才能跨源命中。
+     * 规范化：折叠全角/半角、去 HTML 标签与画质/集数等噪声后缀（对齐 title_matching.dart）。
+     */
+    private val dedupeNoise = Regex(
+        "(?i)(?:[\\s\\-—_·:：]*" +
+            "(?:3d|4k|8k|720p|1080p|2160p|hdr10?|dv|杜比视界|国语|粤语|中字|双语|" +
+            "第[一二三四五六七八九十百零\\d]+[季部篇集]|年番[一二三四五六七八九十零\\d]*" +
+            "|全[一二三四五六七八九十百零\\d]+[集话]|更新(?:至|到)?[一二三四五六七八九十百零第\\d]+[集话]?" +
+            "|已?完结|全集))+$"
+    )
+    private fun searchDedupeKey(v: Vod): String {
+        var title = v.name.trim()
+            .replace(Regex("<[^>]*>"), "")
+            .replace(Regex("[\\uFF01-\\uFF5E]")) { (it.value[0].code - 0xFEE0).toChar().toString() } // 全角→半角
+            .replace("\u3000", " ")
+        repeat(5) {
+            val n = title.replace(dedupeNoise, "").trim()
+            if (n == title || n.length < 2) return@repeat
+            title = n
+        }
+        val key = title.replace(Regex("\\s+"), "").lowercase()
+        return "${key.ifEmpty { v.name.trim() }}|${v.year.trim()}"
+    }
+
+    /** 供 ViewModel 增量回填按同一口径去重，避免跨批次代表条目切换时重复插卡。 */
+    fun dedupeKeyOf(v: Vod): String = searchDedupeKey(v)
+
     /** 相关度：完全匹配 > 前缀 > 包含 > 模糊（全部字出现）> 无关。 */
     private fun titleScore(query: String, name: String): Int {
         val q = query.trim().lowercase()
@@ -615,7 +644,9 @@ class Repository private constructor(context: Context) {
         val sourceItems = Collections.synchronizedMap(LinkedHashMap<String, List<Vod>>())
         fun absorb(list: List<Vod>) {
             for (v in list) {
-                val k = v.id + "\u0000" + v.name
+                // v88：按片名+年份归并跨源命中（对齐上游 searchDedupeKey）。
+                // 旧实现用 id+name，而同一部片各源 id 不同，「另有 N 个源」恒为 0、根本不显示。
+                val k = searchDedupeKey(v)
                 hitSources.getOrPut(k) { java.util.Collections.synchronizedSet(LinkedHashSet()) }.add(v.siteKey)
                 val exist = merged[k]
                 if (exist == null) {
@@ -629,7 +660,7 @@ class Repository private constructor(context: Context) {
         }
         fun snapshot(): List<Vod> = synchronized(merged) {
             merged.values.toList().map { v ->
-                val k = v.id + "\u0000" + v.name
+                val k = searchDedupeKey(v)
                 val srcs = hitSources[k]?.toList().orEmpty()
                 val keep = siteByKey[v.siteKey]
                 val same = (srcs.size - 1).coerceAtLeast(0)

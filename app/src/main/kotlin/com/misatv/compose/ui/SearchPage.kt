@@ -87,7 +87,8 @@ fun SearchPage(vm: AppViewModel) {
      * 换源进详情必须用候选自身的 siteKey/id，不能拿代表条目的 id 去 B 源。
      */
     val showVariants: (Vod) -> Unit = { vod ->
-        fun keyOf(v: Vod) = v.name.trim().lowercase() + "\u0000" + v.year.trim()
+        // v88：与 Repository 合并同口径（片名+年份规范化），否则候选按 id 分组对不上。
+        fun keyOf(v: Vod) = vm.repo.dedupeKeyOf(v)
         val target = keyOf(vod)
         val all = progress?.sourceItems?.values?.flatten().orEmpty()
         val candidates = all.filter { keyOf(it) == target }

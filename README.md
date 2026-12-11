@@ -78,7 +78,8 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- **最新 v87（代码 commit be5e81f3 / run 48686566900）搜索卡「另有源」1:1 + 搜索框尺寸**：用户两张截图——①圈出卡片标题下方绿色「◆ 另有 6 个源」，要求按上游加；②圈出搜索框要求按截图大小。
+- **最新 v88「另有 N 个源」真正显示出来（跨源合并 key 修复）**：用户再次反馈画圈的「◆ 另有 6 个源」在 APP 里"还是没有"。根因：v87 虽然加了 Layers 图标 + 弹层，但 `Repository.absorb()` 用 **`id+name`** 作跨源合并 key——同一部片在各源的 id 各不相同，`hitSources[k]` 每 key 只有一个源，`sameFromOther = srcs.size-1` 恒为 0，这行**根本不渲染**。按上游 `searchDedupeKey(name, year)` 改为「规范化片名|年份」归并：全角→半角、去 HTML 标签/画质后缀/更新状态（更新至N集、全N集、完结等），实测「诛仙/诛仙4K/诛仙更新至23集/诛仙全12集」全部归一到 `诛仙|`。同步三处口径：`Repository.absorb/snapshot`、`AppViewModel.onBatch` 回填（新增 `dedupeKeyOf`）、`SearchPage.showVariants` 候选分组。**教训：图标/弹层做了不算完，必须验证数据层 `sameFromOther` 真能算出来——key 用 id 会导致跨源恒为 0。**
+- **v87（代码 commit be5e81f3→1a64e4b5 / run 48687380627 success）搜索卡「另有源」图标+弹层 + 搜索框尺寸 + 97 站点补齐**：用户两张截图——①圈出卡片标题下方绿色「◆ 另有 6 个源」，要求按上游加；②圈出搜索框要求按截图大小。
   - **「另有 N 个源」完整对齐上游**（`SearchPage.kt`）：上游 `poster_card.dart` 的 `_SourceCountLabel` 用 `Icons.layers_rounded(12dp) + 4dp + 文字`（不是 🔗 emoji），且可点击展开同名跨源候选。本版补 `Icons.Default.Layers` 图标 + `SourceVariantsSheet` 底部弹层（对齐 `source_variants_sheet.dart`），候选来自 `progress.sourceItems` 各源未去重原始条目按片名+年份归组（`_variantsFor`），点候选用其自身 siteKey/id 进详情，避免把 A 源 id 带到 B 源。
   - **缓存回归修复**（`Repository.kt`）：新增 `searchQueryItemsCache`，聚合缓存命中回放时一并带上 `sourceItems`；否则详情返回再搜同词时「另有源」弹层为空、点击无反应。
   - **搜索框**：按截图改 56dp 高白色填充框、无描边、圆角 14dp；宽度仍是宽屏 28dp 边距（与截图量测一致，1080px 图→28.5dp 边距）。

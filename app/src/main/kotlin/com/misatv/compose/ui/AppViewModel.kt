@@ -469,7 +469,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         runCatching {
             repo.search(query, lockedSite, onBatch = { batch ->
                 synchronized(lock) {
-                    batch.forEach { acc[it.id + it.name] = it }
+                    // v88：与 Repository 同口径按片名+年份去重，避免跨批次代表条目切换时重复插卡。
+                    batch.forEach { acc[repo.dedupeKeyOf(it)] = it }
                     if (gen == searchGeneration && acc.isNotEmpty()) {
                         searchResults = acc.values.toList()
                         searchLoading = false
