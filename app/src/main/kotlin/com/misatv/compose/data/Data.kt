@@ -258,6 +258,7 @@ object VodParser {
                     else -> entries += key to value.str()
                 }
             }
+            else -> Unit // JsonNull / 其它形态：无分类
         }
         val result = entries.mapNotNull { (id0, name) ->
             val id = id0.trim()
