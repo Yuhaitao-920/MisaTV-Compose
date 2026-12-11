@@ -13,6 +13,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -526,9 +528,17 @@ fun PlayerPage(vm: AppViewModel) {
     }
 
     DisposableEffect(Unit) {
+        // 点播播放期间保持屏幕常亮，避免自动熄屏（对齐常规播放器体验）。
+        (context as? Activity)?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
-            val index = vod?.episodes?.indexOfFirst { it.url == episode?.url }?.coerceAtLeast(0) ?: 0
-            if (vod != null) vm.saveProgress(vod, index, player.currentPosition, player.duration.takeIf { it != C.TIME_UNSET } ?: 0)
+            // 退出播放器恢复系统默认熄屏策略。
+            (context as? Activity)?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            // saveProgress 必须包 runCatching：早期版本它抛异常会让后面的 stop/clear 全部跳过，
+            // 导致返回主页后全局单例 player 仍在播放（用户反馈的「返回还有声音」）。
+            runCatching {
+                val index = vod?.episodes?.indexOfFirst { it.url == episode?.url }?.coerceAtLeast(0) ?: 0
+                if (vod != null) vm.saveProgress(vod, index, player.currentPosition, player.duration.takeIf { it != C.TIME_UNSET } ?: 0)
+            }
             // 同直播页：PlayerHub 是全局单例，离开播放器（非画中画）必须 stop + 清空媒体项，
             // 否则返回主页后声音继续。画中画模式下页面不会 dispose，不受影响。
             if ((context as? Activity)?.isInPictureInPictureMode != true) {
@@ -759,15 +769,8 @@ fun PlayerPage(vm: AppViewModel) {
                     IconButton(onClick = { showEpisodes = true }) {
                         Icon(Icons.AutoMirrored.Filled.List, "播放列表", tint = Color.White)
                     }
-                    IconButton(onClick = { showSettings = true }) {
-                        Icon(Icons.Default.Tune, "播放设置", tint = Color.White)
-                    }
-                    IconButton(onClick = {
-                        val params = android.app.PictureInPictureParams.Builder().build()
-                        (context as? Activity)?.enterPictureInPictureMode(params)
-                    }) {
-                        Text("画中画", color = Color.White, fontSize = 11.sp)
-                    }
+                    // 顶部栏「播放设置/画中画」已移除：底部功能栏已有播放设置(Tune)与全屏按钮，
+                    // 画中画入口收敛到播放设置面板内，避免重复堆叠（用户反馈两个按钮重复）。
                 }
 
                 // 中部圆形控制
@@ -840,8 +843,8 @@ fun PlayerPage(vm: AppViewModel) {
                         Text(fmtTime(duration), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
                     }
                     Spacer(Modifier.height(2.dp))
-                    // 功能按钮行
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    // 功能按钮行：可横向滚动，解决竖屏窄屏下按钮溢出、末尾全屏按钮被挤出看不见的问题。
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = { switchEpisode(-1) }) {
                             Icon(Icons.Default.SkipPrevious, "上一集", tint = Color.White)
                         }
@@ -855,7 +858,7 @@ fun PlayerPage(vm: AppViewModel) {
                         IconButton(onClick = { changeVolume(volume - 0.1f) }) {
                             Icon(if (volume <= 0.001f) Icons.Default.VolumeMute else Icons.Default.VolumeUp, "音量", tint = Color.White)
                         }
-                        Box(Modifier.weight(1f))
+                        Spacer(Modifier.width(16.dp))
                         BarAction(icon = Icons.Default.ChatBubbleOutline, label = "弹幕", active = vm.danmakuSettings.enabled,
                             onClick = { showDanmakuSettings = true })
                         BarAction(icon = Icons.Default.Subtitles, label = "字幕", onClick = {
@@ -987,6 +990,13 @@ fun PlayerPage(vm: AppViewModel) {
                         Spacer(Modifier.height(12.dp))
                         Text("音量 ${(volume * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
                         Slider(value = volume, onValueChange = { changeVolume(it) })
+                        Spacer(Modifier.height(12.dp))
+                        // 原顶部栏的画中画入口收敛到这里，功能不丢失。
+                        Button(onClick = {
+                            showSettings = false
+                            val params = android.app.PictureInPictureParams.Builder().build()
+                            (context as? Activity)?.enterPictureInPictureMode(params)
+                        }) { Text("画中画") }
                     }
                 },
                 confirmButton = { TextButton(onClick = { showSettings = false }) { Text("完成") } },
@@ -1207,7 +1217,10 @@ fun LivePlayerPage(vm: AppViewModel) {
             }
         }
         player.addListener(listener)
+        // 直播播放期间保持屏幕常亮，避免自动熄屏。
+        (context as? Activity)?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
+            (context as? Activity)?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             player.removeListener(listener)
             // 离开直播页必须彻底停流：PlayerHub 是全局单例，只靠页面销毁不会停止播放，
             // 返回主页后声音会一直持续。先移除监听再 stop，避免 stop 过程触发自动换线。
@@ -1244,10 +1257,6 @@ fun LivePlayerPage(vm: AppViewModel) {
     }
     LaunchedEffect(controls) {
         if (controls) { delay(4000); controls = false }
-    }
-
-    LaunchedEffect(volumeHudVisible) {
-        if (volumeHudVisible) { delay(1400); volumeHudVisible = false }
     }
     LaunchedEffect(brightnessHudVisible) {
         if (brightnessHudVisible) { delay(1400); brightnessHudVisible = false }
