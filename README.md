@@ -62,7 +62,11 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 | 沉浸 TV | 76↔232dp 可展开 Rail、时间、方向键焦点、Hero 大图、横向货架、焦点放大 | ✅ |
 | 沉浸子页 | 独立沉浸首页/搜索/直播/追片（大标题+大卡片+焦点高亮） | ✅ |
 
-原「仍在进行」三项已于 v48 补齐：弹幕完整滚动调度（在线源+时间轴排轨）、外挂字幕面板（自绘，非 MDK 内核）、UDP/组播直播解析框架（仅框架、未接真实源实测）。剩余需真实设备侧验证：UDP 组播接真实源、MDK 内核级字幕特效（ASS 内嵌样式目前降级为纯文本）。
+原「仍在进行」三项已于 v48 补齐：弹幕完整滚动调度（在线源+时间轴排轨）、外挂字幕面板（自绘）、UDP/组播直播解析框架（仅框架、未接真实源实测）。
+
+字幕/UDP 两项待验证的最终结论（v108 核实，按上游源码）：
+- **字幕（ASS 特效）——已完成，无需 MDK 内核**：上游 `lib/services/subtitle/subtitle_text.dart` 的 `parseAss()` 本身就是用正则把 ASS 内联样式块 `{\...}` **剥离成纯文本**（只保留 Start/End/Text，播放器内核注释明确「移动端用官方实现」，无 MDK 内核级 ASS 特效渲染）。本地 `SubtitleParser.kt` 已逐函数对齐上游（9 段 Dialogue 正则 + `{\...}` 剥离 + BOM/UTF-8/GBK 解码 + SRT/VTT/ASS 嗅探），外挂字幕面板与 cue 自绘也齐备。所谓「降级为纯文本」是上游的设计本身而非本地缺陷；硬加 MDK 特效反而偏离上游。此项**确认完成、不再改动**。
+- **UDP 组播——框架完成，真机实测暂跳过**：本地 `UdpMulticastDataSource`（MulticastSocket 加入组播收 TS）+ `PlayerHub.playUdp/stopUdp` + 直播地址 `udp://` 识别 + 退出清理均已就绪；上游无 UDP 能力（直播仅 http/m3u8），属纯新增、无法按上游对齐。缺的是真实组播源 + 同局域网真机环境，非代码问题。用户决定**暂跳过实测**，保留框架、标记待真机验证。
 
 ## 说明
 
@@ -78,6 +82,7 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
+- **v108（文档核实，无 APK）字幕/UDP 两项长期待验证结案**：换电脑后接续，用户要求处理 README 遗留的两项待验证。逐字对照上游源码后确认——①**字幕**：上游 `subtitle_text.dart` 的 `parseAss()` 自己就把 ASS 内联样式 `{\...}` 剥离成纯文本（无 MDK 内核特效，移动端用官方实现），本地 `SubtitleParser.kt` 已逐函数对齐；按「按上游源码改」铁律，此项**确认完成、不再增强**（经用户确认）。②**UDP 组播**：本地框架完整（DataSource+PlayerHub+地址识别+退出清理），上游无此能力、无法对齐，缺真实组播源+同局域网真机；用户决定**暂跳过实测**，保留框架待后续真机验证（经用户确认）。本次仅更新 README（第 65 行结论 + 本节记录），**不改代码、不重新构建 APK**。同步说明：本机（家里电脑）代码副本此前停在 v84，远端已到 v107；UDP/字幕相关 5 个文件在 v84↔v107 完全一致，本次结论对两者均成立。
 - **最新 v107 重启后点分类 chip 高亮但内容不更新（动漫分类示例）——切分类强制拉新 + 清陈旧缓存**：用户重启后截图「天命…」首页点"动漫"chip（绿色高亮）但下方仍是剧集内容（政盗鲁邦/朝九晚六…）。这份日志 `20261211-181731` 截止 18:17:14、未覆盖 18:21 那次点选，无法直接还原，但结合 v104 的 switchCategory 改动定位高概率机制：切分类后 LaunchedEffect 触发的是**非 force** `loadHome()`，一旦该分类 key 命中陈旧内存缓存（或分类 id 与内容错位），就 `home = cached; return` 不再拉网络 → chip 变了内容却不变。
   - **修复**：①`AppViewModel` 加 `homeNavForce`：切分类/翻页置位并清掉该分类的陈旧内存缓存（`Repository.clearHomeMemory`），HomePage 的 LaunchedEffect 消费标志、以 `force=true` 拉新内容，首次进入/冷启动 `homeNavForce=false` 保持秒显缓存不变；切站点显式复位避免误带。②点已选中项（状态不变、LaunchedEffect 不触发）手动补一次 force。③加 `HomeNav` 诊断日志记录每次 loadHome 的 site/category/page/force，下次操作日志可直接核验分类切换是否拉了正确 tid。
   - **教训**：分类 chip 是"用户意图"，内容必须严格对应所选分类——切分类的加载要走 force 绕过缓存，不能因为"秒开"就用可能陈旧的缓存冒充；尤其重启后持久化缓存与当前分类 id 可能错位。状态驱动的缓存命中分支要区分"冷启动秒显"和"用户主动切换"两种意图。
