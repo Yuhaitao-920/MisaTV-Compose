@@ -78,7 +78,11 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- **最新 v85（代码 commit a34c61e / run 48679259145 success；v85 首构建因 aspectRatio import + pager state 失败，v85b 修复）两个首页 1:1 + 搜索页 3 个一排横滑**：用户要求「首页1:1按上游复制（常规+沉浸两个都要），搜索页排列3排（3个一排横滑）」。无截图，按上游源码逐项对齐：
+- **最新 v86（代码 commit 504f208bca / run 48683454902 success；v86 首构建 86e07ca9c3 因 inline lambda continue + LazyGrid items(Int) 重载不存在失败，v86b 修复）联网台词库 + 搜索页 1:1 两列网格**：用户给截图要求两件事——①「台词行换成联网台词库，真能轮换」；②「搜索页按上游源码 1:1 复制像图中这样显示」。
+  - **联网台词行**：新增 `spider/QuoteService.kt`，按上游 `services/quotes/quote_service.dart` 移植——一言（Hitokoto）公开语句包 h.json（影视）+ a.json（动画），3 个镜像依次回退；只保留中文台词、过滤占位出处/重复项，7 天缓存到 SharedPreferences，失败依次回落缓存→内置 38 条精选台词。`HomePage.kt` 台词行改用 `QuoteService`：先用缓存顶首帧、IO 线程异步刷新在线池、**30 秒定时器随机换一条**（`AnimatedContent` 350ms 淡入淡出对齐上游 AnimatedSwitcher），点击用 `searchKeyword`（片名中文段）走全源搜索。实测 h.json=200/199 条、a.json=200/590KB。
+  - **搜索页 1:1 两列网格**（`SearchPage.kt`）：撤销 v85 的「3 个一排横滑」，按上游 `search_page.dart` 的 `SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent=188, mainAxisExtent=292, crossAxisSpacing=14, mainAxisSpacing=18)` 改回 `LazyVerticalGrid(GridCells.Fixed(cols))`，cols=ceil(可用宽/188)（竖屏≈2 列，与截图一致），整块网格随页面滚动、不再独立横滑。海报卡对齐上游 `PosterCard(showSource=true)`：站点名白色胶囊在右上（displayName 自带 💕）、底部 remarks、标题、绿色「另有 N 个源」；去掉卡片上重复的黑色「另有」角标；骨架屏同网格。
+  - **关键教训**：此前 v85「3 个一排横滑」误读了用户「排列 3 排」；用户给截图明确要 1:1 上游**两列网格**，以截图为准。台词「真能轮换」必须用定时器随机索引，旧实现 `quoteLines[items.size % n]` 依赖结果条数、几乎不变。
+- **v85（代码 commit a34c61e / run 48679259145 success；v85 首构建因 aspectRatio import + pager state 失败，v85b 修复）两个首页 1:1 + 搜索页 3 个一排横滑**：用户要求「首页1:1按上游复制（常规+沉浸两个都要），搜索页排列3排（3个一排横滑）」。无截图，按上游源码逐项对齐：
   - **常规首页**（`HomePage.kt`）：①补上游 `_Header` 台词行（应用图标 + 内置影视台词轮换，点击全源搜索 + 「本地优先·无账号·无遥测」+ 导入按钮移到台词行尾）；②宽屏(≥720dp)站点行右侧直接放 280dp 常驻「仅搜索当前站点」输入框，窄屏仍是图标点击展开；③加载态改为上游 `_LoadingBanner`（横幅 + 加固壳 15 秒提示）+ 3 列骨架卡片墙。
   - **沉浸式首页**（`ImmersivePages.kt`）：①Hero 改多图轮播 `ImmersiveHeroCarousel`（前 6 条 HorizontalPager 自动轮播 8s + 页码圆点 + 查看详情/全源搜索双按钮 + 豆瓣图 Referer）；②Hero 高度 0.5→0.68 屏高；③「继续观看」宽卡移到 Hero 正下方；④精选片库行对齐（仓库→订阅页、当前源可点切源、共 N 部、刷新）；⑤删掉假的「更多精彩」反向货架，改为上游口径的「当前源·热门」(items.take(24)) + 分类货架。新增 `vm.loadCategoryShelves(2)`（`AppViewModel.kt`）异步拉前 2 个分类。
   - **搜索页**（`SearchPage.kt`）：结果从 `GridCells.Adaptive(188dp)` 网格改为 `HorizontalPager` 每页 3 张海报横滑（+ 页码指示），骨架屏同步 3 个一排。
