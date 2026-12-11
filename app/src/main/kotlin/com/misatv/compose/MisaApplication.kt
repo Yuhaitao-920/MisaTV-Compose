@@ -25,6 +25,21 @@ import java.util.concurrent.TimeUnit
 class MisaApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
+        // v97：全局未捕获异常兜底——Java/协程漏出的异常写进运行日志（appendText 立即落盘），
+        // 避免「闪退了但日志没有任何堆栈」无法定位。然后交回系统默认 handler 保证正常崩溃流程。
+        // 注意：native SIGSEGV 不经过 Java handler（进程直接死），但至少能排除 Java 层原因。
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                RuntimeLog.error("Crash", "未捕获异常 thread=${thread.name}", throwable)
+            } catch (_: Throwable) {
+            }
+            if (prev != null) prev.uncaughtException(thread, throwable)
+            else {
+                android.os.Process.killProcess(android.os.Process.myPid())
+                kotlin.system.exitProcess(1)
+            }
+        }
         Repository.get(this)
         // 上游口径：豆瓣图床走本机 /img 中继补 Referer，独立于 Coil header，
         // 应用一启动就监听固定端口，保证普通 http 站点的豆瓣图也能显示。
