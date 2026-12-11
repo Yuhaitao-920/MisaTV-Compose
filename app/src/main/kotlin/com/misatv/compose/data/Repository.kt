@@ -919,15 +919,52 @@ class Repository private constructor(context: Context) {
         final
     }
 
+    // ── 详情内存缓存：再次进入详情秒显，避免每次都等加固壳 45~90s ──────
+    private data class DetailCacheEntry(val vod: Vod, val at: Long)
+    private val detailMemory = java.util.LinkedHashMap<String, DetailCacheEntry>()
+    private val detailCacheTtlMs = 5 * 60 * 1000L
+
+    @Synchronized
+    private fun readDetailMemory(id: String): Vod? {
+        val e = detailMemory[id] ?: return null
+        if (System.currentTimeMillis() - e.at > detailCacheTtlMs) return null
+        return e.vod.takeIf { it.episodes.isNotEmpty() }
+    }
+
+    @Synchronized
+    private fun writeDetailMemory(id: String, vod: Vod) {
+        if (vod.episodes.isEmpty()) return
+        detailMemory[id] = DetailCacheEntry(vod, System.currentTimeMillis())
+        if (detailMemory.size > 40) {
+            detailMemory.remove(detailMemory.entries.firstOrNull()?.key)
+        }
+    }
+
     /**
-     * 详情加载。v83 对齐上游：整段带超时保护（JAR 源 90s / 其它 45s），
+     * 详情加载。v109：内存缓存命中秒显（带剧集），后台静默刷新；
+     * v83 对齐上游：整段带超时保护（JAR 源 90s / 其它 45s），
      * 卡住时返回原始 vod 而非永久挂起，让 UI 至少能展示已有信息。
      */
     suspend fun detail(vod: Vod): Vod = withContext(Dispatchers.IO) {
+        // 缓存命中：直接秒显缓存内容，再后台刷新（stale-while-revalidate），不阻塞 UI。
+        readDetailMemory(vod.id)?.let { cached ->
+            launch {
+                val fresh = fetchDetail(vod)
+                if (fresh.episodes.isNotEmpty()) writeDetailMemory(vod.id, fresh)
+            }
+            return@withContext cached
+        }
+        val result = fetchDetail(vod)
+        if (result.episodes.isNotEmpty()) writeDetailMemory(vod.id, result)
+        result
+    }
+
+    /** 真正的详情网络/加固壳请求（从原 detail() 抽出）。 */
+    private suspend fun fetchDetail(vod: Vod): Vod {
         val site = _sites.value.firstOrNull { it.key == vod.siteKey }
-        if (site == null) return@withContext DemoCatalog.detail(vod.id) ?: vod
+        if (site == null) return DemoCatalog.detail(vod.id) ?: vod
         val timeoutMs = if (site.spiderToken.isNotBlank() || site.type == 3) 90_000L else 45_000L
-        runCatching {
+        return runCatching {
             withTimeout(timeoutMs) {
                 if (prefs.remoteSpider && (spiderReady() || site.spiderToken.isNotBlank())) {
                     val ctx = SpiderContext(site.api, site.ext, site.type, site.canSearch, site.quickSearch != 0, site.filterable != 0)
