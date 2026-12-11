@@ -92,10 +92,15 @@ fun DetailPage(vm: AppViewModel) {
     // 线路状态提升到顶层，播放按钮与选集区共用同一份「当前线路」。
     val flags = remember(vod.episodes) { vod.episodes.map { it.flag.ifBlank { "默认" } }.distinct() }
     var selectedFlag by remember(vod.id) { mutableStateOf(flags.firstOrNull() ?: "默认") }
+    // v105：详情是异步加载的——进入时 vod.episodes 可能为空，selectedFlag 被 remember(vod.id)
+    // 初始化成"默认"；随后 loadDetail 填充剧集（flag="夸克原画"），但 vod.id 没变 → selectedFlag
+    // 卡在"默认"，导致 filter{flag==selectedFlag} 全过滤掉：线路 chip 不高亮、集数列表空、登录提示不显示
+    // （截图"共14话"却只有"夸克原画"一个 chip、无集数，即此因）。派生有效值：旧值失效时自动回退首个线路。
+    val effectiveFlag = if (selectedFlag in flags) selectedFlag else (flags.firstOrNull() ?: selectedFlag)
     val loggedCookies = vm.repo.driveCookies()
     // 播放按钮状态：①当前线路需网盘登录且未登录 → 去登录；②有该片播放记录 → 继续播放；③否则普通播放。
     val playHistory by vm.repo.history.collectAsState()
-    val activeProvider = vm.repo.detectDriveProvider(selectedFlag)
+    val activeProvider = vm.repo.detectDriveProvider(effectiveFlag)
     val needLoginForPlay = activeProvider.isNotBlank() && loggedCookies[activeProvider].isNullOrBlank()
     val resumeRecord: HistoryItem? = playHistory.firstOrNull { it.vod.id == vod.id }
     val resumeEpisode: Episode? = resumeRecord?.episodeIndex?.let { idx ->
@@ -295,7 +300,7 @@ fun DetailPage(vm: AppViewModel) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                             flags.forEach { flag ->
-                                val selected = flag == selectedFlag
+                                val selected = flag == effectiveFlag
                                 val provider = vm.repo.detectDriveProvider(flag)
                                 val needLogin = provider.isNotBlank() && loggedCookies[provider].isNullOrBlank()
                                 Surface(
@@ -317,7 +322,7 @@ fun DetailPage(vm: AppViewModel) {
                     }
                     Spacer(Modifier.height(6.dp))
                     // 当前线路的网盘登录提示
-                    val currentProvider = vm.repo.detectDriveProvider(selectedFlag)
+                    val currentProvider = vm.repo.detectDriveProvider(effectiveFlag)
                     if (currentProvider.isNotBlank() && loggedCookies[currentProvider].isNullOrBlank()) {
                         androidx.compose.material3.Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -330,38 +335,50 @@ fun DetailPage(vm: AppViewModel) {
                             Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.Cloud, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                                 Spacer(Modifier.width(8.dp))
-                                Text("「$selectedFlag」需登录网盘，点此登录", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+                                Text("「$effectiveFlag」需登录网盘，点此登录", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
                             }
                         }
                         Spacer(Modifier.height(8.dp))
                     }
-                    // 该线路集数：单列垂直列表，每个集数独占一整行（对齐参考样式）。
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        vod.episodes.filter { (it.flag.ifBlank { "默认" }) == selectedFlag }.forEach { ep ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        // 该集所属线路若需网盘登录且未登录 → 直接进登录页；否则直接播放。
-                                        val epFlag = ep.flag.ifBlank { "默认" }
-                                        val provider = vm.repo.detectDriveProvider(epFlag)
-                                        if (provider.isNotBlank() && vm.repo.driveCookies()[provider].isNullOrBlank()) {
-                                            vm.pendingLoginProvider = provider
+                    // 该线路集数：对齐上游 detail_page.dart 的 Wrap 流式网格 chip（每集一个方块，
+                    // minWidth 64 / 圆角 10 / 选中 primary 底），而非单列垂直列表。
+                    val lineEpisodes = vod.episodes.filter { (it.flag.ifBlank { "默认" }) == effectiveFlag }
+                    if (lineEpisodes.isEmpty()) {
+                        Text("暂无选集", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    } else {
+                        androidx.compose.foundation.layout.FlowRow(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            lineEpisodes.forEach { ep ->
+                                val epFlag = ep.flag.ifBlank { "默认" }
+                                val epProvider = vm.repo.detectDriveProvider(epFlag)
+                                val epNeedLogin = epProvider.isNotBlank() && vm.repo.driveCookies()[epProvider].isNullOrBlank()
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (epNeedLogin) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable {
+                                        // 该集所属线路需网盘登录且未登录 → 跳登录页；否则直接播放。
+                                        if (epNeedLogin) {
+                                            vm.pendingLoginProvider = epProvider
                                             actions.go("driveLogin")
                                         } else {
                                             actions.openPlayer(vod, ep)
                                         }
                                     },
-                            ) {
-                                Text(
-                                    ep.name,
-                                    fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                                )
+                                ) {
+                                    Text(
+                                        ep.name,
+                                        fontSize = 13.sp,
+                                        color = if (epNeedLogin) MaterialTheme.colorScheme.onSurface
+                                                else MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    )
+                                }
                             }
                         }
                     }
