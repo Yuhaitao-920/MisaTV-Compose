@@ -78,7 +78,13 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- **最新 v91 搜索提速 + 运行日志修复/导出 + 弹层配色对齐**：用户四反馈——①运行日志「日志文件:1个」但「暂无运行日志」；②弹层不如上游好看；③搜索慢；④运行日志要能导出 log。
+- **最新 v93 搜索提速——根治「89 源串行」**：用户 v91 装上后反馈搜索「还是慢」，导出日志给出铁证——`开始 gen=1 keyword=诛仙 sites=89` 后，每个 `call method=search` 都是在上一个 `call 结果` 之后才发起（10:40:05~10:42:46 严格串行），其中坏源 `WexAiJuXiaFanGuard` 从 10:40:44 卡到 10:42:34（**110 秒**），整轮搜索被拖到 2 分半，35s 硬预算完全失效。**根因**：`SpiderManager.call()` 用 `synchronized(lock)` 把整个方法包住，Repository 里 89 个 `async` 协程虽然并发发起，但全部在这把全局锁上排队，实际串行执行——与上游 `search_service.dart`「CMS 16 worker + spider 池=源数(上限32) 并发、全源同时发出、谁先回来谁先上屏」完全相悖。v91 的熔断/健康排序只减少了坏源数量，没碰这把锁，所以无效。
+  - **修复**（`SpiderManager.kt`）：①**移除 `call()` 的整个 `synchronized(lock)`**——这是提速的核心；loader/state 均为 `@Volatile`、guards 改 `ConcurrentHashMap` + `computeIfAbsent` 并发创建 Guard 实例，读无需锁；`prepare()` 仍持 lock 串行 native 解包（同一时刻只解包一次），call 只读 volatile loader，无数据竞争。②`activeHolder`（本地取流代理目标）改为只在 `method=="play"` 时更新，避免并发搜索把它改成最后一个搜索源导致播放分片代理调错 spider。
+  - **为什么这样安全**：加固壳每站点一个独立 Guard 实例（按 bare 名缓存），搜索里每源只调一次，不会同实例并发；上游也是全源并发（spider 池上限 32），因此放开并发符合上游口径。硬预算 35s 到点后 `jobs.forEach{cancel()}` 取消未完成的挂起协程，卡在同步 `dispatch()` 里的单个坏源只在自己的 IO 线程上继续跑、不再阻塞其余 88 源回填。
+  - **验证口径**：下次日志看 `完成 gen=... done=X/Y ... cost=...ms`——修复前 cost≈160000ms 且 call 严格串行；修复后 cost 应 ≤35000ms、多个 `call method=search` 时间戳交叠（并发）、done 接近 sites。
+  - 教训：**async 并发不等于真并发**——底层同步方法若有全局 `synchronized(lock)`，所有协程仍会串行排队。搜索慢先扫一遍调用链上的锁，别只加熔断/超时。
+
+- **v91 搜索提速 + 运行日志修复/导出 + 弹层配色对齐**：用户四反馈——①运行日志「日志文件:1个」但「暂无运行日志」；②弹层不如上游好看；③搜索慢；④运行日志要能导出 log。
   - **导出 LOG**：`RuntimeLog.exportToDownloads(context)` 把全部日志（全文，不受 UI 24KB 截断）写到公共 Downloads：Android 10+ 走 MediaStore（无需权限），低版本落公共目录；文件名 `MisaTV-运行日志-yyyyMMdd-HHmmss.log`，Toast 提示路径。UI 运行日志页加「导出LOG」按钮。
   - **运行日志根因**：`RuntimeLog.readRecent()` 的 `if (sb.length + chunk.length > maxBytes) break`——单文件超 24KB（搜 89 站必然超）直接 break、sb 空 → "暂无运行日志"，但 `logFiles()` 仍是 1 个。改为超限时截断展示开头 + 提示点「复制」看全文。
   - **弹层配色对齐上游**：v89 结构对了但用主题色 surface（微绿白）+ onPrimaryContainer（偏黄绿），与上游纯白底+明确绿不符。改为固定浅色：纯白底、标题#1A1A1A、副标题#757575、当前浅绿圆#C8E6C9+深绿勾#2E7D32、非当前浅灰圆#ECEFF1+灰电视图标#78909C、标签#E8F5E9、分隔线#EEEEEE、头像 40dp/图标 20dp、行 padding 12dp。
