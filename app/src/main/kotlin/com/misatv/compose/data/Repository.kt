@@ -509,6 +509,11 @@ class Repository private constructor(context: Context) {
                 if (recommend) add("home" to mapOf("tid" to "1", "page" to page.toString()))
                 add("category" to mapOf("tid" to category, "page" to page.toString()))
                 if (recommend) add("category" to mapOf("tid" to "1", "page" to page.toString()))
+                else add("category" to mapOf("tid" to category, "page" to page.toString()))
+                // v104：加固壳站点偶发空响应（日志 170149：同一分类两次调用，一次 dataLen=6271
+                // 成功、另一次 dataLen=73 空）。非推荐分类原本只有一次 category 调用，抽风即失败。
+                // 这里对同一分类再加一次兜底 attempt：循环里 `filtered.isNotEmpty()` 命中即 return，
+                // 因此成功路径不受影响、不会重复请求；只有空/失败时才重试一次。
             }
             var cachedCategories: List<Category> = emptyList()
             // v83 对齐上游：首页各次 spider 调用带超时（普通 45s / 加固壳 90s），
