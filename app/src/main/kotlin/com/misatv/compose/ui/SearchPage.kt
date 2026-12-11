@@ -358,22 +358,38 @@ private fun SourceVariantsSheet(
     //   maxHeight = 屏高 * 0.6)，顶部圆点拖手 + 60% 屏高上限。
     val maxSheetH = (LocalConfiguration.current.screenHeightDp * 0.6f).dp
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        // v95：Dialog 内容 fillMaxSize 占满全屏，没有「外部区域」，
+        // onDismissRequest 点遮罩收不起；给遮罩套 clickable 主动收起。
+        Box(
+            Modifier.fillMaxSize().clickable { onDismiss() },
+            contentAlignment = Alignment.BottomCenter,
+        ) {
             Surface(
                 shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
                 color = Color.White, // 上游 showModalBottomSheet 浅色主题为纯白底
-                // v94：Dialog 独立 window 不继承主界面 navigationBarsPadding，
-                // edge-to-edge 下最后一行会被系统三键栏压住；这里补齐避让。
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
+                // v95：Dialog 独立 window 的 navigationBars inset 常为 0（拿不到系统栏高度），
+                // 单靠 navigationBarsPadding() 挡不住三键栏。追加固定 48dp 兜底避让，
+                // 让最后一行完整显示在系统栏之上（三键栏标准高度≈48dp）。
+                // clickable{} 消费点击，避免点弹层内部穿透到遮罩误收起。
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 48.dp)
+                    .clickable { },
             ) {
                 Column(Modifier.fillMaxWidth().heightIn(max = maxSheetH)) {
                     // 拖手（Flutter showDragHandle 的灰色圆角小横条）
                     Box(
-                        Modifier.padding(top = 10.dp).size(width = 32.dp, height = 4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color(0xFFB0B0B0))
-                            .align(Alignment.CenterHorizontally)
-                    )
+                        Modifier.padding(top = 10.dp, bottom = 6.dp)
+                            .size(width = 48.dp, height = 20.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onDismiss() }
+                            .align(Alignment.CenterHorizontally),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier.size(width = 32.dp, height = 4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color(0xFFB0B0B0))
+                        )
+                    }
                     // 标题区：variants.first.name + 副标题，fromLTRB(20, 0, 20, 12)
                     Column(
                         Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 12.dp),
