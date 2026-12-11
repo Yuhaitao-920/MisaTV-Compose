@@ -537,6 +537,11 @@ class Prefs(context: Context) {
         get() = sp.getString("drive_cookies_json", "{}").orEmpty()
         set(value) = sp.edit().putString("drive_cookies_json", value).apply()
 
+    /** 网盘免登录直链（游客态）开关，默认关。对齐上游 PlayerSettings.driveGuestLinks。 */
+    var driveGuestLinks: Boolean
+        get() = sp.getBoolean("drive_guest_links", false)
+        set(value) = sp.edit().putBoolean("drive_guest_links", value).apply()
+
     /// 最近搜索词（JSON 数组，最多 12 条），1:1 对应上游 searchHistory。
     var searchHistoryJson: String
         get() = sp.getString("search_history_json", "[]").orEmpty()

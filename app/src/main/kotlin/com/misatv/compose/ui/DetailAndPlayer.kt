@@ -467,7 +467,8 @@ fun PlayerPage(vm: AppViewModel) {
             // v79：这里仍立即横屏（正常点播体验），但不再消费 resume 标志——
             // 横屏恢复的消费权统一交给 AppRoot 的全局 effect，避免多处抢消费导致登录返回偶发不横屏。
             enterFullscreen(force = true)
-            PlayerHub.play(context, outcome.url, current.name, ep.name)
+            // v112：游客免登录直链带专属请求头（UA / Referer），普通播放 headers 为空会恢复默认。
+            PlayerHub.play(context, outcome.url, current.name, ep.name, headers = outcome.headers)
         } else if (outcome.needLogin.isNotBlank()) {
             val providerName = when (outcome.needLogin) {
                 "quark" -> "夸克"; "uc" -> "UC"; "baidu" -> "百度"; "115" -> "115";

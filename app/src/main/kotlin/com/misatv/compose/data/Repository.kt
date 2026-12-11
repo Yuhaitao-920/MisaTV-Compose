@@ -987,7 +987,12 @@ class Repository private constructor(context: Context) {
      * 取链结果。[needLogin] 为需要登录的网盘 provider（夸克/uc/百度/115/bili/…），
      * 供 UI 精准引导"去登录夸克"而不是笼统报错。
      */
-    data class PlayOutcome(val url: String = "", val needLogin: String = "", val message: String = "")
+    data class PlayOutcome(
+        val url: String = "",
+        val needLogin: String = "",
+        val message: String = "",
+        val headers: Map<String, String> = emptyMap(),
+    )
 
     /** 线路名/错误文案 -> 网盘 provider（对齐上游 driveHintFromMessage）。 */
     fun detectDriveProvider(hint: String): String {
@@ -1042,6 +1047,20 @@ class Repository private constructor(context: Context) {
         if (url.isNotBlank()) {
             com.misatv.compose.RuntimeLog.log("Play", "播放地址: ${url.take(160)}")
             return@withContext PlayOutcome(url = url)
+        }
+        // v112：网盘免登录直链（游客态）兜底——对齐上游 JarSpiderService.resolveGuestDrivePlay。
+        // 只在功能页开关打开时生效；壳没取到直链（典型是没绑网盘账号）才试，且仅认夸克/UC 分享。
+        if (prefs.driveGuestLinks) {
+            val guest = com.misatv.compose.spider.DriveGuest.resolveGuest(
+                id = episode.url,
+                flag = flag,
+                episodeName = episode.name,
+                enabled = true,
+            )
+            if (guest != null) {
+                com.misatv.compose.RuntimeLog.log("Play", "免登录直链兜底命中: ${guest.url.take(160)} headers=${guest.headers.keys}")
+                return@withContext PlayOutcome(url = guest.url, message = "游客态取链", headers = guest.headers)
+            }
         }
         // 未解析出地址：判断是否需要网盘登录。
         val hintText = listOf(flag, raw.orEmpty(), res.errorMessage.orEmpty()).joinToString(" ")

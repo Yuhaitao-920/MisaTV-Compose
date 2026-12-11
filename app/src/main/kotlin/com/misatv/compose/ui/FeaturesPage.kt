@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.ChevronRight
@@ -58,6 +59,7 @@ fun FeaturesPage() {
     var keepHosts by remember { mutableStateOf(prefs.danmakuEnabled) }
     var bossKey by remember { mutableStateOf("未设置") }
     var showBossKeyDialog by remember { mutableStateOf(false) }
+    var driveGuest by remember { mutableStateOf(prefs.driveGuestLinks) }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -106,6 +108,19 @@ fun FeaturesPage() {
                 FeatureSwitchRow("JS 蜘蛛并行", "允许多个蜘蛛任务并发，加快多源搜索速度", jsWorker) { jsWorker = it }
                 Spacer(Modifier.height(10.dp))
                 FeatureSwitchRow("常驻 JVM 保温", "加固壳解包后保持宿主进程，减少重复加载", keepHosts) { keepHosts = it }
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+        item {
+            FeatureCard(title = "网盘免登录直链", icon = Icons.Default.CloudOff, trailing = if (driveGuest) "已开启" else "已关闭") {
+                Text("没绑定夸克 / UC 账号时，改用游客身份直接解析分享并播放；只读分享，不转存、不写入网盘", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
+                Spacer(Modifier.height(6.dp))
+                FeatureSwitchRow("免登录解析夸克 / UC 分享", "默认关闭；已绑账号时仍优先走账号与蜘蛛多线程取流，游客只做兜底", driveGuest) {
+                    driveGuest = it
+                    prefs.driveGuestLinks = it
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("游客直链按连接限速更狠（单连接可能仅 100KB/s 级），大文件易缓冲；接口无保障、随时可能失效", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
             }
         }
         item { Spacer(Modifier.height(16.dp)) }

@@ -25,14 +25,21 @@ object PlayerHub {
     @Volatile
     private var instance: ExoPlayer? = null
 
+    /** 普通播放的 HTTP DataSource 工厂：持有它以便按播放源动态切换请求头（游客直链需要特定 UA / 不带 Referer）。 */
+    @Volatile
+    private var httpFactory: DefaultHttpDataSource.Factory? = null
+
+    private const val DEFAULT_UA = "okhttp/3.12.0"
+
     fun get(context: Context): ExoPlayer = instance ?: synchronized(this) {
         instance ?: run {
             // 对齐上游直播 UA（okhttp/3.12.0），部分 CDN 只对常见 UA 返回流。
             val http = DefaultHttpDataSource.Factory()
-                .setUserAgent("okhttp/3.12.0")
+                .setUserAgent(DEFAULT_UA)
                 .setConnectTimeoutMs(10_000)
                 .setReadTimeoutMs(15_000)
                 .setAllowCrossProtocolRedirects(true)
+            httpFactory = http
             val dataSource = DefaultDataSource.Factory(context.applicationContext, http)
             val sourceFactory = DefaultMediaSourceFactory(context.applicationContext)
                 .setDataSourceFactory(dataSource)
@@ -42,6 +49,26 @@ object PlayerHub {
                 .build()
                 .also { instance = it }
         }
+    }
+
+    /**
+     * 设置本次播放的请求头（对齐网盘游客直链口径）。
+     * - headers 含 User-Agent 时用其覆盖默认 okhttp UA（夸克游客必须浏览器 UA、UC 必须客户端 UA）；
+     * - 未提供时恢复默认，避免污染后续普通播放；
+     * - DefaultHttpDataSource 不主动发 Referer，未传即不带（夸克游客要求）。
+     */
+    private fun applyRequestHeaders(headers: Map<String, String>) {
+        val factory = httpFactory ?: return
+        if (headers.isEmpty()) {
+            factory.setUserAgent(DEFAULT_UA)
+            factory.setDefaultRequestProperties(emptyMap())
+            return
+        }
+        val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
+        factory.setUserAgent(ua ?: DEFAULT_UA)
+        val rest = headers.filterKeys { !it.equals("User-Agent", true) }
+        factory.setDefaultRequestProperties(rest)
+        RuntimeLog.log("Play", "游客直链请求头 UA=${(ua ?: DEFAULT_UA).take(60)} keys=${rest.keys}")
     }
 
     // UDP 组播用独立播放器实例（DataSource 与普通 http 不同），避免污染全局单例。
@@ -81,10 +108,17 @@ object PlayerHub {
 
     fun isUdpPlaying(): Boolean = udpPlayer != null
 
-    /** 普通点播播放。 */
-    fun play(context: Context, url: String, title: String, subtitle: String = "") {
+    /** 普通点播播放。headers 用于网盘游客直链（特定 UA / 不带 Referer）。 */
+    fun play(
+        context: Context,
+        url: String,
+        title: String,
+        subtitle: String = "",
+        headers: Map<String, String> = emptyMap(),
+    ) {
         if (url.isBlank()) return
         val player = get(context)
+        applyRequestHeaders(headers)
         val item = MediaItem.Builder()
             .setUri(url)
             .setMediaMetadata(
@@ -148,6 +182,8 @@ object PlayerHub {
             putAll(inlineHeaders)
             putAll(extraHeaders)
         }
+        // 直播也走同一 factory：同步请求头（无内联头时恢复默认），避免上一条游客直链的 UA 残留。
+        applyRequestHeaders(headers)
         val url = withContext(Dispatchers.IO) { resolveFinalUrl(raw, headers) }
         // 返回主页时 LaunchedEffect 会被取消；若解析期间页面已退出，不要再启动播放，
         // 否则全局单例播放器会在主页继续出声。
