@@ -211,6 +211,12 @@ object PlayerHub {
         return current
     }
 
+    /** 回主屏/切后台时暂停所有播放（含 UDP），但保留播放器实例，回到前台可继续。 */
+    fun pauseAll() {
+        runCatching { instance?.pause() }
+        runCatching { udpPlayer?.pause() }
+    }
+
     fun release() {
         stopUdp()
         instance?.release()
