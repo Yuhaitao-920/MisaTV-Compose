@@ -425,15 +425,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * v104：切分类/翻页只改状态，不直接调 loadHome()。HomePage 的
+     * LaunchedEffect(vm.site?.key, vm.category, vm.page) 会监听这三个 key 统一触发一次。
+     * 之前 switchCategory 里 category=next 后又 loadHome()，与 LaunchedEffect 叠加 →
+     * 同一分类点击打两次加固壳（日志 170149：17:01:28.574/.583 两次 call category tid=3），
+     * 加固壳 native 并发不安全，第二次抽风返回空（dataLen=73）覆盖了第一次的成功结果 → "加载失败"。
+     * 与 switchSite 的既有约定一致：状态变化交给 LaunchedEffect 唯一入口。
+     */
     fun switchCategory(next: String) {
-        category = next
+        val target = next
+        val unchanged = target == category && page == 1
+        category = target
         page = 1
-        loadHome()
+        // 点已选中的分类：状态没变，LaunchedEffect 不会触发，手动补一次；否则交给 LaunchedEffect。
+        if (unchanged) loadHome()
     }
 
     fun switchPage(next: Int) {
-        page = next.coerceIn(1, home.pageCount)
-        loadHome()
+        val target = next.coerceIn(1, home.pageCount)
+        val unchanged = target == page
+        page = target
+        if (unchanged) loadHome()
     }
 
     /**
