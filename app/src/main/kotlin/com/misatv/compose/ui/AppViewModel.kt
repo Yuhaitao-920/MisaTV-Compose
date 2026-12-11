@@ -37,18 +37,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var home: HomeResult by mutableStateOf(DemoCatalog.home("推荐"))
 
     /**
-     * v102：分类条是「站点级元数据」，不是某个分类的内容。categoryContent 响应只含
-     * 视频列表、不含 class 字段（花卷实测），若用它覆盖 home 会把分类条清空成只剩"推荐"。
-     * 按站点记住最近一次非空分类，空结果时用缓存兜底——对齐上游 homeContent 的分类持久性。
+     * v103：分类条是「站点级元数据」，不是某个分类的内容。categoryContent 响应只含
+     * 视频列表、不含 class 字段，加固壳站点偶尔 home 也返回空（dataLen=52）——此时若用
+     * home=it 直接覆盖，分类条会被清空；若借用当前 home.categories（v102 的 bug）则会
+     * 跨站串数据（花卷站显示豆瓣的"热门电影/热播剧集"）。
+     * 正解：按站点 key 从 repo 持久化缓存取本站点上次成功的分类兜底，绝不跨站借用。
      */
-    private val categoryMemory = mutableMapOf<String, List<Category>>()
     private fun withRememberedCategories(key: String?, fresh: HomeResult): HomeResult {
         if (fresh.categories.isNotEmpty()) {
-            if (key != null) categoryMemory[key] = fresh.categories
+            repo.rememberCategories(key, fresh.categories)
             return fresh
         }
-        val remembered = categoryMemory[key].orEmpty().ifEmpty { home.categories }
-        return if (remembered.isEmpty()) fresh else fresh.copy(categories = remembered)
+        val mine = repo.categoriesOf(key)
+        return if (mine.isEmpty()) fresh else fresh.copy(categories = mine)
     }
 
     var homeLoading: Boolean by mutableStateOf(false)
@@ -395,6 +396,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         repo.prefs.selectedSiteKey = next?.key.orEmpty()
         category = "推荐"
         page = 1
+        // v103：切站点立即切到目标站点的缓存/空壳，避免加载期间残留上一站的内容与分类（串站：
+        // 花卷站却显示豆瓣的"云初令/热门电影"）。目标站有缓存就秒显缓存，没有就显示骨架屏，
+        // 绝不拿上一站数据冒充。分类用本站点持久化缓存兜底。
+        val mine = repo.categoriesOf(next?.key)
+        val targetCached = repo.cachedHome(next?.key, "推荐", 1)
+        home = when {
+            targetCached != null -> if (mine.isNotEmpty()) targetCached.copy(categories = mine) else targetCached
+            else -> HomeResult(emptyList(), mine, emptyList(), 1)
+        }
+        homeError = null
         // v26：用户主动切站点属于明确授权——即使 v25 因 native 崩溃屏蔽了自动加载，
         // 这里也要解除屏蔽并后台重试解包。否则切到 csp_ 站点时 JAR 永远是 idle，
         // 首页抛「站点没有返回内容 · 加固壳 JAR 状态：idle」红色错误页（真实日志已复现）。
