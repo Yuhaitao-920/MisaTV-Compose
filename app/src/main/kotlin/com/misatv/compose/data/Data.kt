@@ -379,6 +379,12 @@ class Prefs(context: Context) {
         get() = sp.getString("sites_json", "").orEmpty()
         set(value) = sp.edit().putString("sites_json", value).apply()
 
+    /** v87 一次性迁移：旧版 parseSite 读对象 ext 抛异常，97 个站点的订阅只导入 83 个。
+     *  升级后用订阅 URL 静默重拉一次补齐，仅做一次，不覆盖用户后续手动改动。 */
+    var sitesExtRepairDone: Boolean
+        get() = sp.getBoolean("sites_ext_repair_v87", false)
+        set(value) = sp.edit().putBoolean("sites_ext_repair_v87", value).apply()
+
     /** 上次选中的站点 key：切换站点后冷启动仍停留在用户选择的站点，不再回到第一个。 */
     var selectedSiteKey: String
         get() = sp.getString("selected_site_key", "").orEmpty()

@@ -78,7 +78,14 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- **最新 v86（代码 commit 504f208bca / run 48683454902 success；v86 首构建 86e07ca9c3 因 inline lambda continue + LazyGrid items(Int) 重载不存在失败，v86b 修复）联网台词库 + 搜索页 1:1 两列网格**：用户给截图要求两件事——①「台词行换成联网台词库，真能轮换」；②「搜索页按上游源码 1:1 复制像图中这样显示」。
+- **最新 v87（代码 commit be5e81f3 / run 48686566900）搜索卡「另有源」1:1 + 搜索框尺寸**：用户两张截图——①圈出卡片标题下方绿色「◆ 另有 6 个源」，要求按上游加；②圈出搜索框要求按截图大小。
+  - **「另有 N 个源」完整对齐上游**（`SearchPage.kt`）：上游 `poster_card.dart` 的 `_SourceCountLabel` 用 `Icons.layers_rounded(12dp) + 4dp + 文字`（不是 🔗 emoji），且可点击展开同名跨源候选。本版补 `Icons.Default.Layers` 图标 + `SourceVariantsSheet` 底部弹层（对齐 `source_variants_sheet.dart`），候选来自 `progress.sourceItems` 各源未去重原始条目按片名+年份归组（`_variantsFor`），点候选用其自身 siteKey/id 进详情，避免把 A 源 id 带到 B 源。
+  - **缓存回归修复**（`Repository.kt`）：新增 `searchQueryItemsCache`，聚合缓存命中回放时一并带上 `sourceItems`；否则详情返回再搜同词时「另有源」弹层为空、点击无反应。
+  - **搜索框**：按截图改 56dp 高白色填充框、无描边、圆角 14dp；宽度仍是宽屏 28dp 边距（与截图量测一致，1080px 图→28.5dp 边距）。
+  - **站点 97 vs 83 补齐**（`Repository.kt`/`Data.kt`/`AppViewModel.kt`）：用户截图上游「97 个可用站点」而本地只有 83。根因铁证——订阅 `newwex.json` 有 97 个站点，其中 **14 个的 `ext` 是 JSON 对象** `{"config":"AppV7Dsx","proxyImg":false}`，旧 `parseSite` 用 `jsonPrimitive?.content` 读 ext 抛异常，被 `mapNotNull` 静默丢弃 97-14=83。按上游 `_extOf` 修为 `jsonField()`（对象/数组→JSON 字符串，字符串原样）；加一次性迁移 `repairSitesOnce()`（prefs 标记 `sitesExtRepairDone`），冷启动后台按订阅 URL 静默重拉补齐，失败不置位下次重试，且只在结果更多时覆盖、不误伤用户手动增删。
+  - **编译教训**：`SourceVariantsSheet` 弹窗必须放在 `SearchPage()` 内（能访问 `variantsSheet`/`actions`），首次误插进 `SearchResultGrid()` 导致 6 处 `Unresolved reference`（run 48686566900 failure），v87b 移到 SearchPage 尾部修复。
+  - 教训：上游「另有 N 个源」不是纯文字标签，是 layers 图标 + 可点击弹层；只换 emoji 不够。站点数不符先看订阅原始 JSON 的字段类型，别只盯着计数口径。
+- **v86（代码 commit 504f208bca / run 48683454902 success；v86 首构建 86e07ca9c3 因 inline lambda continue + LazyGrid items(Int) 重载不存在失败，v86b 修复）联网台词库 + 搜索页 1:1 两列网格**：用户给截图要求两件事——①「台词行换成联网台词库，真能轮换」；②「搜索页按上游源码 1:1 复制像图中这样显示」。
   - **联网台词行**：新增 `spider/QuoteService.kt`，按上游 `services/quotes/quote_service.dart` 移植——一言（Hitokoto）公开语句包 h.json（影视）+ a.json（动画），3 个镜像依次回退；只保留中文台词、过滤占位出处/重复项，7 天缓存到 SharedPreferences，失败依次回落缓存→内置 38 条精选台词。`HomePage.kt` 台词行改用 `QuoteService`：先用缓存顶首帧、IO 线程异步刷新在线池、**30 秒定时器随机换一条**（`AnimatedContent` 350ms 淡入淡出对齐上游 AnimatedSwitcher），点击用 `searchKeyword`（片名中文段）走全源搜索。实测 h.json=200/199 条、a.json=200/590KB。
   - **搜索页 1:1 两列网格**（`SearchPage.kt`）：撤销 v85 的「3 个一排横滑」，按上游 `search_page.dart` 的 `SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent=188, mainAxisExtent=292, crossAxisSpacing=14, mainAxisSpacing=18)` 改回 `LazyVerticalGrid(GridCells.Fixed(cols))`，cols=ceil(可用宽/188)（竖屏≈2 列，与截图一致），整块网格随页面滚动、不再独立横滑。海报卡对齐上游 `PosterCard(showSource=true)`：站点名白色胶囊在右上（displayName 自带 💕）、底部 remarks、标题、绿色「另有 N 个源」；去掉卡片上重复的黑色「另有」角标；骨架屏同网格。
   - **关键教训**：此前 v85「3 个一排横滑」误读了用户「排列 3 排」；用户给截图明确要 1:1 上游**两列网格**，以截图为准。台词「真能轮换」必须用定时器随机索引，旧实现 `quoteLines[items.size % n]` 依赖结果条数、几乎不变。

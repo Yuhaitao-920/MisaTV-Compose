@@ -269,6 +269,17 @@ fun SearchPage(vm: AppViewModel) {
             }
         }
     }
+
+    // v87 对齐上游 showSourceVariantsSheet：同名跨源候选列表，点击任一源进详情。
+    val sheet = variantsSheet
+    if (sheet != null) {
+        SourceVariantsSheet(
+            anchor = sheet.first,
+            variants = sheet.second,
+            onDismiss = { variantsSheet = null },
+            onOpen = { picked -> variantsSheet = null; actions.openDetail(picked) },
+        )
+    }
 }
 
 /**
@@ -319,17 +330,6 @@ private fun SearchResultGrid(
                 }
             }
         }
-    }
-
-    // v87 对齐上游 showSourceVariantsSheet：同名跨源候选列表，点击任一源进详情。
-    val sheet = variantsSheet
-    if (sheet != null) {
-        SourceVariantsSheet(
-            anchor = sheet.first,
-            variants = sheet.second,
-            onDismiss = { variantsSheet = null },
-            onOpen = { picked -> variantsSheet = null; actions.openDetail(picked) },
-        )
     }
 }
 

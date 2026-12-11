@@ -115,17 +115,33 @@ class Repository private constructor(context: Context) {
     /** 迅雷设备指纹保存（实例方法，委托 companion）。 */
     fun saveXunleiDevice(deviceId: String, peerId: String) = saveXunleiDevicePair(deviceId, peerId)
 
+    /**
+     * v87 对齐上游 `_extOf`：ext/jar/spider 可能是字符串，也可能是 JSON 对象/数组。
+     * 旧实现用 `jsonPrimitive?.content` 读 ext，遇到对象（如 {"config":"AppV7Dsx","proxyImg":false}）
+     * 会抛异常，导致整条站点被 importSubscription 的 mapNotNull 静默丢弃——97 个站点的订阅只剩 83。
+     * 这里对象/数组统一 jsonEncode 成字符串，字符串原样，保证一条不丢。
+     */
+    private fun jsonField(o: JsonObject, name: String): String {
+        val el = o[name] ?: return ""
+        return when {
+            el is kotlinx.serialization.json.JsonPrimitive -> el.content
+            el is kotlinx.serialization.json.JsonObject ||
+                el is kotlinx.serialization.json.JsonArray -> el.toString()
+            else -> runCatching { el.toString() }.getOrDefault("")
+        }
+    }
+
     private fun parseSite(o: JsonObject) = SiteConfig(
-        key = o["key"]?.jsonPrimitive?.content.orEmpty(),
-        name = o["name"]?.jsonPrimitive?.content.orEmpty(),
-        api = o["api"]?.jsonPrimitive?.content.orEmpty(),
-        ext = o["ext"]?.jsonPrimitive?.content.orEmpty(),
-        type = o["type"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0,
-        searchable = o["searchable"]?.jsonPrimitive?.content?.toIntOrNull() ?: 1,
-        quickSearch = o["quickSearch"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0,
-        filterable = o["filterable"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0,
-        jar = o["jar"]?.jsonPrimitive?.content.orEmpty(),
-        spider = o["spider"]?.jsonPrimitive?.content.orEmpty(),
+        key = jsonField(o, "key"),
+        name = jsonField(o, "name"),
+        api = jsonField(o, "api"),
+        ext = jsonField(o, "ext"),
+        type = jsonField(o, "type").toIntOrNull() ?: 0,
+        searchable = jsonField(o, "searchable").toIntOrNull() ?: 1,
+        quickSearch = jsonField(o, "quickSearch").toIntOrNull() ?: 0,
+        filterable = jsonField(o, "filterable").toIntOrNull() ?: 0,
+        jar = jsonField(o, "jar"),
+        spider = jsonField(o, "spider"),
     )
 
     private fun parseLiveSource(o: JsonObject) = LiveSource(
@@ -148,6 +164,43 @@ class Repository private constructor(context: Context) {
     fun saveSites(list: List<SiteConfig>) {
         _sites.value = list
         prefs.sitesJson = AppJson.encodeToString(list)
+    }
+
+    /**
+     * v87 一次性迁移：旧版 parseSite 用 jsonPrimitive 读 ext，遇到对象 ext 会抛异常，
+     * 导致 97 个站点的订阅只导入 83 个。升级后按订阅 URL 静默重拉一次补齐站点。
+     * 只补站点本身（不动 JAR/直播/选中站点），且仅当新结果更多时才覆盖，不误伤用户手动增删。
+     */
+    suspend fun repairSitesOnce(): Int = withContext(Dispatchers.IO) {
+        if (prefs.sitesExtRepairDone) return@withContext _sites.value.size
+        val url = prefs.subscriptionUrl
+        if (url.isBlank()) {
+            prefs.sitesExtRepairDone = true
+            return@withContext _sites.value.size
+        }
+        val oldSize = _sites.value.size
+        val result = runCatching {
+            val text = Net.getFast(url.trim())
+            val root = AppJson.parseToJsonElement(text).jsonObject
+            val arr: JsonArray = root["sites"]?.jsonArray
+                ?: root["list"]?.jsonArray
+                ?: JsonArray(emptyList())
+            arr.mapNotNull { el ->
+                runCatching { parseSite(el.jsonObject) }.getOrNull()?.takeIf { it.key.isNotBlank() }
+            }
+        }
+        val freshSize = result.getOrDefault(emptyList()).size
+        result.onSuccess { fresh ->
+            if (fresh.size > oldSize) {
+                saveSites(fresh)
+                RuntimeLog.log("Import", "v87 站点补齐：$oldSize → ${fresh.size}")
+            }
+        }.onFailure { e ->
+            RuntimeLog.warn("Import", "v87 站点补齐失败（下次启动重试）: ${e.message}")
+        }
+        // 拉到足够站点（或本地本来就够）才置位；拉取失败不置位，下次冷启动重试。
+        if (freshSize > oldSize || oldSize >= 90) prefs.sitesExtRepairDone = true
+        _sites.value.size
     }
 
     private fun saveLiveSources(list: List<LiveSource>) {

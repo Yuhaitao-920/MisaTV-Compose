@@ -308,6 +308,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // 冷启动：加固壳 native 解包放到后台，就绪后再静默刷新成最新内容。
         // 若上次解包把进程打挂，这次只显示缓存，不再自动解包造成闪退循环。
         viewModelScope.launch {
+            // v87：旧版把 14 个对象 ext 的站点丢了（97→83），升级后按订阅静默补齐一次。
+            repo.repairSitesOnce()
             if (!shellBlocked && site?.api?.startsWith("csp_") == true &&
                 repo.prefs.remoteSpider && !repo.spiderReady()
             ) {
