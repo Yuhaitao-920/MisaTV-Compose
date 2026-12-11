@@ -119,7 +119,14 @@ fun HomePage(vm: AppViewModel) {
         }
     }
 
-    LaunchedEffect(vm.site?.key, vm.category, vm.page) { vm.loadHome() }
+    // v107：用户主动切分类/翻页时 homeNavForce=true → force 拉新内容（绕过陈旧分类缓存），
+    // 修复"重启后点分类 chip 高亮但内容还是上一分类"。首次进入/冷启动 homeNavForce=false，
+    // 保持秒显缓存行为不变。消费后立即复位，避免影响下次普通重组。
+    LaunchedEffect(vm.site?.key, vm.category, vm.page) {
+        val force = vm.homeNavForce
+        vm.homeNavForce = false
+        vm.loadHome(force = force)
+    }
 
     val actionsRef = actions
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
