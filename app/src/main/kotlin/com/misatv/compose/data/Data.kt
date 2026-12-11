@@ -452,6 +452,16 @@ class Prefs(context: Context) {
         get() = sp.getString("home_cache_site", "").orEmpty()
         set(value) = sp.edit().putString("home_cache_site", value).apply()
 
+    /**
+     * v103：按站点 key 持久化的分类条（JSON map: siteKey -> List<Category>）。
+     * categoryContent 不带 class 字段、加固壳站点偶尔 home 返回空，分类列表不能因此清空；
+     * 也不能借用上一个站点的分类（跨站串数据）。记住每个站点自己上次成功的分类，
+     * 单站缓存失效时用本站点历史分类兜底。
+     */
+    var categoryCacheJson: String
+        get() = sp.getString("category_cache_json", "{}").orEmpty()
+        set(value) = sp.edit().putString("category_cache_json", value).apply()
+
     /** 订阅里自带的直播源（lives/live），用于直播页加载真实频道。 */
     var liveSourcesJson: String
         get() = sp.getString("live_sources_json", "[]").orEmpty()
