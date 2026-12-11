@@ -65,8 +65,12 @@ class SpiderManager(
     @Volatile
     private var initializedShellLoader: ClassLoader? = null
 
-    /** Guard instances and their classes, keyed by site api class name. */
-    private val guards = HashMap<String, GuardHolder>()
+    /**
+     * Guard instances and their classes, keyed by site api class name.
+     * v93: HashMap -> ConcurrentHashMap。call() 移除全局锁后，89 个搜索源并发地
+     * 创建/读取各自的 Guard；普通 HashMap 并发写会破坏内部结构，必须换成并发容器。
+     */
+    private val guards = java.util.concurrent.ConcurrentHashMap<String, GuardHolder>()
     @Volatile
     private var activeHolder: GuardHolder? = null
 
@@ -419,109 +423,126 @@ class SpiderManager(
         }
     }
 
+    /**
+     * v93 搜索提速核心修复：移除整个 synchronized(lock)。
+     *
+     * 日志铁证：89 个搜索源虽在 Repository 里用 async 并发发起，但每个 `call` 都卡在
+     * 这把全局锁上，实际严格串行——一个 110 秒坏源（WexAiJuXiaFanGuard）把整轮搜索
+     * 拖到 2 分半，35s 硬预算因锁内线程无法取消而完全失效。这与上游
+     * search_service.dart「CMS 16 worker + spider 32 并发、全源同时发出」完全相悖。
+     *
+     * 线程安全依据：
+     *  - loader/state/guards 均为 @Volatile 或 ConcurrentHashMap，读无需锁；
+     *  - prepare() 仍持有 lock 串行执行 native 解包（同一时刻只解包一次），
+     *    call() 只读 volatile loader，不会与解包产生数据竞争；
+     *  - Guard 实例按站点 bare 名缓存，computeIfAbsent 保证并发创建唯一；
+     *  - activeHolder 仅用于本地取流代理（proxyRequest），搜索期并发写无害，
+     *    播放取链是单源调用，读到的一定是该源刚设置的 holder。
+     */
     fun call(method: String, siteContext: SpiderContext, extra: Map<String, String>): SpiderCallResult {
-        synchronized(lock) {
-            if (!experimentalEnabled()) {
-                return errorResult("实验功能未开启，禁止执行远程 spider")
-            }
-            if (disabled) return errorResult("Spider 源已被禁用")
-            val activeLoader = loader ?: return errorResult("Spider 尚未加载")
-            RuntimeLog.log("Spider", "call method=$method api=${siteContext.api.orEmpty().take(120)} tid=${extra["tid"]} page=${extra["page"]} shellReady=$shellReady")
+        if (!experimentalEnabled()) {
+            return errorResult("实验功能未开启，禁止执行远程 spider")
+        }
+        if (disabled) return errorResult("Spider 源已被禁用")
+        val activeLoader = loader ?: return errorResult("Spider 尚未加载")
+        RuntimeLog.log("Spider", "call method=$method api=${siteContext.api.orEmpty().take(120)} tid=${extra["tid"]} page=${extra["page"]} shellReady=$shellReady")
 
-            // Resolve the spider for this site.
-            val target: Any
-            val guardClass: Class<*>
-            if (shellReady) {
-                val apiRaw = siteContext.api.orEmpty()
-                val bare = apiRaw.removePrefix("csp_").trim()
-                if (bare.isEmpty()) return errorResult("站点缺少 spider 类名(api)")
-                // 关键：加固壳 DEX 里的 stub 类全名是 com.github.catvod.spider.XxxGuard，
-                // 订阅 api 只写 csp_XxxGuard。DexClassLoader 不会解析简单类名，
-                // 直接 Class.forName("NewDouBanGuard") 必然 ClassNotFoundException。
-                // 必须补全 com.github.catvod.spider. 包名（TVBox/猫影视通用契约）。
-                val classCandidates = buildList {
-                    if (bare.contains('.')) add(bare)          // api 已经是全限定名
-                    add("com.github.catvod.spider.$bare")      // 标准 TVBox 包
-                    add(bare)                                   // 兜底：默认包
-                }.distinct()
-                // 壳 stub 的构造函数会调用 Init.getSpider(类名) 拿真实实现，解包失败时
-                // native 层直接抛 RuntimeException(类名)（例如 "NewDouBanGuard"）。
-                // 这里必须兜住，否则裸异常会冒到 UI 上，只剩一个莫名其妙的类名。
-                val holder = try {
-                    guards.getOrPut(bare) {
-                        val prevTccl = Thread.currentThread().contextClassLoader
-                        Thread.currentThread().contextClassLoader = activeLoader
-                        try {
-                            var resolved: Class<*>? = null
-                            var firstError: Throwable? = null
-                            for (candidate in classCandidates) {
-                                try {
-                                    // loadClass 不触发初始化，避免候选试探时执行 stub 的 <clinit>。
-                                    resolved = activeLoader.loadClass(candidate)
-                                    break
-                                } catch (e: Throwable) {
-                                    if (firstError == null) firstError = e
-                                }
-                            }
-                            val clazz = resolved ?: throw (firstError ?: ClassNotFoundException(bare))
-                            RuntimeLog.log("Spider", "已解析 Guard 类 api=$apiRaw -> ${clazz.name}")
-                            val obj = clazz.getDeclaredConstructor().newInstance()
-                            // init(Context, ext) — shell spiders read cookies from ext.
+        // Resolve the spider for this site.
+        val target: Any
+        val guardClass: Class<*>
+        if (shellReady) {
+            val apiRaw = siteContext.api.orEmpty()
+            val bare = apiRaw.removePrefix("csp_").trim()
+            if (bare.isEmpty()) return errorResult("站点缺少 spider 类名(api)")
+            // 关键：加固壳 DEX 里的 stub 类全名是 com.github.catvod.spider.XxxGuard，
+            // 订阅 api 只写 csp_XxxGuard。DexClassLoader 不会解析简单类名，
+            // 直接 Class.forName("NewDouBanGuard") 必然 ClassNotFoundException。
+            // 必须补全 com.github.catvod.spider. 包名（TVBox/猫影视通用契约）。
+            val classCandidates = buildList {
+                if (bare.contains('.')) add(bare)          // api 已经是全限定名
+                add("com.github.catvod.spider.$bare")      // 标准 TVBox 包
+                add(bare)                                   // 兜底：默认包
+            }.distinct()
+            // 壳 stub 的构造函数会调用 Init.getSpider(类名) 拿真实实现，解包失败时
+            // native 层直接抛 RuntimeException(类名)（例如 "NewDouBanGuard"）。
+            // 这里必须兜住，否则裸异常会冒到 UI 上，只剩一个莫名其妙的类名。
+            val holder = try {
+                guards.computeIfAbsent(bare) {
+                    val prevTccl = Thread.currentThread().contextClassLoader
+                    Thread.currentThread().contextClassLoader = activeLoader
+                    try {
+                        var resolved: Class<*>? = null
+                        var firstError: Throwable? = null
+                        for (candidate in classCandidates) {
                             try {
-                                clazz.getMethod("init", Context::class.java, String::class.java)
-                                    .invoke(obj, context.applicationContext, siteContext.ext)
-                            } catch (_: NoSuchMethodException) {
-                                try {
-                                    clazz.getMethod("init", Context::class.java)
-                                        .invoke(obj, context.applicationContext)
-                                } catch (_: NoSuchMethodException) {
-                                }
+                                // loadClass 不触发初始化，避免候选试探时执行 stub 的 <clinit>。
+                                resolved = activeLoader.loadClass(candidate)
+                                break
+                            } catch (e: Throwable) {
+                                if (firstError == null) firstError = e
                             }
-                            // 与上游对齐：可选 initApi(SpiderApi)，加固壳真实实现会用它
-                            // 查询本地代理地址/端口，缺失时部分站点的 category 会失败。
-                            try {
-                                val apiCls = Class.forName("com.github.catvod.crawler.SpiderApi", true, activeLoader)
-                                val api = apiCls.getDeclaredConstructor().newInstance()
-                                clazz.getMethod("initApi", apiCls).invoke(obj, api)
-                            } catch (_: Throwable) {
-                            }
-                            GuardHolder(obj, clazz)
-                        } finally {
-                            Thread.currentThread().contextClassLoader = prevTccl
                         }
+                        val clazz = resolved ?: throw (firstError ?: ClassNotFoundException(bare))
+                        RuntimeLog.log("Spider", "已解析 Guard 类 api=$apiRaw -> ${clazz.name}")
+                        val obj = clazz.getDeclaredConstructor().newInstance()
+                        // init(Context, ext) — shell spiders read cookies from ext.
+                        try {
+                            clazz.getMethod("init", Context::class.java, String::class.java)
+                                .invoke(obj, context.applicationContext, siteContext.ext)
+                        } catch (_: NoSuchMethodException) {
+                            try {
+                                clazz.getMethod("init", Context::class.java)
+                                    .invoke(obj, context.applicationContext)
+                            } catch (_: NoSuchMethodException) {
+                            }
+                        }
+                        // 与上游对齐：可选 initApi(SpiderApi)，加固壳真实实现会用它
+                        // 查询本地代理地址/端口，缺失时部分站点的 category 会失败。
+                        try {
+                            val apiCls = Class.forName("com.github.catvod.crawler.SpiderApi", true, activeLoader)
+                            val api = apiCls.getDeclaredConstructor().newInstance()
+                            clazz.getMethod("initApi", apiCls).invoke(obj, api)
+                        } catch (_: Throwable) {
+                        }
+                        GuardHolder(obj, clazz)
+                    } finally {
+                        Thread.currentThread().contextClassLoader = prevTccl
                     }
-                } catch (e: Throwable) {
-                    guards.remove(bare)
-                    RuntimeLog.error("Spider", "Guard 实例化/调用失败 api=$apiRaw", e)
-                    return SpiderCallResult(data = null, errorMessage = errorChain(e))
                 }
-                target = holder.instance
-                guardClass = holder.clazz
-                activeHolder = holder
-            } else {
-                activeHolder = null
-                val local = instance ?: return errorResult("Spider 尚未加载")
-                // Wrap the local Spider in a reflective adapter so both paths share
-                // the same method-dispatch code below.
-                return invokeLocal(local, method, siteContext, extra)
-            }
-
-            val params = siteContext.toParams(extra)
-            val prevTccl = Thread.currentThread().contextClassLoader
-            Thread.currentThread().contextClassLoader = activeLoader
-            try {
-                val result = dispatch(guardClass, target, method, params)
-                // 把壳返回的 127.0.0.1:<壳端口>/proxy... 改写到本进程代理端口。
-                // 壳自身的 /chunk 多线程分片地址保持原样（上游同口径）。
-                val rewritten = result.copy(data = LocalSpiderProxy.rewrite(result.data))
-                RuntimeLog.log("Spider", "call 结果 method=$method class=${guardClass.name} dataLen=${rewritten.data?.length ?: -1} error=${rewritten.errorMessage ?: "-"}".take(300))
-                return rewritten
             } catch (e: Throwable) {
-                RuntimeLog.error("Spider", "call 分发失败 method=$method class=${guardClass.name}", e)
+                guards.remove(bare)
+                RuntimeLog.error("Spider", "Guard 实例化/调用失败 api=$apiRaw", e)
                 return SpiderCallResult(data = null, errorMessage = errorChain(e))
-            } finally {
-                Thread.currentThread().contextClassLoader = prevTccl
             }
+            target = holder.instance
+            guardClass = holder.clazz
+            // v93: activeHolder 仅供本地取流代理(proxyRequest)定位 spider。
+            // 搜索/首页/分类并发 call 不再覆盖它，否则并发搜索会把播放代理目标
+            // 改成最后一个搜索源，导致播放分片代理调用错 spider。只认 play 取链。
+            if (method == "play") activeHolder = holder
+        } else {
+            if (method == "play") activeHolder = null
+            val local = instance ?: return errorResult("Spider 尚未加载")
+            // Wrap the local Spider in a reflective adapter so both paths share
+            // the same method-dispatch code below.
+            return invokeLocal(local, method, siteContext, extra)
+        }
+
+        val params = siteContext.toParams(extra)
+        val prevTccl = Thread.currentThread().contextClassLoader
+        Thread.currentThread().contextClassLoader = activeLoader
+        try {
+            val result = dispatch(guardClass, target, method, params)
+            // 把壳返回的 127.0.0.1:<壳端口>/proxy... 改写到本进程代理端口。
+            // 壳自身的 /chunk 多线程分片地址保持原样（上游同口径）。
+            val rewritten = result.copy(data = LocalSpiderProxy.rewrite(result.data))
+            RuntimeLog.log("Spider", "call 结果 method=$method class=${guardClass.name} dataLen=${rewritten.data?.length ?: -1} error=${rewritten.errorMessage ?: "-"}".take(300))
+            return rewritten
+        } catch (e: Throwable) {
+            RuntimeLog.error("Spider", "call 分发失败 method=$method class=${guardClass.name}", e)
+            return SpiderCallResult(data = null, errorMessage = errorChain(e))
+        } finally {
+            Thread.currentThread().contextClassLoader = prevTccl
         }
     }
 
