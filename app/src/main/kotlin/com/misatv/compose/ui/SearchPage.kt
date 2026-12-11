@@ -18,9 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -208,22 +207,23 @@ fun SearchPage(vm: AppViewModel) {
             }
         }
 
-        // ── 结果网格 / 骨架屏 ──
+        // ── 结果：3 个一排横滑货架（每页 3 张海报，左右滑动翻页 + 页码指示）──
         if (vm.searchLoading && vm.searchResults.isEmpty()) {
             item {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 188.dp),
-                    modifier = Modifier.fillMaxWidth().height(1200.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                    contentPadding = PaddingValues(horizontal = 28.dp, vertical = 6.dp),
-                    userScrollEnabled = false,
-                ) {
-                    items(8) {
-                        Column {
-                            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), modifier = Modifier.fillMaxWidth().aspectRatio(0.68f)) {}
-                            Spacer(Modifier.height(10.dp))
-                            Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), modifier = Modifier.height(12.dp).width(100.dp)) {}
+                HorizontalPager(
+                    pageCount = 3,
+                    modifier = Modifier.fillMaxWidth().height(360.dp),
+                ) { _ ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        repeat(3) {
+                            Column(Modifier.weight(1f)) {
+                                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), modifier = Modifier.fillMaxWidth().aspectRatio(0.68f)) {}
+                                Spacer(Modifier.height(10.dp))
+                                Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), modifier = Modifier.height(12.dp).width(100.dp)) {}
+                            }
                         }
                     }
                 }
@@ -231,16 +231,33 @@ fun SearchPage(vm: AppViewModel) {
         } else if (vm.visibleSearchResults.isNotEmpty()) {
             item {
                 val list = vm.visibleSearchResults
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 188.dp),
-                    modifier = Modifier.fillMaxWidth().height((list.size / 2 * 292 + 320).coerceAtLeast(560).dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                    contentPadding = PaddingValues(horizontal = 28.dp, vertical = 4.dp),
-                    userScrollEnabled = false,
-                ) {
-                    items(list, key = { it.id + it.name + it.siteKey }) { vod ->
-                        SearchPosterCard(vod = vod, onClick = { actions.openDetail(vod) })
+                val perPage = 3
+                val pages = (list.size + perPage - 1) / perPage
+                val pagerState = rememberPagerState(pageCount = { pages })
+                Text(
+                    "第 ${pagerState.currentPage + 1} / $pages 页 · 左右滑动查看更多",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+                )
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxWidth().height(360.dp),
+                ) { page ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        for (idx in 0 until perPage) {
+                            val pos = page * perPage + idx
+                            if (pos < list.size) {
+                                Box(Modifier.weight(1f)) {
+                                    SearchPosterCard(vod = list[pos], onClick = { actions.openDetail(list[pos]) })
+                                }
+                            } else {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
             }

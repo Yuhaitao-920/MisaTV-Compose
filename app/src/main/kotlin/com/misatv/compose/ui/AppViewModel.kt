@@ -37,6 +37,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var home: HomeResult by mutableStateOf(DemoCatalog.home("推荐"))
     var homeLoading: Boolean by mutableStateOf(false)
     var homeError: String? by mutableStateOf(null)
+
+    // 沉浸式首页「分类货架」：按上游 immersive_home_page.dart 的 _loadCategoryShelves，
+    // 取前 2 个分类各拉一页，拼成横向货架（加载完成后追加到沉浸式首页）。
+    data class CategoryShelf(val title: String, val items: List<Vod>)
+    var categoryShelves: List<CategoryShelf> by mutableStateOf(emptyList())
+
+    /** 加载前 N 个分类的内容货架（仅沉浸式首页调用；失败静默跳过，不影响主货架）。 */
+    fun loadCategoryShelves(limit: Int = 2) = viewModelScope.launch {
+        val s = site ?: return@launch
+        val classes = home.categories.filter { it.id.isNotBlank() && it.name.isNotBlank() }.take(limit)
+        val built = mutableListOf<CategoryShelf>()
+        for (cls in classes) {
+            runCatching { repo.home(s, cls.id, 1) }
+                .onSuccess { if (it.items.isNotEmpty()) built += CategoryShelf(cls.name, it.items.take(20)) }
+        }
+        categoryShelves = built
+    }
     /** 加固壳 JAR 初始化期间为 true：此时壳会弹本地代理提示，隐藏状态栏避免重叠。 */
     var spiderBusy: Boolean by mutableStateOf(false)
 

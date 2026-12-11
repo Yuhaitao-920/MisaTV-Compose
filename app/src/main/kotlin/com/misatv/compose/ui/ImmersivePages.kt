@@ -20,12 +20,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -42,11 +45,13 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.Widgets
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -70,6 +75,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -204,37 +210,61 @@ fun ImmersiveHomePage(vm: AppViewModel) {
     val actions = LocalAppActions.current
     val sites by vm.repo.sites.collectAsState()
     val continueHistory by vm.repo.history.collectAsState()
-    val hero = vm.home.items.firstOrNull()
+    // 上游 _load()：items.take(6) 作为 Hero 轮播，items.take(24) 作为「当前源 · 热门」货架。
+    val heroItems = remember(vm.home.items) { vm.home.items.take(6) }
+    var showSitePicker by remember { mutableStateOf(false) }
+
+    // 上游 _loadCategoryShelves()：首屏加载前 2 个分类的独立货架。
+    LaunchedEffect(vm.site?.key, vm.home.items) {
+        if (vm.home.items.isNotEmpty()) vm.loadCategoryShelves(2)
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF0B0F0A))) {
-        val heroHeight = (maxHeight * 0.5f).coerceIn(340.dp, 620.dp)
+        val heroHeight = (maxHeight * 0.68f).coerceIn(340.dp, 720.dp)
         LazyColumn(Modifier.fillMaxSize()) {
-            // Hero
+            // Hero 轮播：对齐上游 ImmersiveHero(items: 前6条)。
             item {
-                if (hero != null) {
-                    ImmersiveHero(
-                        vod = hero,
+                if (heroItems.isNotEmpty()) {
+                    ImmersiveHeroCarousel(
+                        vods = heroItems,
                         height = heroHeight,
-                        subtitle = if (sites.isEmpty()) "导入订阅后开始浏览" else "${sites.size} 个可用站点 · ${hero.type}",
-                        onOpen = { actions.openDetail(hero) },
+                        siteName = vm.site?.displayName ?: "",
+                        onOpen = { actions.openDetail(it) },
+                        onSearch = { vm.requestSearch(it); actions.go("search") },
                     )
                 } else {
                     Box(Modifier.fillMaxWidth().height(heroHeight).padding(gutter),
                         contentAlignment = Alignment.CenterStart) {
-                        Text("当前源没有内容", color = Color.White.copy(alpha = 0.7f), fontSize = 24.sp)
+                        Text(if (sites.isEmpty()) "先在设置里导入订阅" else "当前源没有内容，可切换其它源或到搜索页检索",
+                            color = Color.White.copy(alpha = 0.7f), fontSize = 20.sp)
                     }
                 }
             }
-            // 精选片库标题栏
+            // 继续观看（宽卡货架）——上游插在 Hero 正下方。
+            if (continueHistory.isNotEmpty()) {
+                item {
+                    ImmersiveShelf(title = "继续观看", trailing = "断点续播") {
+                        continueHistory.take(8).forEach { h ->
+                            WideCard(title = h.vod.name, subtitle = h.vod.episodes.getOrNull(h.episodeIndex)?.name ?: "正片",
+                                badge = "继续观看", progress = if (h.duration > 0) h.position.toFloat() / h.duration else 0f,
+                                onClick = { actions.openPlayer(h.vod, h.vod.episodes.getOrNull(h.episodeIndex)) })
+                        }
+                    }
+                }
+                item { Spacer(Modifier.height(16.dp)) }
+            }
+            // 精选片库行：对齐上游「精选片库 + 仓库 + 当前源 + 共N部 + 刷新」。
             item {
-                Row(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 8.dp),
+                Row(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("精选片库", color = Color.White.copy(alpha = 0.44f), fontSize = 12.sp, letterSpacing = 1.4.sp)
                     Spacer(Modifier.width(10.dp))
-                    Text("仓库", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("仓库", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { actions.go("subscription") })
                     Spacer(Modifier.width(6.dp))
                     Text(vm.site?.displayName ?: "选择源", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).clickable { showSitePicker = true })
                     if (vm.home.items.isNotEmpty()) Text("共 ${vm.home.items.size} 部", color = Color.White.copy(alpha = 0.42f), fontSize = 11.sp)
                     IconButton(onClick = { vm.loadHome(force = true) }) { Icon(Icons.Filled.Refresh, "刷新", tint = Color.White.copy(alpha = 0.52f)) }
                 }
@@ -266,80 +296,134 @@ fun ImmersiveHomePage(vm: AppViewModel) {
                     }
                 }
             }
-            // 继续观看（宽卡货架）
-            if (continueHistory.isNotEmpty()) {
-                item {
-                    ImmersiveShelf(title = "继续观看", trailing = "断点续播") {
-                        continueHistory.take(8).forEach { h ->
-                            WideCard(title = h.vod.name, subtitle = h.vod.episodes.getOrNull(h.episodeIndex)?.name ?: "正片",
-                                badge = "继续观看", progress = if (h.duration > 0) h.position.toFloat() / h.duration else 0f,
-                                onClick = { actions.openPlayer(h.vod, h.vod.episodes.getOrNull(h.episodeIndex)) })
-                        }
-                    }
-                }
-            }
-            // 主海报货架
+            // 当前源 · 热门（对齐上游 items.take(24)）
             item {
-                ImmersiveShelf(title = when (vm.category) { "推荐" -> "为你推荐"; else -> vm.category }) {
-                    vm.home.items.forEach { vod ->
+                ImmersiveShelf(title = "当前源 · 热门") {
+                    vm.home.items.take(24).forEach { vod ->
                         PosterShelfCard(vod = vod, onClick = { actions.openDetail(vod) })
                     }
                 }
             }
-            // 第二排：反向顺序作为"更多"
-            item {
-                ImmersiveShelf(title = "更多精彩") {
-                    vm.home.items.reversed().forEach { vod ->
-                        PosterShelfCard(vod = vod, onClick = { actions.openDetail(vod) })
-                    }
+            // 分类货架（上游 _loadCategoryShelves）
+            items(vm.categoryShelves) { shelf ->
+                ImmersiveShelf(title = shelf.title) {
+                    shelf.items.forEach { vod -> PosterShelfCard(vod = vod, onClick = { actions.openDetail(vod) }) }
                 }
             }
             item { Spacer(Modifier.height(40.dp)) }
         }
     }
+
+    if (showSitePicker) {
+        AlertDialog(
+            onDismissRequest = { showSitePicker = false },
+            title = { Text("切换源（${sites.size} 个）") },
+            text = {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                    items(sites) { s ->
+                        Text(s.displayName, color = Color.White, fontSize = 14.sp,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                vm.switchSite(s); showSitePicker = false
+                            }.padding(14.dp))
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSitePicker = false }) { Text("关闭") } },
+        )
+    }
 }
 
-/** Hero 主推位：背景大图 + 底部渐变 + 标题 + 简介 + 播放按钮。 */
+/**
+ * Hero 主推轮播：对齐上游 ImmersiveHero(items:)——前 6 条自动轮播，
+ * 背景大图 + 底部渐变 + 标题/副标题 + 主按钮（查看详情）+ 次按钮（全源搜索）+ 页码圆点。
+ */
 @Composable
-private fun ImmersiveHero(vod: Vod, height: androidx.compose.ui.unit.Dp, subtitle: String, onOpen: () -> Unit) {
-    val gradientColors = listOf(Color(0xFF2E5038), Color(0xFF171420))
+private fun ImmersiveHeroCarousel(
+    vods: List<Vod>,
+    height: androidx.compose.ui.unit.Dp,
+    siteName: String,
+    onOpen: (Vod) -> Unit,
+    onSearch: (String) -> Unit,
+) {
+    val pagerState = rememberPagerState(pageCount = { vods.size })
+    // 上游：大屏保留缓慢轮播，焦点/鼠标进入主按钮时暂停（这里用用户交互即停）。
+    LaunchedEffect(pagerState.currentPage) {
+        kotlinx.coroutines.delay(8000)
+        if (!pagerState.isScrollInProgress) {
+            pagerState.animateScrollToPage((pagerState.currentPage + 1) % vods.size)
+        }
+    }
     Box(Modifier.fillMaxWidth().height(height).padding(horizontal = gutter, vertical = 16.dp)) {
-        Box(
-            Modifier.fillMaxSize().clip(RoundedCornerShape(28.dp)).clickable { onOpen() },
-            contentAlignment = Alignment.BottomStart,
-        ) {
-            if (vod.pic.isNotBlank()) {
-                AsyncImage(vod.pic, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            } else {
-                Box(Modifier.fillMaxSize().background(Brush.linearGradient(gradientColors)))
-            }
-            Box(Modifier.fillMaxSize().background(
-                Brush.verticalGradient(listOf(Color.Transparent, Color(0x99000000), Color(0xEE000000))),
-            ))
-            Column(Modifier.padding(32.dp)) {
-                Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(8.dp)) {
-                    Text("主推", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+        HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
+            val vod = vods[page]
+            val gradientColors = listOf(Color(0xFF2E5038), Color(0xFF171420))
+            Box(
+                Modifier.fillMaxSize().clip(RoundedCornerShape(28.dp)).clickable { onOpen(vod) },
+                contentAlignment = Alignment.BottomStart,
+            ) {
+                if (vod.pic.isNotBlank()) {
+                    val ctx = LocalContext.current
+                    val model = remember(vod.pic) {
+                        val url = com.misatv.compose.spider.ImageRelay.wrap(vod.pic)
+                        if (url != vod.pic) coil.request.ImageRequest.Builder(ctx).data(url)
+                            .addHeader("Referer", "https://www.douban.com/").build() else vod.pic
+                    }
+                    AsyncImage(model, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                } else {
+                    Box(Modifier.fillMaxSize().background(Brush.linearGradient(gradientColors)))
                 }
-                Spacer(Modifier.height(12.dp))
-                Text(vod.name, color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.ExtraBold,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(8.dp))
-                Text(subtitle, color = Color.White.copy(alpha = 0.72f), fontSize = 14.sp, maxLines = 1)
-                Spacer(Modifier.height(8.dp))
-                Text(vod.description, color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp, maxLines = 2,
-                    overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(16.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.clickable { onOpen() }) {
-                        Row(Modifier.padding(horizontal = 24.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.PlayArrow, null, tint = Color.Black, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("立即播放", color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Box(Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(listOf(Color.Transparent, Color(0x99000000), Color(0xEE000000))),
+                ))
+                Column(Modifier.padding(32.dp)) {
+                    Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(8.dp)) {
+                        Text("主推", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text(vod.name, color = Color.White, fontSize = 36.sp, fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(8.dp))
+                    val subtitle = listOf(vod.type, siteName).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                    Text(subtitle, color = Color.White.copy(alpha = 0.72f), fontSize = 14.sp, maxLines = 1)
+                    if (vod.description.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(vod.description, color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis)
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.clickable { onOpen(vod) }) {
+                            Row(Modifier.padding(horizontal = 24.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.PlayArrow, null, tint = Color.Black, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("查看详情", color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Surface(color = Color.White.copy(alpha = 0.16f), shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.clickable { onSearch(vod.name) }) {
+                            Row(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Search, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("全源搜索", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
+            }
+        }
+        // 页码圆点
+        Row(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            repeat(vods.size) { idx ->
+                Surface(
+                    color = if (idx == pagerState.currentPage) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.35f),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.size(if (idx == pagerState.currentPage) 18.dp else 6.dp, 6.dp),
+                ) {}
             }
         }
     }

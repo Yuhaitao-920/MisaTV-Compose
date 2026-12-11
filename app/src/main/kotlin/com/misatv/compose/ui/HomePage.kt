@@ -70,6 +70,16 @@ import androidx.compose.ui.unit.sp
 import com.misatv.compose.data.SiteConfig
 import com.misatv.compose.data.Vod
 
+/** 上游 _Header 台词行用的内置影视台词（离线，点击可全源搜索对应片名）。 */
+private val quoteLines = listOf(
+    "人生若只如初见，何事秋风悲画扇",
+    "有些鸟儿是关不住的，因为它们的羽毛太鲜亮了",
+    "希望是美好的，也许是世间最美好的东西",
+    "生活就像一盒巧克力，你永远不知道下一颗是什么味道",
+    "为了记忆，我们才会去寻找那些散落的片段",
+    "愿你出走半生，归来仍是少年",
+)
+
 /**
  * 首页：1:1 对应上游 home_page.dart 的常规（非沉浸）布局。
  * Header（品牌/台词/站点胶囊/站点搜索）→ 分类条 → 自适应海报网格 → 页码条。
@@ -115,15 +125,51 @@ fun HomePage(vm: AppViewModel) {
                         actionsRef.go("search")
                     }
                 },
+                onQuoteSearch = { keyword ->
+                    if (keyword.isNotBlank()) {
+                        // 上游：点头像旁的影视台词 = 全源搜索（不锁定站点）。
+                        vm.requestSearch(keyword)
+                        actionsRef.go("search")
+                    }
+                },
             )
         }
         item { CategoryBar(vm, hasFilters = vm.home.filters.isNotEmpty(), onFilter = { showFilter = true }) }
         when {
             vm.homeLoading -> item {
-                Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(10.dp))
-                    Text("正在加载「${vm.site?.displayName ?: "演示数据"}」…", style = MaterialTheme.typography.bodySmall)
+                // 上游 _LoadingBanner + _SkeletonGrid：加载横幅 + 骨架卡片墙。
+                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text("正在加载「${vm.site?.displayName ?: "演示数据"}」…", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                val shell = vm.site?.api?.startsWith("csp_") == true
+                                Text(
+                                    if (shell) "加固壳站点首次解包约需 15 秒，请稍候…" else "正在获取站点内容…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        repeat(3) {
+                            Column(Modifier.weight(1f)) {
+                                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                    modifier = Modifier.fillMaxWidth().aspectRatio(0.68f)) {}
+                            }
+                        }
+                    }
                 }
             }
             vm.homeError != null -> item {
@@ -382,15 +428,51 @@ private fun HomeHeader(
     onImport: () -> Unit,
     onPickSite: () -> Unit,
     onSubmitSearch: (String) -> Unit,
+    onQuoteSearch: (String) -> Unit,
 ) {
     val site = vm.site
     var searchExpanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
+    val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720
     LaunchedEffect(searchExpanded) {
         if (searchExpanded) runCatching { focusRequester.requestFocus() }
     }
     Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp, top = 4.dp, bottom = 8.dp)) {
+        // 上游 _Header 台词行：应用图标 + 影视台词（点击全源搜索）+ 档案名 + 导入。
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(Modifier.fillMaxSize(), Alignment.Center) {
+                    Icon(Icons.Default.Language, "MisaTV", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                val quote = quoteLines[vm.home.items.size % quoteLines.size]
+                Text(
+                    quote,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable { if (quote.isNotBlank()) onQuoteSearch(quote) },
+                )
+                Text(
+                    "本地优先 · 无账号 · 无遥测",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                )
+            }
+            IconButton(onClick = onImport) {
+                Icon(Icons.Default.AddCircleOutline, "导入配置", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f), modifier = Modifier.size(21.dp))
+            }
+        }
+        Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             // 站点胶囊：浅绿底、圆角 999、左侧 dns 图标、右侧上下箭头。
             Surface(
@@ -419,24 +501,36 @@ private fun HomeHeader(
                 modifier = Modifier.weight(1f),
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            // 放大镜 → 内联展开搜索框；展开后变关闭（X）。
-            IconButton(onClick = {
-                searchExpanded = !searchExpanded
-                if (!searchExpanded) query = ""
-            }) {
-                Icon(
-                    if (searchExpanded) Icons.Default.Close else Icons.Default.Search,
-                    if (searchExpanded) "关闭搜索" else "搜索",
-                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
-                    modifier = Modifier.size(21.dp),
+            // 上游：宽屏站点行右侧直接放常驻「仅搜索当前站点」输入框；窄屏收成图标点击展开。
+            if (wide) {
+                Spacer(Modifier.width(12.dp))
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("搜索「${site?.displayName ?: "当前站点"}」", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(999.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onSubmitSearch(query) }),
+                    modifier = Modifier.width(280.dp).focusRequester(focusRequester),
                 )
-            }
-            IconButton(onClick = onImport) {
-                Icon(Icons.Default.AddCircleOutline, "导入配置", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f), modifier = Modifier.size(21.dp))
+            } else {
+                IconButton(onClick = {
+                    searchExpanded = !searchExpanded
+                    if (!searchExpanded) query = ""
+                }) {
+                    Icon(
+                        if (searchExpanded) Icons.Default.Close else Icons.Default.Search,
+                        if (searchExpanded) "关闭搜索" else "搜索",
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
             }
         }
-        // 内联搜索框：绿色描边胶囊 + 放大镜 + 占位「搜索「站点名」」，回车即搜。
-        if (searchExpanded) {
+        // 窄屏内联搜索框：绿色描边胶囊 + 放大镜 + 占位「搜索「站点名」」，回车即搜。
+        if (!wide && searchExpanded) {
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = query,

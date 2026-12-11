@@ -78,7 +78,12 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- **v84（最新）搜索结果页 1:1 复刻上游沉浸式搜索页**（`immersive`/`search_page.dart`）：用户给两张截图要求「主页搜索像图一、搜索页搜索像图二，1:1，以后都按上游源码改」。
+- **最新 v85（构建中）两个首页 1:1 + 搜索页 3 个一排横滑**：用户要求「首页1:1按上游复制（常规+沉浸两个都要），搜索页排列3排（3个一排横滑）」。无截图，按上游源码逐项对齐：
+  - **常规首页**（`HomePage.kt`）：①补上游 `_Header` 台词行（应用图标 + 内置影视台词轮换，点击全源搜索 + 「本地优先·无账号·无遥测」+ 导入按钮移到台词行尾）；②宽屏(≥720dp)站点行右侧直接放 280dp 常驻「仅搜索当前站点」输入框，窄屏仍是图标点击展开；③加载态改为上游 `_LoadingBanner`（横幅 + 加固壳 15 秒提示）+ 3 列骨架卡片墙。
+  - **沉浸式首页**（`ImmersivePages.kt`）：①Hero 改多图轮播 `ImmersiveHeroCarousel`（前 6 条 HorizontalPager 自动轮播 8s + 页码圆点 + 查看详情/全源搜索双按钮 + 豆瓣图 Referer）；②Hero 高度 0.5→0.68 屏高；③「继续观看」宽卡移到 Hero 正下方；④精选片库行对齐（仓库→订阅页、当前源可点切源、共 N 部、刷新）；⑤删掉假的「更多精彩」反向货架，改为上游口径的「当前源·热门」(items.take(24)) + 分类货架。新增 `vm.loadCategoryShelves(2)`（`AppViewModel.kt`）异步拉前 2 个分类。
+  - **搜索页**（`SearchPage.kt`）：结果从 `GridCells.Adaptive(188dp)` 网格改为 `HorizontalPager` 每页 3 张海报横滑（+ 页码指示），骨架屏同步 3 个一排。
+  - 依赖：Compose BOM 2024.12.01 自带 `androidx.compose.foundation.pager`，无需新增 gradle 依赖。
+- **v84 搜索结果页 1:1 复刻上游沉浸式搜索页**（`immersive`/`search_page.dart`）：用户给两张截图要求「主页搜索像图一、搜索页搜索像图二，1:1，以后都按上游源码改」。
   - **数据层**（`Data.kt`/`Repository.kt`）：Vod 增 `sourceName`/`sameFromOther`（带默认值，兼容旧序列化缓存）；新增 `SearchSourceStat` + `SearchProgress`（逐源命中统计 + sourceItems）；`Repository.search()` 增 `onProgress` 回调，逐源 emit 进度（done/total/hits/errors/timedOut/finished/perSource/sourceItems），合并时统计每条结果的命中源数→「另有 N 个源」。
   - **VM**（`AppViewModel.kt`）：新增 `searchProgress`/`pinnedSiteKey`/`filterSourceKey`/`visibleSearchResults`；`requestSearch(query, siteKey)` 支持锁定站点；`clearPinnedSite()`；search 接收 onProgress。
   - **UI**（`SearchPage.kt`）：1:1 复刻——顶部 `搜索` + `同时搜索 N 个站点`/`仅搜索 X`；搜索框（无独立搜索按钮、回车提交）；pinned 图钉行；**结果统计卡片**（✓/转圈 + 找到 N 条结果 + M 个源命中 + 源标签横向滚动筛选 + 「只显示有结果的源…」提示）；结果网格卡片带站点角标 + 「另有 N 个源」；骨架屏/空态。
