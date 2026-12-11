@@ -35,6 +35,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var category: String by mutableStateOf("推荐")
     var page: Int by mutableStateOf(1)
     var home: HomeResult by mutableStateOf(DemoCatalog.home("推荐"))
+
+    /**
+     * v102：分类条是「站点级元数据」，不是某个分类的内容。categoryContent 响应只含
+     * 视频列表、不含 class 字段（花卷实测），若用它覆盖 home 会把分类条清空成只剩"推荐"。
+     * 按站点记住最近一次非空分类，空结果时用缓存兜底——对齐上游 homeContent 的分类持久性。
+     */
+    private val categoryMemory = mutableMapOf<String, List<Category>>()
+    private fun withRememberedCategories(key: String?, fresh: HomeResult): HomeResult {
+        if (fresh.categories.isNotEmpty()) {
+            if (key != null) categoryMemory[key] = fresh.categories
+            return fresh
+        }
+        val remembered = categoryMemory[key].orEmpty().ifEmpty { home.categories }
+        return if (remembered.isEmpty()) fresh else fresh.copy(categories = remembered)
+    }
+
     var homeLoading: Boolean by mutableStateOf(false)
     /** v98 对齐上游 _revalidating：缓存命中后后台刷新时显示缓存内容 + 小转圈，不显示骨架屏。 */
     var homeRevalidating: Boolean by mutableStateOf(false)
@@ -422,7 +438,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val cached = repo.cachedHome(site?.key, category, page)
         if (!force && cached != null) {
             // 非强制刷新命中缓存：直接秒显，不再打网络。过期缓存在 cachedHome 里已过滤。
-            home = cached
+            home = withRememberedCategories(site?.key, cached)
             homeError = null
             homeLoading = false
             homeRevalidating = false
@@ -430,7 +446,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         // force（如 prepare 完成后刷新）或缓存未命中：先显示缓存占位，再后台取最新，避免白屏等待。
         if (cached != null) {
-            home = cached
+            home = withRememberedCategories(site?.key, cached)
             homeError = null
         }
         // shellPending 且有缓存：不发起会阻塞 16 秒解包的 home() 调用，只显示缓存。
@@ -448,14 +464,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             homeError = null
         }
         runCatching { repo.home(site, category, page) }
-            .onSuccess {
-                home = it
-                repo.cacheHome(site?.key, category, page, it)
+            .onSuccess { fresh ->
+                // v102：切分类/翻页时 categoryContent 无 class 字段，fresh.categories 为空，
+                // 用按站点记住的分类兜底，避免分类条被清空成只剩"推荐"。
+                val merged = withRememberedCategories(site?.key, fresh)
+                home = merged
+                repo.cacheHome(site?.key, category, page, merged)
             }
             .onFailure { error ->
                 // 网络失败时回退到缓存，不让用户对着空白页。
                 cached?.let {
-                    home = it
+                    home = withRememberedCategories(site?.key, it)
                     homeError = null
                 } ?: run { homeError = error.message ?: "加载失败" }
             }
