@@ -84,6 +84,10 @@ class MisaApplication : Application(), ImageLoaderFactory {
         return ImageLoader.Builder(this)
             .okHttpClient(client)
             .diskCache { imageDiskCache }
+            // v102：部分图床返回 Cache-Control: no-store/short max-age，Coil 默认尊重它→
+            // 磁盘缓存形同虚设、每次冷启动重新回源（花卷海报灰块慢）。禁用后强制复用磁盘缓存，
+            // 对齐上游 local_relay「重启图片秒显」。
+            .respectCacheHeaders(false)
             .build()
     }
 }
