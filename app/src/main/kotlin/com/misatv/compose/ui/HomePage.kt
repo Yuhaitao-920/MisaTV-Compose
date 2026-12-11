@@ -1,5 +1,10 @@
 package com.misatv.compose.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -61,25 +66,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.misatv.compose.data.SiteConfig
 import com.misatv.compose.data.Vod
-
-/** 上游 _Header 台词行用的内置影视台词（离线，点击可全源搜索对应片名）。 */
-private val quoteLines = listOf(
-    "人生若只如初见，何事秋风悲画扇",
-    "有些鸟儿是关不住的，因为它们的羽毛太鲜亮了",
-    "希望是美好的，也许是世间最美好的东西",
-    "生活就像一盒巧克力，你永远不知道下一颗是什么味道",
-    "为了记忆，我们才会去寻找那些散落的片段",
-    "愿你出走半生，归来仍是少年",
-)
+import com.misatv.compose.spider.MovieQuote
+import com.misatv.compose.spider.QuoteService
+import kotlinx.coroutines.delay
+import kotlin.random.Random
 
 /**
  * 首页：1:1 对应上游 home_page.dart 的常规（非沉浸）布局。
@@ -93,6 +95,29 @@ fun HomePage(vm: AppViewModel) {
     var showFilter by remember { mutableStateOf(false) }
     var selectedFilters by remember { mutableStateOf(emptyMap<String, String>()) }
     var showSitePicker by remember { mutableStateOf(false) }
+
+    // 上游 _Header 影视台词：先用缓存/内置顶上，异步刷新在线台词库，30s 随机轮换。
+    val context = LocalContext.current
+    var quotes by remember { mutableStateOf<List<MovieQuote>>(emptyList()) }
+    var quoteIndex by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        val cached = withContext(Dispatchers.IO) { QuoteService.cachedPool(context) }
+        quotes = cached
+        quoteIndex = Random.nextInt(cached.size)
+        val online = withContext(Dispatchers.IO) { QuoteService.load(context) }
+        if (online.isNotEmpty()) {
+            quotes = online
+            quoteIndex = Random.nextInt(online.size)
+        }
+        while (true) {
+            delay(30_000)
+            if (quotes.size >= 2) {
+                var next = Random.nextInt(quotes.size)
+                if (next == quoteIndex) next = (next + 1) % quotes.size
+                quoteIndex = next
+            }
+        }
+    }
 
     LaunchedEffect(vm.site?.key, vm.category, vm.page) { vm.loadHome() }
 
@@ -117,6 +142,7 @@ fun HomePage(vm: AppViewModel) {
         item {
             HomeHeader(
                 vm, sites.size, spider.status,
+                quote = quotes.getOrNull(quoteIndex),
                 onImport = { actionsRef.go("subscription") },
                 onPickSite = { showSitePicker = true },
                 onSubmitSearch = { query ->
@@ -426,6 +452,7 @@ private fun HomeHeader(
     vm: AppViewModel,
     siteCount: Int,
     spiderStatus: String,
+    quote: MovieQuote?,
     onImport: () -> Unit,
     onPickSite: () -> Unit,
     onSubmitSearch: (String) -> Unit,
@@ -453,16 +480,28 @@ private fun HomeHeader(
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                val quote = quoteLines[vm.home.items.size % quoteLines.size]
-                Text(
-                    quote,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable { if (quote.isNotBlank()) onQuoteSearch(quote) },
-                )
+                // 上游 AnimatedSwitcher：台词轮换时 350ms 淡入淡出，点击用 searchKeyword 全源搜索。
+                AnimatedContent(
+                    targetState = quote?.display.orEmpty(),
+                    transitionSpec = {
+                        fadeIn(tween(350)) togetherWith fadeOut(tween(350))
+                    },
+                    label = "movieQuote",
+                ) { display ->
+                    Text(
+                        display.ifBlank { "本地优先 · 无账号 · 无遥测" },
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable {
+                            quote?.searchKeyword?.let { keyword ->
+                                if (keyword.isNotBlank()) onQuoteSearch(keyword)
+                            }
+                        },
+                    )
+                }
                 Text(
                     "本地优先 · 无账号 · 无遥测",
                     fontSize = 11.sp,

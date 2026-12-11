@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,8 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,6 +56,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.ceil
 import coil.compose.AsyncImage
 import com.misatv.compose.data.SearchSourceStat
 import com.misatv.compose.data.Vod
@@ -207,59 +210,18 @@ fun SearchPage(vm: AppViewModel) {
             }
         }
 
-        // ── 结果：3 个一排横滑货架（每页 3 张海报，左右滑动翻页 + 页码指示）──
+        // ── 结果：1:1 上游 SliverGridDelegateWithMaxCrossAxisExtent(188, mainAxisExtent 292) ──
+        // 竖屏约 2 列（截图口径），宽屏按 188dp 自动增列；整块网格随页面滚动。
         if (vm.searchLoading && vm.searchResults.isEmpty()) {
             item {
-                val skeletonPager = rememberPagerState(pageCount = { 3 })
-                HorizontalPager(
-                    state = skeletonPager,
-                    modifier = Modifier.fillMaxWidth().height(360.dp),
-                ) { _ ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        repeat(3) {
-                            Column(Modifier.weight(1f)) {
-                                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), modifier = Modifier.fillMaxWidth().aspectRatio(0.68f)) {}
-                                Spacer(Modifier.height(10.dp))
-                                Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), modifier = Modifier.height(12.dp).width(100.dp)) {}
-                            }
-                        }
-                    }
-                }
+                SearchResultGrid(count = 8, skeleton = true) { _, _ -> }
             }
         } else if (vm.visibleSearchResults.isNotEmpty()) {
             item {
                 val list = vm.visibleSearchResults
-                val perPage = 3
-                val pages = (list.size + perPage - 1) / perPage
-                val pagerState = rememberPagerState(pageCount = { pages })
-                Text(
-                    "第 ${pagerState.currentPage + 1} / $pages 页 · 左右滑动查看更多",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
-                )
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier.fillMaxWidth().height(360.dp),
-                ) { page ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        for (idx in 0 until perPage) {
-                            val pos = page * perPage + idx
-                            if (pos < list.size) {
-                                Box(Modifier.weight(1f)) {
-                                    SearchPosterCard(vod = list[pos], onClick = { actions.openDetail(list[pos]) })
-                                }
-                            } else {
-                                Spacer(Modifier.weight(1f))
-                            }
-                        }
-                    }
+                SearchResultGrid(count = list.size, skeleton = false) { index, _ ->
+                    val vod = list[index]
+                    SearchPosterCard(vod = vod, onClick = { actions.openDetail(vod) })
                 }
             }
         } else if (!vm.searchLoading) {
@@ -270,6 +232,57 @@ fun SearchPage(vm: AppViewModel) {
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                     )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 结果网格：对齐上游 `SliverGridDelegateWithMaxCrossAxisExtent(
+ * maxCrossAxisExtent=188, mainAxisExtent=292, crossAxisSpacing=14, mainAxisSpacing=18)`。
+ * 手机竖屏可用宽约 324dp → ceil(324/188)=2 列，与截图一致；宽屏按 188dp 自动增列。
+ */
+@Composable
+private fun SearchResultGrid(
+    count: Int,
+    skeleton: Boolean,
+    content: @Composable (index: Int, cols: Int) -> Unit,
+) {
+    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+    val narrow = cfg.screenWidthDp < 720
+    val gridPadding = if (narrow) 18 else 28
+    val availW = cfg.screenWidthDp - gridPadding * 2
+    // Flutter: crossAxisCount = ceil(width / maxCrossAxisExtent)
+    val cols = maxOf(1, ceil(availW / 188f).toInt())
+    val rows = (count + cols - 1) / cols
+    val gridH = (rows * 292 + maxOf(0, rows - 1) * 18 + 8).dp
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(cols),
+        modifier = Modifier.fillMaxWidth().height(gridH),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = PaddingValues(horizontal = gridPadding.dp, vertical = 4.dp),
+        userScrollEnabled = false,
+    ) {
+        gridItems(count) { index ->
+            if (skeleton) {
+                Column(Modifier.fillMaxWidth().height(292.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth().height(250.dp),
+                    ) {}
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.height(12.dp).width(100.dp),
+                    ) {}
+                }
+            } else {
+                Box(Modifier.fillMaxWidth().height(292.dp)) {
+                    content(index, cols)
                 }
             }
         }
@@ -392,8 +405,8 @@ private fun SearchPosterCard(vod: Vod, onClick: () -> Unit) {
                 .addHeader("Referer", "https://www.douban.com/").build()
         } else vod.pic
     }
-    Column(Modifier.fillMaxWidth().clickable { onClick() }) {
-        Box(Modifier.fillMaxWidth().aspectRatio(0.68f).clip(RoundedCornerShape(16.dp))) {
+    Column(Modifier.fillMaxWidth().fillMaxHeight().clickable { onClick() }) {
+        Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp))) {
             if (vod.pic.isNotBlank() && !failed) {
                 AsyncImage(model = model, contentDescription = vod.name, contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(), onError = { failed = true })
@@ -408,19 +421,13 @@ private fun SearchPosterCard(vod: Vod, onClick: () -> Unit) {
                     listOf(Color.Black.copy(alpha = 0.45f), Color.Transparent)
                 )
             ))
+            // 上游 PosterCard(showSource=true)：站点名白色胶囊在右上；site displayName 自带 💕。
             val sourceLabel = vod.sourceName.ifBlank { vod.siteKey }
             if (sourceLabel.isNotBlank()) {
-                Surface(shape = RoundedCornerShape(8.dp), color = Color.White.copy(alpha = 0.92f),
-                    modifier = Modifier.padding(8.dp).align(Alignment.TopStart)) {
-                    Text("💕 $sourceLabel 💕", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF222222),
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
-                }
-            }
-            if (vod.sameFromOther > 0) {
-                Surface(shape = RoundedCornerShape(8.dp), color = Color.Black.copy(alpha = 0.55f),
+                Surface(shape = RoundedCornerShape(8.dp), color = Color.White.copy(alpha = 0.86f),
                     modifier = Modifier.padding(8.dp).align(Alignment.TopEnd)) {
-                    Text("另有 ${vod.sameFromOther} 个源", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
+                    Text(sourceLabel, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF222222),
+                        maxLines = 1, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
                 }
             }
             if (vod.remarks.isNotBlank()) {
