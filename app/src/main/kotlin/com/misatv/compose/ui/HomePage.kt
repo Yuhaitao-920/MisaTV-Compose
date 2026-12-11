@@ -162,7 +162,55 @@ fun HomePage(vm: AppViewModel) {
             )
         }
         item { CategoryBar(vm, hasFilters = vm.home.filters.isNotEmpty(), onFilter = { showFilter = true }) }
+        // v98 对齐上游 _revalidating：缓存命中后台刷新时，首页内容照常显示，只在顶部加一个小转圈提示。
+        // 骨架屏（_LoadingBanner + _SkeletonGrid）只在完全没有缓存的首帧显示。
+        if (vm.homeRevalidating) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("正在后台更新…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                }
+            }
+        }
         when {
+            // 关键：有内容优先显示内容，骨架屏不能盖住已秒显的缓存（否则用户误以为"启动很慢"）。
+            vm.home.items.isNotEmpty() -> {
+                item {
+                    // 动态高度：按屏幕宽度估算列数，避免固定 2000dp 在手机上留大片空白
+                    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+                    val narrow = cfg.screenWidthDp < 720
+                    val gridPadding = if (narrow) 20 else 28
+                    val availW = cfg.screenWidthDp - gridPadding * 2
+                    // 手机竖屏至少 3 列（对齐上游）；宽屏按 188dp 自适应。
+                    val cols = if (narrow) maxOf(3, (availW + 14) / 202) else maxOf(1, (availW + 14) / 202)
+                    val cardWidth = (availW - 14f * (cols - 1)) / cols
+                    val rows = (vm.home.items.size + cols - 1) / cols
+                    val cardH = cardWidth / 0.68f + 34f
+                    val gridH = (rows * cardH + 16).dp
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(cols),
+                        modifier = Modifier.fillMaxWidth().height(gridH),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                        contentPadding = PaddingValues(horizontal = gridPadding.dp, vertical = 4.dp),
+                        userScrollEnabled = false,
+                    ) {
+                        gridItems(vm.home.items) { vod ->
+                            PosterCard(
+                                vod = vod,
+                                modifier = Modifier.fillMaxWidth(),
+                                badge = if (vod.type == "分类") "分类" else null,
+                                onClick = { actions.openDetail(vod) },
+                            )
+                        }
+                    }
+                }
+                item { PageBar(vm) }
+            }
             vm.homeLoading -> item {
                 // 上游 _LoadingBanner + _SkeletonGrid：加载横幅 + 骨架卡片墙。
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
@@ -215,39 +263,6 @@ fun HomePage(vm: AppViewModel) {
             }
             vm.home.items.isEmpty() -> item {
                 EmptyState(Icons.Default.Search, "这个站点暂时没有内容", "换一个站点或分类看看，或导入你自己的 TVBox 订阅。", "导入订阅") { actions.go("subscription") }
-            }
-            else -> {
-                item {
-                    // 动态高度：按屏幕宽度估算列数，避免固定 2000dp 在手机上留大片空白
-                    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
-                    val narrow = cfg.screenWidthDp < 720
-                    val gridPadding = if (narrow) 20 else 28
-                    val availW = cfg.screenWidthDp - gridPadding * 2
-                    // 手机竖屏至少 3 列（对齐上游）；宽屏按 188dp 自适应。
-                    val cols = if (narrow) maxOf(3, (availW + 14) / 202) else maxOf(1, (availW + 14) / 202)
-                    val cardWidth = (availW - 14f * (cols - 1)) / cols
-                    val rows = (vm.home.items.size + cols - 1) / cols
-                    val cardH = cardWidth / 0.68f + 34f
-                    val gridH = (rows * cardH + 16).dp
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(cols),
-                        modifier = Modifier.fillMaxWidth().height(gridH),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(18.dp),
-                        contentPadding = PaddingValues(horizontal = gridPadding.dp, vertical = 4.dp),
-                        userScrollEnabled = false,
-                    ) {
-                        gridItems(vm.home.items) { vod ->
-                            PosterCard(
-                                vod = vod,
-                                modifier = Modifier.fillMaxWidth(),
-                                badge = if (vod.type == "分类") "分类" else null,
-                                onClick = { actions.openDetail(vod) },
-                            )
-                        }
-                    }
-                }
-                item { PageBar(vm) }
             }
         }
         item { Spacer(Modifier.height(56.dp)) }
