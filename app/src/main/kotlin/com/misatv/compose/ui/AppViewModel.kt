@@ -318,8 +318,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 spiderBusy = true
                 runCatching { repo.ensureSpider() }
                 spiderBusy = false
-                // JAR 就绪后静默刷新首页（此时 shellPending 已解除）。
-                loadHome(force = true)
+                // v100：JAR 就绪后静默刷新（此时 shellPending 已解除）。缓存已秒显，
+                // silent=true 让这次刷新不显示"正在后台更新…"转圈——消除"重启还在加载"的错觉。
+                loadHome(force = true, silent = true)
             }
             // 冷启动恢复网盘凭据并注入加固壳（Guard 首次取链时读到正确 Cookie）。
             runCatching { repo.applyStoredDriveCookies() }
@@ -408,7 +409,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         loadHome()
     }
 
-    fun loadHome(force: Boolean = false) = viewModelScope.launch {
+    /**
+     * @param silent v100：冷启动解包完成后刷新专用。有缓存时静默取最新内容，
+     *   不显示"正在后台更新…"转圈。缓存已秒显，再转圈 3~16 秒会让人觉得"重启还在加载"。
+     *   对齐上游 stale-while-revalidate：内容照常更新，只是不把"后台刷新"暴露成可见转圈。
+     */
+    fun loadHome(force: Boolean = false, silent: Boolean = false) = viewModelScope.launch {
         // 加固壳站点未就绪且已有缓存：先显示缓存，跳过会阻塞 ~16 秒的 home() 调用。
         val shellPending = site != null && site!!.api.startsWith("csp_") &&
             repo.prefs.remoteSpider && !repo.spiderReady()
@@ -432,8 +438,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // v98 对齐上游 stale-while-revalidate：有缓存时后台刷新只置 revalidating，
         // 显示缓存内容 + 小转圈，绝不能用骨架屏把已秒显的内容盖掉（那是"启动慢"的错觉来源）。
         // 只有完全没有缓存时才置 homeLoading 显示骨架屏。
+        // v100：silent 模式（冷启动解包后刷新）有缓存时不转圈——内容已秒显，静默更新即可。
         if (cached != null) {
-            homeRevalidating = true
+            homeRevalidating = !silent
             homeLoading = false
         } else {
             homeRevalidating = false
