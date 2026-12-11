@@ -13,8 +13,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -232,6 +230,7 @@ private fun BarAction(
     icon: ImageVector,
     label: String,
     active: Boolean = false,
+    compact: Boolean = false,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
 ) {
@@ -239,19 +238,19 @@ private fun BarAction(
     val tint = if (active) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.78f)
     Column(
         Modifier
-            .width(64.dp)
+            .width(if (compact) 36.dp else 64.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(interactionSource = interaction, indication = null) { onClick() }
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.height(3.dp))
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(if (compact) 17.dp else 20.dp))
+        Spacer(Modifier.height(if (compact) 2.dp else 3.dp))
         Text(
             label,
             color = tint,
-            fontSize = 11.sp,
+            fontSize = if (compact) 9.sp else 11.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -399,6 +398,12 @@ fun PlayerPage(vm: AppViewModel) {
     var volumeHudVisible by remember { mutableStateOf(false) }
     var brightnessHudVisible by remember { mutableStateOf(false) }
     var seekHudVisible by remember { mutableStateOf(false) }
+    // HUD 自动隐藏改用「最后交互时间戳 + 轮询收口」：手势每帧都会 setVisible(true)，
+    // 若用 LaunchedEffect(visible)+delay，按住期间 delay 被反复重启导致抬手后迟迟不消失。
+    // 时间戳方案不受 setState 影响，只要超过阈值没再交互就隐藏。
+    var volumeHudAt by remember { mutableLongStateOf(0L) }
+    var brightnessHudAt by remember { mutableLongStateOf(0L) }
+    var seekHudAt by remember { mutableLongStateOf(0L) }
     var seekPreview by remember { mutableLongStateOf(0L) }
     var clock by remember { mutableStateOf("") }
     var holdFastForward by remember { mutableStateOf(false) }
@@ -498,22 +503,16 @@ fun PlayerPage(vm: AppViewModel) {
             // 跟随系统音量：硬件音量键改动也同步到 HUD。
             volume = systemVolumeRatio(context)
             player.volume = 1f
+            // HUD 统一收口：距最后一次交互超过阈值就隐藏，抬手后必定消失。
+            val nowRt = android.os.SystemClock.elapsedRealtime()
+            if (volumeHudVisible && nowRt - volumeHudAt > 1200) volumeHudVisible = false
+            if (brightnessHudVisible && nowRt - brightnessHudAt > 1200) brightnessHudVisible = false
+            if (seekHudVisible && nowRt - seekHudAt > 900) seekHudVisible = false
             delay(200)
         }
     }
 
-    // 音量 HUD 自动隐藏
-    LaunchedEffect(volumeHudVisible) {
-        if (volumeHudVisible) { delay(1400); volumeHudVisible = false }
-    }
-    // 亮度 HUD 自动隐藏
-    LaunchedEffect(brightnessHudVisible) {
-        if (brightnessHudVisible) { delay(1400); brightnessHudVisible = false }
-    }
-    // seek HUD 自动隐藏
-    LaunchedEffect(seekHudVisible) {
-        if (seekHudVisible) { delay(900); seekHudVisible = false }
-    }
+    // HUD 自动隐藏统一在下方播放轮询 effect 里按时间戳收口（此处不再用 LaunchedEffect）。
     // 控制栏自动隐藏（播放时 4s）
     LaunchedEffect(controls, playing) {
         if (controls && playing) { delay(4000); controls = false }
@@ -579,17 +578,20 @@ fun PlayerPage(vm: AppViewModel) {
         volume = systemVolumeRatio(context)
         player.volume = 1f
         volumeHudVisible = true
+        volumeHudAt = android.os.SystemClock.elapsedRealtime()
     }
     fun changeBrightness(next: Float) {
         brightness = next.coerceIn(0.05f, 1f)
         setWindowBrightness(context, brightness)
         brightnessHudVisible = true
+        brightnessHudAt = android.os.SystemClock.elapsedRealtime()
     }
     fun switchEpisode(delta: Int) {
         val idx = vod.episodes.indexOfFirst { it.url == episode?.url }
         val target = idx + delta
         if (target in vod.episodes.indices) {
             episode = vod.episodes[target]
+            vm.autoLoginJumpKey = "" // 换集后新线路可能需要重新登录，允许再次自动跳转
             vm.playRetryTick++ // v106：主动切集 → 重播（effect 已不依赖 episode 引用）
         }
     }
@@ -678,6 +680,7 @@ fun PlayerPage(vm: AppViewModel) {
                                 seekBy(dx.toLong() * 40L)
                                 seekPreview = totalDx.toLong() * 40L
                                 seekHudVisible = true
+                                seekHudAt = android.os.SystemClock.elapsedRealtime()
                             }
                             2 -> {
                                 if (down.position.x < halfWidthPx) changeBrightness(brightness - dy / 320f)
@@ -848,25 +851,29 @@ fun PlayerPage(vm: AppViewModel) {
                         Text(fmtTime(duration), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
                     }
                     Spacer(Modifier.height(2.dp))
-                    // 功能按钮行：可横向滚动，解决竖屏窄屏下按钮溢出、末尾全屏按钮被挤出看不见的问题。
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { switchEpisode(-1) }) {
+                    // 功能按钮行：恢复原位（不横向滚动）。竖屏时用紧凑尺寸让全部按钮塞进一屏，
+                    // 横屏用标准尺寸；weight 均分填满整行，末尾全屏按钮始终可见。
+                    val barCompact = !fullscreen
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceEvenly) {
+                        IconButton(onClick = { switchEpisode(-1) }, modifier = Modifier.size(if (barCompact) 32.dp else 48.dp)) {
                             Icon(Icons.Default.SkipPrevious, "上一集", tint = Color.White)
                         }
-                        IconButton(onClick = { if (player.isPlaying) player.pause() else player.play() }) {
+                        IconButton(onClick = { if (player.isPlaying) player.pause() else player.play() },
+                            modifier = Modifier.size(if (barCompact) 32.dp else 48.dp)) {
                             Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                                 if (playing) "暂停" else "播放", tint = Color.White)
                         }
-                        IconButton(onClick = { switchEpisode(1) }) {
+                        IconButton(onClick = { switchEpisode(1) }, modifier = Modifier.size(if (barCompact) 32.dp else 48.dp)) {
                             Icon(Icons.Default.SkipNext, "下一集", tint = Color.White)
                         }
-                        IconButton(onClick = { changeVolume(volume - 0.1f) }) {
+                        IconButton(onClick = { changeVolume(volume - 0.1f) }, modifier = Modifier.size(if (barCompact) 32.dp else 48.dp)) {
                             Icon(if (volume <= 0.001f) Icons.Default.VolumeMute else Icons.Default.VolumeUp, "音量", tint = Color.White)
                         }
-                        Spacer(Modifier.width(16.dp))
-                        BarAction(icon = Icons.Default.ChatBubbleOutline, label = "弹幕", active = vm.danmakuSettings.enabled,
+                        BarAction(icon = Icons.Default.ChatBubbleOutline, label = "弹幕", compact = barCompact,
+                            active = vm.danmakuSettings.enabled,
                             onClick = { showDanmakuSettings = true })
-                        BarAction(icon = Icons.Default.Subtitles, label = "字幕", onClick = {
+                        BarAction(icon = Icons.Default.Subtitles, label = "字幕", compact = barCompact, onClick = {
                             showSubtitlePanel = true
                             if (vm.subtitleCandidates.isEmpty()) {
                                 val se = episode?.name?.let { runCatching {
@@ -878,18 +885,18 @@ fun PlayerPage(vm: AppViewModel) {
                                 ))
                             }
                         })
-                        BarAction(icon = Icons.Default.Info, label = "详情", active = detailsVisible,
+                        BarAction(icon = Icons.Default.Info, label = "详情", compact = barCompact, active = detailsVisible,
                             onClick = { detailsVisible = !detailsVisible })
-                        BarAction(icon = Icons.Default.SkipNext, label = "跳过片头片尾",
+                        BarAction(icon = Icons.Default.SkipNext, label = "跳过片头片尾", compact = barCompact,
                             onClick = { showSkipDialog = true })
-                        IconButton(onClick = { showSettings = true }) {
+                        IconButton(onClick = { showSettings = true }, modifier = Modifier.size(if (barCompact) 32.dp else 48.dp)) {
                             Icon(Icons.Default.Tune, "播放设置", tint = Color.White)
                         }
                         // 底部倍速表盘按钮已移除：与播放设置面板内的倍速滑块功能重复（用户反馈圈中按钮重复）。
                         // 倍速入口保留在「播放设置」面板里，点底部 Tune 图标即可调速。
                         // v80：全屏按钮并入底部功能栏，与「倍速」等图标同排对齐（对齐用户截图红圈栏）。
                         // 竖屏显示「全屏」、横屏显示「退出全屏」，始终可见，点击强制切换方向。
-                        IconButton(onClick = { toggleFullscreen() }) {
+                        IconButton(onClick = { toggleFullscreen() }, modifier = Modifier.size(if (barCompact) 32.dp else 48.dp)) {
                             Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                                 if (fullscreen) "退出全屏" else "全屏", tint = Color.White)
                         }
@@ -939,7 +946,7 @@ fun PlayerPage(vm: AppViewModel) {
                                 color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).clickable {
-                                    episode = ep; showEpisodes = false; vm.playRetryTick++
+                                    episode = ep; showEpisodes = false; vm.autoLoginJumpKey = ""; vm.playRetryTick++
                                 },
                             ) {
                                 Text(
@@ -1131,8 +1138,10 @@ fun LivePlayerPage(vm: AppViewModel) {
     // 音量完全跟随系统媒体音量。
     var volume by remember { mutableFloatStateOf(systemVolumeRatio(context)) }
     var volumeHudVisible by remember { mutableStateOf(false) }
+    var volumeHudAt by remember { mutableLongStateOf(0L) }
     var brightness by remember { mutableFloatStateOf(windowBrightness(context)) }
     var brightnessHudVisible by remember { mutableStateOf(false) }
+    var brightnessHudAt by remember { mutableLongStateOf(0L) }
     // 直播默认 FIT(contain)：画面完整居中、不裁剪、不溢出屏幕。
     // v56 曾改 ZOOM 铺满，但竖屏会把 16:9 源裁成一条脸部特写、横屏会切掉台标边缘，
     // 用户明确要求「竖屏居中、横屏不溢出」，故回到 FIT；想要无黑边可点比例按钮切 ZOOM。
@@ -1232,14 +1241,17 @@ fun LivePlayerPage(vm: AppViewModel) {
             PlayerHub.playLive(context, channel.url, channel.name, "直播")
         }
     }
-    LaunchedEffect(volumeHudVisible) {
-        if (volumeHudVisible) { delay(1400); volumeHudVisible = false }
-    }
     LaunchedEffect(controls) {
         if (controls) { delay(4000); controls = false }
     }
-    LaunchedEffect(brightnessHudVisible) {
-        if (brightnessHudVisible) { delay(1400); brightnessHudVisible = false }
+    // HUD 统一按时间戳收口：按住手势期间每帧 setVisible(true) 不会重启本协程，抬手后必定隐藏。
+    LaunchedEffect(Unit) {
+        while (true) {
+            val nowRt = android.os.SystemClock.elapsedRealtime()
+            if (volumeHudVisible && nowRt - volumeHudAt > 1200) volumeHudVisible = false
+            if (brightnessHudVisible && nowRt - brightnessHudAt > 1200) brightnessHudVisible = false
+            delay(200)
+        }
     }
 
     fun changeVolume(next: Float) {
@@ -1248,11 +1260,13 @@ fun LivePlayerPage(vm: AppViewModel) {
         volume = systemVolumeRatio(context)
         player.volume = 1f
         volumeHudVisible = true
+        volumeHudAt = android.os.SystemClock.elapsedRealtime()
     }
     fun changeBrightness(next: Float) {
         brightness = next.coerceIn(0.05f, 1f)
         setWindowBrightness(context, brightness)
         brightnessHudVisible = true
+        brightnessHudAt = android.os.SystemClock.elapsedRealtime()
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
