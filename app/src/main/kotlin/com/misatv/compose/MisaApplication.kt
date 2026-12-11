@@ -3,6 +3,7 @@ package com.misatv.compose
 import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import coil.disk.DiskCache
 import com.misatv.compose.data.Repository
 import com.misatv.compose.spider.ImageRelay
 import okhttp3.Interceptor
@@ -73,8 +74,16 @@ class MisaApplication : Application(), ImageLoaderFactory {
             .readTimeout(15, TimeUnit.SECONDS)
             .addInterceptor(refererInterceptor)
             .build()
+        // v101 对齐上游：上游 local_relay 有 256MB 图片磁盘缓存 + cacheWidth=320 降采样，
+        // 所以重启后图秒显。Coil 2.6 默认只有内存缓存，冷启动所有海报重新回源 → 灰块慢。
+        // 这里补 256MB 磁盘缓存（对齐上游 _imgCacheLimitBytes），覆盖豆瓣中继图与普通直连图。
+        val imageDiskCache = DiskCache.Builder()
+            .directory(cacheDir.resolve("coil_images"))
+            .maxSizeBytes(256L * 1024 * 1024)
+            .build()
         return ImageLoader.Builder(this)
             .okHttpClient(client)
+            .diskCache { imageDiskCache }
             .build()
     }
 }
