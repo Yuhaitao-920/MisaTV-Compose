@@ -210,8 +210,9 @@ fun SearchPage(vm: AppViewModel) {
         // ── 结果：3 个一排横滑货架（每页 3 张海报，左右滑动翻页 + 页码指示）──
         if (vm.searchLoading && vm.searchResults.isEmpty()) {
             item {
+                val skeletonPager = rememberPagerState(pageCount = { 3 })
                 HorizontalPager(
-                    pageCount = 3,
+                    state = skeletonPager,
                     modifier = Modifier.fillMaxWidth().height(360.dp),
                 ) { _ ->
                     Row(
