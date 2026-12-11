@@ -346,8 +346,29 @@ class Repository private constructor(context: Context) {
     suspend fun ensureSpider(): SpiderStateInfo? = withContext(Dispatchers.IO) {
         if (!prefs.remoteSpider || spiderReady()) return@withContext null
         if (autoEnsureAttempted) {
-            RuntimeLog.log("Spider", "自动恢复本进程已尝试过，跳过重复入口调用（去重生效）")
-            return@withContext null
+            // v99：去重入口不再"立即返回 null"。冷启动 native 解包 15~16 秒期间，
+            // loadHome/loadCategoryShelves 也会调到这里；旧逻辑直接返回 null 时
+            // spiderReady() 仍 false，repo.home() 跳过 spider 分支 → 8 次"加载失败"，
+            // 用户干等 16 秒解包完成才由 init 的 force 刷新救回。改为：若状态处于
+            // 解包中间态，就等待解包完成（最多 ~20s），让本次 home() 直接拿到 ready，
+            // 不再白失败一轮。轮询只读 @Volatile state，不抢 prepare 的 lock，无 ANR 风险。
+            val st = spider.getState().status
+            // 只要本进程已发起过自动解包且尚未 ready，就等它出结果。IDLE 也可能是
+            // prepare 还没来得及把状态改成 DOWNLOADING 的极窄窗口，这里一并等待，
+            // 只有明确失败终态（failed/disabled）才放弃，避免竞态下的秒失败。
+            val failed = st == SpiderManager.STATUS_FAILED || st == SpiderManager.STATUS_DISABLED
+            if (!failed) {
+                val deadline = System.currentTimeMillis() + 22_000L
+                while (System.currentTimeMillis() < deadline && !spiderReady()) {
+                    val cur = spider.getState().status
+                    if (cur == SpiderManager.STATUS_FAILED || cur == SpiderManager.STATUS_DISABLED) break
+                    kotlinx.coroutines.delay(120)
+                }
+                RuntimeLog.log("Spider", "等待解包完成 start=$st end=${spider.getState().status} ready=${spiderReady()}")
+            } else {
+                RuntimeLog.log("Spider", "自动恢复本进程已尝试过且解包失败，跳过 status=$st")
+            }
+            return@withContext if (spiderReady()) spider.getState() else null
         }
         if (spider.shellAutoLoadBlocked()) {
             RuntimeLog.warn("Spider", "上次加固壳 native 解包导致闪退，已暂停自动恢复；请在设置 → Spider 手动重试")
@@ -406,11 +427,16 @@ class Repository private constructor(context: Context) {
 
     /** 冷启动秒显：只读持久化缓存（推荐第一页），避免等待加固壳 16 秒。 */
     fun cachedHome(siteKey: String?): HomeResult? {
-        if (siteKey.isNullOrBlank() || prefs.homeCacheSite != siteKey) return null
-        return runCatching {
+        if (siteKey.isNullOrBlank() || prefs.homeCacheSite != siteKey) {
+            RuntimeLog.log("Home", "缓存未命中 site=$siteKey cacheSite=${prefs.homeCacheSite}")
+            return null
+        }
+        val result = runCatching {
             val json = prefs.homeCacheJson
             if (json.isBlank()) null else AppJson.decodeFromString<HomeResult>(json)
         }.getOrNull()?.takeIf { it.items.isNotEmpty() }
+        RuntimeLog.log("Home", "缓存${if (result != null) "命中" else "解析失败/为空"} site=$siteKey items=${result?.items?.size ?: 0}")
+        return result
     }
 
     /**
