@@ -36,6 +36,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var page: Int by mutableStateOf(1)
     var home: HomeResult by mutableStateOf(DemoCatalog.home("推荐"))
     var homeLoading: Boolean by mutableStateOf(false)
+    /** v98 对齐上游 _revalidating：缓存命中后后台刷新时显示缓存内容 + 小转圈，不显示骨架屏。 */
+    var homeRevalidating: Boolean by mutableStateOf(false)
     var homeError: String? by mutableStateOf(null)
 
     // 沉浸式首页「分类货架」：按上游 immersive_home_page.dart 的 _loadCategoryShelves，
@@ -416,6 +418,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // 非强制刷新命中缓存：直接秒显，不再打网络。过期缓存在 cachedHome 里已过滤。
             home = cached
             homeError = null
+            homeLoading = false
+            homeRevalidating = false
             return@launch
         }
         // force（如 prepare 完成后刷新）或缓存未命中：先显示缓存占位，再后台取最新，避免白屏等待。
@@ -425,8 +429,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         // shellPending 且有缓存：不发起会阻塞 16 秒解包的 home() 调用，只显示缓存。
         if (shellPending && cached != null) return@launch
-        homeLoading = true
-        if (cached == null) homeError = null
+        // v98 对齐上游 stale-while-revalidate：有缓存时后台刷新只置 revalidating，
+        // 显示缓存内容 + 小转圈，绝不能用骨架屏把已秒显的内容盖掉（那是"启动慢"的错觉来源）。
+        // 只有完全没有缓存时才置 homeLoading 显示骨架屏。
+        if (cached != null) {
+            homeRevalidating = true
+            homeLoading = false
+        } else {
+            homeRevalidating = false
+            homeLoading = true
+            homeError = null
+        }
         runCatching { repo.home(site, category, page) }
             .onSuccess {
                 home = it
@@ -440,6 +453,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 } ?: run { homeError = error.message ?: "加载失败" }
             }
         homeLoading = false
+        homeRevalidating = false
     }
 
     /** 每次发起新搜索自增；旧搜索的延迟结果/回调据此丢弃，避免覆盖新关键词的结果。 */
