@@ -453,11 +453,39 @@ class Repository private constructor(context: Context) {
     fun cacheHome(siteKey: String?, category: String, page: Int, result: HomeResult) {
         if (siteKey.isNullOrBlank() || result.items.isEmpty()) return
         writeHomeMemory(homeCacheKey(siteKey, category, page), result)
+        if (result.categories.isNotEmpty()) rememberCategories(siteKey, result.categories)
         if (category != "推荐" || page != 1) return
         runCatching {
             prefs.homeCacheJson = AppJson.encodeToString(result)
             prefs.homeCacheSite = siteKey
         }.onFailure { RuntimeLog.warn("Home", "缓存首页失败: ${it.message}") }
+    }
+
+    // ---- v103：按站点持久化的分类条（切分类/站点抽风返回空时不丢、不串站） ----
+    private val categoryCacheLock = Any()
+
+    /** 记住某站点最近一次成功的分类列表（持久化，重启后仍在）。 */
+    fun rememberCategories(siteKey: String?, cats: List<Category>) {
+        if (siteKey.isNullOrBlank() || cats.isEmpty()) return
+        synchronized(categoryCacheLock) {
+            runCatching {
+                val map = loadCategoryCache().toMutableMap()
+                map[siteKey] = cats
+                prefs.categoryCacheJson = AppJson.encodeToString(map)
+            }.onFailure { RuntimeLog.warn("Home", "缓存分类失败: ${it.message}") }
+        }
+    }
+
+    /** 读取某站点上次成功的分类；从未成功过返回空列表（绝不返回别的站点的分类）。 */
+    fun categoriesOf(siteKey: String?): List<Category> {
+        if (siteKey.isNullOrBlank()) return emptyList()
+        return runCatching { loadCategoryCache()[siteKey].orEmpty() }.getOrDefault(emptyList())
+    }
+
+    private fun loadCategoryCache(): Map<String, List<Category>> {
+        val json = prefs.categoryCacheJson
+        if (json.isBlank()) return emptyMap()
+        return AppJson.decodeFromString<Map<String, List<Category>>>(json)
     }
 
     suspend fun home(site: SiteConfig?, category: String, page: Int): HomeResult = withContext(Dispatchers.IO) {
