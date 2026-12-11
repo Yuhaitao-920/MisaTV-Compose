@@ -414,6 +414,13 @@ class Repository private constructor(context: Context) {
         return e.result.takeIf { it.items.isNotEmpty() }
     }
 
+    /** v107：切分类/翻页时清掉该 key 的陈旧内存缓存，保证 force 拉到的是真实内容。 */
+    @Synchronized
+    fun clearHomeMemory(siteKey: String?, category: String, page: Int) {
+        if (siteKey.isNullOrBlank()) return
+        homeMemory.remove(homeCacheKey(siteKey, category, page))
+    }
+
     @Synchronized
     private fun writeHomeMemory(key: String, result: HomeResult) {
         if (result.items.isEmpty()) return
