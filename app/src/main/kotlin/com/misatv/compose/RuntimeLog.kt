@@ -106,9 +106,20 @@ object RuntimeLog {
                     ?: emptyList()
                 val sb = StringBuilder()
                 for (file in files) {
-                    val chunk = "──────── ${file.name} ────────\n" + file.readText(Charsets.UTF_8) + "\n"
-                    if (sb.length + chunk.length > maxBytes) break
-                    sb.append(chunk)
+                    val remain = maxBytes - sb.length
+                    if (remain <= 0) break
+                    val header = "──────── ${file.name} ────────\n"
+                    val body = try { file.readText(Charsets.UTF_8) } catch (_: Throwable) { "" }
+                    if (header.length + body.length + 1 > remain) {
+                        // v90 修复：单文件超过 maxBytes 时旧代码直接 break，sb 仍为空 →
+                        // 页面显示"暂无运行日志"（但文件数=1），正是用户截图现象。
+                        // 改为截断展示开头，保证只要有日志就一定显示内容。
+                        val take = (remain - header.length - 8).coerceAtLeast(0)
+                        sb.append(header).append(body.take(take))
+                        sb.append("\n…（日志过长已截断，点「复制」获取完整内容）")
+                        break
+                    }
+                    sb.append(header).append(body).append('\n')
                 }
                 if (sb.isEmpty()) "（暂无运行日志）" else sb.toString()
             } catch (e: Throwable) {

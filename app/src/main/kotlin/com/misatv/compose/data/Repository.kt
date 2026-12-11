@@ -597,7 +597,27 @@ class Repository private constructor(context: Context) {
     ): List<Vod> = withContext(Dispatchers.IO) {
         val query = keyword.trim()
         if (query.isEmpty()) return@withContext emptyList()
-        val targets = if (site != null) listOf(site) else _sites.value.filter { it.canSearch }
+        // v91 对齐上游 SearchService：按源健康度过滤 + 排序，坏源/长期空源不参与本轮。
+        // 这是"搜索慢"的核心修复——旧实现让坏源每轮白等 10~40s 超时拖垮整轮。
+        var targets = if (site != null) listOf(site) else _sites.value.filter { it.canSearch }
+        if (site == null) {
+            val skipped = mutableListOf<String>()
+            targets = targets.filter { s ->
+                when {
+                    !SearchBreaker.isAvailable(s.key) -> { skipped += s.key; false }
+                    SearchBreaker.shouldSkipAsEmpty(s.key) -> { skipped += s.key; false }
+                    else -> true
+                }
+            }
+            // 健康源优先：失败次数多的排后；同为 type=3 时 JAR/加固壳(spiderToken)排最后。
+            targets = targets.sortedWith(
+                compareBy<SiteConfig> { it.type == 3 && it.spiderToken.isNotBlank() }
+                    .thenBy { SearchBreaker.failureCount(it.key) }
+            )
+            if (skipped.isNotEmpty()) {
+                RuntimeLog.log("Search", "熔断跳过 ${skipped.size} 个坏源/空源: ${skipped.take(12).joinToString(",")}")
+            }
+        }
         val t0 = System.currentTimeMillis()
         val gen = searchGen.incrementAndGet()
         val cancelled = AtomicBoolean(false)
@@ -735,6 +755,9 @@ class Repository private constructor(context: Context) {
                                 }
                                 if (items.isNotEmpty() && !stale()) {
                                     val kept = applyBlocked(items)
+                                    // v91 健康度：请求成功即自愈，按有无结果记账（对齐上游 breaker）。
+                                    SearchBreaker.recordSuccess(s.key)
+                                    if (kept.isEmpty()) SearchBreaker.recordEmpty(s.key) else SearchBreaker.recordHit(s.key)
                                     sourceItems[s.key] = kept
                                     absorb(kept)
                                     sourceStats.add(
@@ -746,6 +769,9 @@ class Repository private constructor(context: Context) {
                                     RuntimeLog.log("Search", "站点命中 name=${s.name} count=${items.size}")
                                     onBatch?.invoke(snapshot())
                                 } else if (!stale()) {
+                                    // 请求成功但 0 条：也计入空源健康度（否则永远探测不到长期空源）。
+                                    SearchBreaker.recordSuccess(s.key)
+                                    SearchBreaker.recordEmpty(s.key)
                                     sourceStats.add(
                                         com.misatv.compose.data.SearchSourceStat(
                                             key = s.key, name = s.displayName, status = "empty", count = 0,
@@ -754,8 +780,13 @@ class Repository private constructor(context: Context) {
                                 }
                                 Unit
                             }.onFailure { e ->
-                                if (e !is CancellationException && !stale()) {
+                                // v91：单源 withTimeout 抛的 TimeoutCancellationException 也属于 CancellationException，
+                                // 旧代码 `e !is CancellationException` 把它排除，导致超时坏源永远不熔断、每轮白等 40s。
+                                // 只要不是本轮被主动作废(stale)，超时和网络异常都计入失败。
+                                val isRoundCancel = stale() && e is CancellationException && e !is TimeoutCancellationException
+                                if (!isRoundCancel && !stale()) {
                                     anyFailed = true
+                                    SearchBreaker.recordFailure(s.key)
                                     sourceStats.add(
                                         com.misatv.compose.data.SearchSourceStat(
                                             key = s.key, name = s.displayName, status = "error", count = 0,

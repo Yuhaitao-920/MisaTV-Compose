@@ -355,7 +355,7 @@ private fun SourceVariantsSheet(
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             Surface(
                 shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                color = MaterialTheme.colorScheme.surface,
+                color = Color.White, // 上游 showModalBottomSheet 浅色主题为纯白底
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.fillMaxWidth().heightIn(max = maxSheetH)) {
@@ -363,7 +363,7 @@ private fun SourceVariantsSheet(
                     Box(
                         Modifier.padding(top = 10.dp).size(width = 32.dp, height = 4.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+                            .background(Color(0xFFB0B0B0))
                             .align(Alignment.CenterHorizontally)
                     )
                     // 标题区：variants.first.name + 副标题，fromLTRB(20, 0, 20, 12)
@@ -374,17 +374,17 @@ private fun SourceVariantsSheet(
                         Text(
                             variants.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: anchor.name,
                             maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = Color(0xFF1A1A1A)),
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
                             "共 ${variants.size} 个来源，点击任一来源进入详情",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = Color(0xFF757575),
                         )
                     }
                     // Divider(height: 1)
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFEEEEEE)))
                     // ListView.separated(vertical padding 6, separator Divider(indent:20))
                     Column(
                         Modifier.fillMaxWidth().weight(1f, fill = false)
@@ -396,7 +396,7 @@ private fun SourceVariantsSheet(
                             if (index > 0) {
                                 Box(
                                     Modifier.fillMaxWidth().padding(start = 20.dp).height(1.dp)
-                                        .background(MaterialTheme.colorScheme.outlineVariant)
+                                        .background(Color(0xFFEEEEEE))
                                 )
                             }
                             ListVariantRow(
@@ -417,22 +417,20 @@ private fun SourceVariantsSheet(
 private fun ListVariantRow(item: Vod, current: Boolean, onClick: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        // leading: CircleAvatar(radius 18) = 36dp
+        // leading: CircleAvatar(radius 18) = 36dp；上游当前项浅绿底+深绿勾，非当前浅灰底+灰电视图标
         Surface(
             shape = RoundedCornerShape(50),
-            color = if (current) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.size(36.dp),
+            color = if (current) Color(0xFFC8E6C9) else Color(0xFFECEFF1),
+            modifier = Modifier.size(40.dp),
         ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Icon(
                     if (current) Icons.Default.Check else Icons.Default.LiveTv,
                     null,
-                    tint = if (current) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
+                    tint = if (current) Color(0xFF2E7D32) else Color(0xFF78909C),
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -442,8 +440,8 @@ private fun ListVariantRow(item: Vod, current: Boolean, onClick: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     item.sourceName.ifBlank { item.siteKey },
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    color = Color(0xFF1A1A1A),
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
@@ -451,12 +449,12 @@ private fun ListVariantRow(item: Vod, current: Boolean, onClick: () -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                        color = Color(0xFFE8F5E9),
                     ) {
                         Text(
-                            "当前", fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                            "当前", fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            color = Color(0xFF2E7D32),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                         )
                     }
                 }
@@ -464,14 +462,14 @@ private fun ListVariantRow(item: Vod, current: Boolean, onClick: () -> Unit) {
             // subtitle: [year, remarks, type].join(' · ')
             val sub = listOf(item.year, item.remarks, item.type).filter { it.isNotBlank() }.joinToString(" · ")
             if (sub.isNotBlank()) {
-                Text(sub, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                Text(sub, fontSize = 13.sp,
+                    color = Color(0xFF757575), maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
             }
         }
         Spacer(Modifier.width(8.dp))
         Icon(Icons.Default.KeyboardArrowRight, null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+            tint = Color(0xFF757575), modifier = Modifier.size(24.dp))
     }
 }
 
