@@ -211,12 +211,10 @@ object VodParser {
         val root = runCatching { AppJson.parseToJsonElement(json).jsonObject }.getOrElse { return HomeResult(emptyList(), emptyList(), emptyList()) }
         val list = root["list"]?.jsonArray.orEmpty()
         val items = list.mapNotNull { runCatching { parseVod(it.jsonObject, siteKey) }.getOrNull() }
-        val cats = root["class"]?.jsonArray.orEmpty().mapNotNull { el ->
-            val o = el as? JsonObject ?: return@mapNotNull null
-            val id = o["type_id"].str()
-            val name = o["type_name"].str()
-            if (name.isBlank()) null else Category(id, name)
-        }
+        // v101 对齐上游 movie_parser.parseClasses：class 既可能是数组，也可能是对象（map）。
+        // 加固壳站点（如花卷 csp_AiNewHuaJuanGuard）实测返回对象形式 {"1":"电视剧","2":"电影"}，
+        // 旧逻辑只认 jsonArray → 分类为空 → 首页只剩硬编码的"推荐"，没有分类条。
+        val cats = parseCategories(root["class"])
         val filters = root["filters"]?.jsonObject?.entries?.mapNotNull { (key, value) ->
             val group = value as? JsonObject ?: return@mapNotNull null
             val name = group["key"].str(key)
@@ -233,6 +231,50 @@ object VodParser {
         }.orEmpty()
         val pageCount = root["pagecount"].int(1).coerceAtLeast(1)
         return HomeResult(items, cats, filters, pageCount)
+    }
+
+    /**
+     * 对齐上游 movie_parser.parseClasses：兼容 class 为数组或对象两种形态。
+     *  - 数组：[{"type_id":"1","type_name":"电影"}, ...]
+     *  - 对象：{"1":"电影", "2":{"type_name":"电视剧"}}（key 即分类 id）
+     * 字段别名：id = type_id/id/tid；name = type_name/name/title。
+     */
+    private fun parseCategories(raw: JsonElement?): List<Category> {
+        val entries = mutableListOf<Pair<String, String>>()
+        when (raw) {
+            is JsonArray -> raw.forEach { el ->
+                val o = el as? JsonObject ?: return@forEach
+                val id = (o["type_id"] ?: o["id"] ?: o["tid"]).str()
+                val name = (o["type_name"] ?: o["name"] ?: o["title"]).str()
+                entries += id to name
+            }
+            is JsonObject -> raw.entries.forEach { (key, value) ->
+                when (value) {
+                    is JsonObject -> {
+                        val id = (value["type_id"] ?: value["id"] ?: value["tid"]).str(key)
+                        val name = (value["type_name"] ?: value["name"] ?: value["title"]).str()
+                        entries += id to name
+                    }
+                    else -> entries += key to value.str()
+                }
+            }
+        }
+        val result = entries.mapNotNull { (id0, name) ->
+            val id = id0.trim()
+            val n = name.trim()
+            // 上游要求 id、name 均非空；但部分对象形态的 value 直接是分类名而 key 为序号，
+            // 仍保留。仅当 name 为空（无法展示）时丢弃。
+            if (n.isBlank()) null else Category(id, n)
+        }.distinctBy { it.id.ifBlank { it.name } }
+        val rawKind = when (raw) {
+            is JsonArray -> "array"
+            is JsonObject -> "object"
+            null -> "null"
+            else -> "other"
+        }
+        val preview = result.take(3).joinToString { it.id + ":" + it.name }
+        com.misatv.compose.RuntimeLog.log("Home", "分类解析 raw=$rawKind 条目=${result.size} 前3=$preview")
+        return result
     }
 
     fun parseDetail(json: String, siteKey: String): List<Vod> {
