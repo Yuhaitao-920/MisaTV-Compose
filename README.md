@@ -78,7 +78,7 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- **最新 v85（构建中）两个首页 1:1 + 搜索页 3 个一排横滑**：用户要求「首页1:1按上游复制（常规+沉浸两个都要），搜索页排列3排（3个一排横滑）」。无截图，按上游源码逐项对齐：
+- **最新 v85（代码 commit a34c61e / run 48679259145 success；v85 首构建因 aspectRatio import + pager state 失败，v85b 修复）两个首页 1:1 + 搜索页 3 个一排横滑**：用户要求「首页1:1按上游复制（常规+沉浸两个都要），搜索页排列3排（3个一排横滑）」。无截图，按上游源码逐项对齐：
   - **常规首页**（`HomePage.kt`）：①补上游 `_Header` 台词行（应用图标 + 内置影视台词轮换，点击全源搜索 + 「本地优先·无账号·无遥测」+ 导入按钮移到台词行尾）；②宽屏(≥720dp)站点行右侧直接放 280dp 常驻「仅搜索当前站点」输入框，窄屏仍是图标点击展开；③加载态改为上游 `_LoadingBanner`（横幅 + 加固壳 15 秒提示）+ 3 列骨架卡片墙。
   - **沉浸式首页**（`ImmersivePages.kt`）：①Hero 改多图轮播 `ImmersiveHeroCarousel`（前 6 条 HorizontalPager 自动轮播 8s + 页码圆点 + 查看详情/全源搜索双按钮 + 豆瓣图 Referer）；②Hero 高度 0.5→0.68 屏高；③「继续观看」宽卡移到 Hero 正下方；④精选片库行对齐（仓库→订阅页、当前源可点切源、共 N 部、刷新）；⑤删掉假的「更多精彩」反向货架，改为上游口径的「当前源·热门」(items.take(24)) + 分类货架。新增 `vm.loadCategoryShelves(2)`（`AppViewModel.kt`）异步拉前 2 个分类。
   - **搜索页**（`SearchPage.kt`）：结果从 `GridCells.Adaptive(188dp)` 网格改为 `HorizontalPager` 每页 3 张海报横滑（+ 页码指示），骨架屏同步 3 个一排。
