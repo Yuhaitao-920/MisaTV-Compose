@@ -428,7 +428,12 @@ fun PlayerPage(vm: AppViewModel) {
 
     // 加载播放地址。key 加入剧集数：用户点播放过早时详情仍在异步加载（episodes=0），
     // 详情返回后剧集数变化会重新触发本 effect，避免错误状态卡死。
-    LaunchedEffect(episode, vod?.id, vod?.episodes?.size, vm.playRetryTick) {
+    // v106：key 不再依赖可变的 episode 对象——原实现里下方兜底 `if (episode == null) episode = ep`
+    // 会回写本 effect 依赖的 episode，触发 effect 自我重启 → 同一集解析两次 playerContent/play
+    // （日志 181731：18:16:01.721/.860 两次 call play，第一次被 composition 取消报
+    //  "The coroutine scope left the composition"）。改由 vm.playRetryTick 作唯一"主动重播"信号：
+    // 用户切集/重试/点选时显式 ++，兜底回写不再触发；登录恢复也走 playRetryTick（App.kt）。
+    LaunchedEffect(vm.playRetryTick, vod?.id, vod?.episodes?.size) {
         var current = vod ?: return@LaunchedEffect
         // 关键修复：剧集为空时，主动等待详情加载完成（日志证实 episodes=0 早于 detail 结果返回）。
         if (current.episodes.isEmpty() && current.siteKey.isNotBlank()) {
@@ -574,7 +579,10 @@ fun PlayerPage(vm: AppViewModel) {
     fun switchEpisode(delta: Int) {
         val idx = vod.episodes.indexOfFirst { it.url == episode?.url }
         val target = idx + delta
-        if (target in vod.episodes.indices) episode = vod.episodes[target]
+        if (target in vod.episodes.indices) {
+            episode = vod.episodes[target]
+            vm.playRetryTick++ // v106：主动切集 → 重播（effect 已不依赖 episode 引用）
+        }
     }
     fun seekBy(ms: Long) {
         player.seekTo((player.currentPosition + ms).coerceAtLeast(0))
@@ -710,7 +718,7 @@ fun PlayerPage(vm: AppViewModel) {
                     Text(error!!, color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp, textAlign = TextAlign.Center, lineHeight = 21.sp)
                     Spacer(Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(onClick = { episode = episode?.copy() ?: vm.currentEpisode }) { Text("重试") }
+                        Button(onClick = { episode = episode?.copy() ?: vm.currentEpisode; vm.playRetryTick++ }) { Text("重试") }
                         Button(onClick = { showLines = true }) { Text("换源") }
                     }
                     if (vm.pendingLoginProvider.isNotBlank()) {
@@ -924,7 +932,7 @@ fun PlayerPage(vm: AppViewModel) {
                                 color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).clickable {
-                                    episode = ep; showEpisodes = false
+                                    episode = ep; showEpisodes = false; vm.playRetryTick++
                                 },
                             ) {
                                 Text(
