@@ -386,7 +386,6 @@ fun PlayerPage(vm: AppViewModel) {
     var showEpisodes by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showLines by remember { mutableStateOf(false) }
-    var showSpeed by remember { mutableStateOf(false) }
     var showDetailsSettings by remember { mutableStateOf(false) }
     var showDanmakuSettings by remember { mutableStateOf(false) }
     var showSubtitlePanel by remember { mutableStateOf(false) }
@@ -769,8 +768,15 @@ fun PlayerPage(vm: AppViewModel) {
                     IconButton(onClick = { showEpisodes = true }) {
                         Icon(Icons.AutoMirrored.Filled.List, "播放列表", tint = Color.White)
                     }
-                    // 顶部栏「播放设置/画中画」已移除：底部功能栏已有播放设置(Tune)与全屏按钮，
-                    // 画中画入口收敛到播放设置面板内，避免重复堆叠（用户反馈两个按钮重复）。
+                    IconButton(onClick = { showSettings = true }) {
+                        Icon(Icons.Default.Tune, "播放设置", tint = Color.White)
+                    }
+                    IconButton(onClick = {
+                        val params = android.app.PictureInPictureParams.Builder().build()
+                        (context as? Activity)?.enterPictureInPictureMode(params)
+                    }) {
+                        Text("画中画", color = Color.White, fontSize = 11.sp)
+                    }
                 }
 
                 // 中部圆形控制
@@ -880,9 +886,8 @@ fun PlayerPage(vm: AppViewModel) {
                         IconButton(onClick = { showSettings = true }) {
                             Icon(Icons.Default.Tune, "播放设置", tint = Color.White)
                         }
-                        IconButton(onClick = { showSpeed = true }) {
-                            Icon(Icons.Default.Speed, "倍速", tint = Color.White)
-                        }
+                        // 底部倍速表盘按钮已移除：与播放设置面板内的倍速滑块功能重复（用户反馈圈中按钮重复）。
+                        // 倍速入口保留在「播放设置」面板里，点底部 Tune 图标即可调速。
                         // v80：全屏按钮并入底部功能栏，与「倍速」等图标同排对齐（对齐用户截图红圈栏）。
                         // 竖屏显示「全屏」、横屏显示「退出全屏」，始终可见，点击强制切换方向。
                         IconButton(onClick = { toggleFullscreen() }) {
@@ -990,36 +995,12 @@ fun PlayerPage(vm: AppViewModel) {
                         Spacer(Modifier.height(12.dp))
                         Text("音量 ${(volume * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
                         Slider(value = volume, onValueChange = { changeVolume(it) })
-                        Spacer(Modifier.height(12.dp))
-                        // 原顶部栏的画中画入口收敛到这里，功能不丢失。
-                        Button(onClick = {
-                            showSettings = false
-                            val params = android.app.PictureInPictureParams.Builder().build()
-                            (context as? Activity)?.enterPictureInPictureMode(params)
-                        }) { Text("画中画") }
                     }
                 },
                 confirmButton = { TextButton(onClick = { showSettings = false }) { Text("完成") } },
             )
         }
 
-        // ── 倍速快捷面板 ──
-        if (showSpeed) {
-            AlertDialog(
-                onDismissRequest = { showSpeed = false },
-                title = { Text("播放速度") },
-                text = {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)) { s ->
-                            FilterChip(selected = speed == s, onClick = {
-                                speed = s; player.setPlaybackSpeed(s); vm.repo.prefs.playerSpeed = s
-                            }, label = { Text("${s}x") })
-                        }
-                    }
-                },
-                confirmButton = { TextButton(onClick = { showSpeed = false }) { Text("完成") } },
-            )
-        }
 
         // ── 跳过片头片尾 ──
         if (showSkipDialog) {
