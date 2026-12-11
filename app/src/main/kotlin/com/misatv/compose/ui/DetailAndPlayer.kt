@@ -768,9 +768,8 @@ fun PlayerPage(vm: AppViewModel) {
                     IconButton(onClick = { showEpisodes = true }) {
                         Icon(Icons.AutoMirrored.Filled.List, "播放列表", tint = Color.White)
                     }
-                    IconButton(onClick = { showSettings = true }) {
-                        Icon(Icons.Default.Tune, "播放设置", tint = Color.White)
-                    }
+                    // 顶部栏「播放设置(Tune)」已移除（用户截图红圈圈中的重复按钮）：
+                    // 底部功能栏仍保留播放设置(Tune)入口，面板内含倍速/画面比例/音量，功能不丢失。
                     IconButton(onClick = {
                         val params = android.app.PictureInPictureParams.Builder().build()
                         (context as? Activity)?.enterPictureInPictureMode(params)
