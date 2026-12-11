@@ -464,6 +464,8 @@ class Repository private constructor(context: Context) {
     private val searchSiteCache = ConcurrentHashMap<String, SearchCache<List<Vod>>>()
     /** 关键词级聚合缓存 3 分钟：详情返回再搜同词直接回放上一轮合并结果。 */
     private val searchQueryCache = ConcurrentHashMap<String, SearchCache<List<Vod>>>()
+    /** v87：各源原始命中随聚合缓存一起回放，否则缓存命中时卡片「另有 N 个源」点开没有候选。 */
+    private val searchQueryItemsCache = ConcurrentHashMap<String, Map<String, List<Vod>>>()
     private val searchGen = AtomicInteger(0)
     @Volatile
     private var activeSearchCancel: (() -> Unit)? = null
@@ -542,6 +544,7 @@ class Repository private constructor(context: Context) {
                     perSource = targets.map {
                         com.misatv.compose.data.SearchSourceStat(it.key, it.displayName, "ok", 0)
                     },
+                    sourceItems = searchQueryItemsCache[queryKey].orEmpty(),
                 )
             )
             activeSearchCancel = null
@@ -721,7 +724,12 @@ class Repository private constructor(context: Context) {
         // 只缓存"干净"的一轮：无失败、非超时、未被取消。
         if (!anyFailed && !cancelled.get() && final.isNotEmpty()) {
             searchQueryCache[queryKey] = SearchCache(System.currentTimeMillis(), final)
-            if (searchQueryCache.size > 40) searchQueryCache.remove(searchQueryCache.keys.first())
+            searchQueryItemsCache[queryKey] = synchronized(sourceItems) { LinkedHashMap(sourceItems) }
+            if (searchQueryCache.size > 40) {
+                val oldest = searchQueryCache.keys.first()
+                searchQueryCache.remove(oldest)
+                searchQueryItemsCache.remove(oldest)
+            }
         }
         RuntimeLog.log(
             "Search", "完成 gen=$gen keyword=$query sites=${targets.size} done=${done.get()}/${targets.size} " +

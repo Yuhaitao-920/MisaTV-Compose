@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,11 +25,13 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,10 +55,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlin.math.ceil
 import coil.compose.AsyncImage
 import com.misatv.compose.data.SearchSourceStat
@@ -73,6 +79,22 @@ fun SearchPage(vm: AppViewModel) {
     var input by remember { mutableStateOf(vm.searchText) }
     val progress = vm.searchProgress
     val hasResult = vm.searchResults.isNotEmpty() || vm.searchLoading || progress != null
+    // v87 对齐上游 _showVariants：点卡片「另有 N 个源」弹出同名跨源候选。
+    var variantsSheet by remember { mutableStateOf<Pair<Vod, List<Vod>>?>(null) }
+
+    /**
+     * 上游 _variantsFor：从 progress.sourceItems（各源未去重原始结果）按片名+年份归组。
+     * 换源进详情必须用候选自身的 siteKey/id，不能拿代表条目的 id 去 B 源。
+     */
+    val showVariants: (Vod) -> Unit = { vod ->
+        fun keyOf(v: Vod) = v.name.trim().lowercase() + "\u0000" + v.year.trim()
+        val target = keyOf(vod)
+        val all = progress?.sourceItems?.values?.flatten().orEmpty()
+        val candidates = all.filter { keyOf(it) == target }
+            .distinctBy { it.siteKey + "\u0000" + it.id }
+            .sortedBy { it.sourceName }
+        if (candidates.size > 1) variantsSheet = vod to candidates
+    }
 
     LaunchedEffect(vm.pendingSearch) {
         vm.pendingSearch?.let { query ->
@@ -121,9 +143,16 @@ fun SearchPage(vm: AppViewModel) {
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    // v87：截图口径 = 宽屏 28dp 左右边距 + 56dp 高白色填充框（无描边）。
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
                     singleLine = true,
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = Color.White,
+                        unfocusedContainerColor = Color.White,
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                    ),
                     placeholder = { Text("搜索电影、剧集、动漫…；@ 指定站点，year:/type:/area: 过滤，-词 排除", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Search, null) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -221,7 +250,11 @@ fun SearchPage(vm: AppViewModel) {
                 val list = vm.visibleSearchResults
                 SearchResultGrid(count = list.size, skeleton = false) { index, _ ->
                     val vod = list[index]
-                    SearchPosterCard(vod = vod, onClick = { actions.openDetail(vod) })
+                    SearchPosterCard(
+                        vod = vod,
+                        onClick = { actions.openDetail(vod) },
+                        onShowSources = { showVariants(vod) },
+                    )
                 }
             }
         } else if (!vm.searchLoading) {
@@ -283,6 +316,86 @@ private fun SearchResultGrid(
             } else {
                 Box(Modifier.fillMaxWidth().height(292.dp)) {
                     content(index, cols)
+                }
+            }
+        }
+    }
+
+    // v87 对齐上游 showSourceVariantsSheet：同名跨源候选列表，点击任一源进详情。
+    val sheet = variantsSheet
+    if (sheet != null) {
+        SourceVariantsSheet(
+            anchor = sheet.first,
+            variants = sheet.second,
+            onDismiss = { variantsSheet = null },
+            onOpen = { picked -> variantsSheet = null; actions.openDetail(picked) },
+        )
+    }
+}
+
+/**
+ * 同名影片跨源候选底部弹层（对齐上游 source_variants_sheet.dart）。
+ * 候选来自各源未去重原始结果，换源进详情必须用候选自身的 siteKey/id。
+ */
+@Composable
+private fun SourceVariantsSheet(
+    anchor: Vod,
+    variants: List<Vod>,
+    onDismiss: () -> Unit,
+    onOpen: (Vod) -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
+                    Text(anchor.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                    Spacer(Modifier.height(4.dp))
+                    Text("共 ${variants.size} 个来源，点击任一来源进入详情",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)))
+                    Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                        variants.forEach { picked ->
+                            val current = picked.siteKey == anchor.siteKey
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().clickable { onOpen(picked) }.padding(vertical = 10.dp),
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (current) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            if (current) Icons.Default.Check else Icons.Default.Layers,
+                                            null,
+                                            tint = if (current) MaterialTheme.colorScheme.onPrimaryContainer
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(picked.sourceName.ifBlank { picked.siteKey },
+                                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                                    if (picked.remarks.isNotBlank()) {
+                                        Text(picked.remarks, fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -395,7 +508,7 @@ private fun SourceChip(label: String, selected: Boolean, onTap: () -> Unit) {
  * 搜索结果海报卡：封面 + 顶部站点角标 + 右上「另有 N 个源」+ 底部渐变 + 标题。
  */
 @Composable
-private fun SearchPosterCard(vod: Vod, onClick: () -> Unit) {
+private fun SearchPosterCard(vod: Vod, onClick: () -> Unit, onShowSources: () -> Unit) {
     val ctx = LocalContext.current
     var failed by remember(vod.pic) { mutableStateOf(false) }
     val model = remember(vod.pic) {
@@ -438,8 +551,18 @@ private fun SearchPosterCard(vod: Vod, onClick: () -> Unit) {
         Spacer(Modifier.height(8.dp))
         Text(vod.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.onSurface, maxLines = 2)
+        // 上游 _SourceCountLabel：Icons.layers_rounded(12dp) + 4dp + 「另有 N 个源」。
+        // 点这行展开同名跨源候选（有候选才响应，避免吞掉整张卡的点击）。
         if (vod.sameFromOther > 0) {
-            Text("🔗 另有 ${vod.sameFromOther} 个源", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clickable { onShowSources() },
+            ) {
+                Icon(Icons.Default.Layers, null, tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(12.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("另有 ${vod.sameFromOther} 个源", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+            }
         }
     }
 }
