@@ -1,6 +1,10 @@
 package com.misatv.compose
 
 import android.content.Context
+import android.content.ContentValues
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -136,6 +140,56 @@ object RuntimeLog {
                     ?.sortedByDescending { it.name }?.map { it.name } ?: emptyList()
             }.getOrDefault(emptyList())
         }
+    }
+
+    /**
+     * 把全部运行日志导出为公共 Downloads 目录下的 .log 文件。
+     * Android 10+ 走 MediaStore（无需存储权限），低版本落公共 Download 目录。
+     * 返回生成文件的显示路径，失败返回 null。导出全文，不受 UI 24KB 截断限制。
+     */
+    fun exportToDownloads(context: Context): String? = synchronized(lock) {
+        try {
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(java.util.Date())
+            val fileName = "MisaTV-运行日志-$stamp.log"
+            val fullText = readAllTextLocked()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return@synchronized null
+                context.contentResolver.openOutputStream(uri)?.use { it.write(fullText.toByteArray(Charsets.UTF_8)) }
+                    ?: return@synchronized null
+                "Download/$fileName"
+            } else {
+                @Suppress("DEPRECATION")
+                val outDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (!outDir.exists()) outDir.mkdirs()
+                val file = File(outDir, fileName)
+                file.writeText(fullText, Charsets.UTF_8)
+                file.absolutePath
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** 不加 maxBytes 截断的完整日志文本（供导出/复制），调用方需持 lock。 */
+    private fun readAllTextLocked(): String {
+        val d = dir ?: return ""
+        val files = d.listFiles()
+            ?.filter { it.name.startsWith("log-") && it.name.endsWith(".txt") }
+            ?.sortedByDescending { it.name }
+            ?: return ""
+        val sb = StringBuilder()
+        for (file in files) {
+            sb.append("──────── ${file.name} ────────\n")
+                .append(runCatching { file.readText(Charsets.UTF_8) }.getOrDefault(""))
+                .append('\n')
+        }
+        return sb.toString()
     }
 
     fun clear() {

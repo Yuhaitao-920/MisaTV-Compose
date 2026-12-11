@@ -665,6 +665,14 @@ fun LogsPage() {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("日志文件：${files.size} 个", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     TextButton(onClick = { logText = com.misatv.compose.RuntimeLog.readRecent() }) { Text("刷新") }
+                    TextButton(onClick = {
+                        val path = com.misatv.compose.RuntimeLog.exportToDownloads(context)
+                        android.widget.Toast.makeText(
+                            context,
+                            if (path != null) "已导出：$path" else "导出失败",
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }) { Text("导出LOG") }
                     TextButton(onClick = { copyLogs() }) { Text(if (copied) "已复制" else "复制") }
                     TextButton(onClick = { showClearConfirm = true }) { Text("清空") }
                 }

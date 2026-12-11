@@ -78,7 +78,8 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- **最新 v91 搜索提速 + 运行日志修复 + 弹层配色对齐**：用户三反馈——①运行日志「日志文件:1个」但「暂无运行日志」；②弹层不如上游好看；③搜索慢。
+- **最新 v91 搜索提速 + 运行日志修复/导出 + 弹层配色对齐**：用户四反馈——①运行日志「日志文件:1个」但「暂无运行日志」；②弹层不如上游好看；③搜索慢；④运行日志要能导出 log。
+  - **导出 LOG**：`RuntimeLog.exportToDownloads(context)` 把全部日志（全文，不受 UI 24KB 截断）写到公共 Downloads：Android 10+ 走 MediaStore（无需权限），低版本落公共目录；文件名 `MisaTV-运行日志-yyyyMMdd-HHmmss.log`，Toast 提示路径。UI 运行日志页加「导出LOG」按钮。
   - **运行日志根因**：`RuntimeLog.readRecent()` 的 `if (sb.length + chunk.length > maxBytes) break`——单文件超 24KB（搜 89 站必然超）直接 break、sb 空 → "暂无运行日志"，但 `logFiles()` 仍是 1 个。改为超限时截断展示开头 + 提示点「复制」看全文。
   - **弹层配色对齐上游**：v89 结构对了但用主题色 surface（微绿白）+ onPrimaryContainer（偏黄绿），与上游纯白底+明确绿不符。改为固定浅色：纯白底、标题#1A1A1A、副标题#757575、当前浅绿圆#C8E6C9+深绿勾#2E7D32、非当前浅灰圆#ECEFF1+灰电视图标#78909C、标签#E8F5E9、分隔线#EEEEEE、头像 40dp/图标 20dp、行 padding 12dp。
   - **搜索提速（关键）**：对照上游 `search_service.dart` + `source_circuit_breaker.dart`，本地缺三机制。新增 `data/SearchBreaker.kt`（上游熔断移植）：连续失败 2 次冷却 15min/3 次 2h/4+ 24h，长期 0 结果≥8 轮跳过每 5 轮探测，成功即自愈。Repository.search() 接入：①熔断源+长期空源本轮跳过（日志"熔断跳过 N 个"）；②健康度排序（失败次数多排后、JAR/加固壳排最后）；③成功/空/失败记账；④**修正关键 bug**：单源 `withTimeout` 抛 `TimeoutCancellationException`(属 CancellationException)，旧代码 `e !is CancellationException` 把它排除 → 超时坏源永不熔断、每轮白等 40s；改为仅"本轮主动作废"才不计失败。**教训：搜索慢先查坏源是否每轮白等超时，而非盲目加并发；上游 CMS 16 worker / 蜘蛛不限并发是靠熔断+健康度排序打底，不是纯并发。**
