@@ -31,7 +31,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -345,6 +348,9 @@ private fun SourceVariantsSheet(
     onDismiss: () -> Unit,
     onOpen: (Vod) -> Unit,
 ) {
+    // 上游 showModalBottomSheet(showDragHandle=true, isScrollControlled=true,
+    //   maxHeight = 屏高 * 0.6)，顶部圆点拖手 + 60% 屏高上限。
+    val maxSheetH = (LocalConfiguration.current.screenHeightDp * 0.6f).dp
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             Surface(
@@ -352,54 +358,120 @@ private fun SourceVariantsSheet(
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
-                    Text(anchor.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-                    Spacer(Modifier.height(4.dp))
-                    Text("共 ${variants.size} 个来源，点击任一来源进入详情",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(10.dp))
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)))
-                    Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                        variants.forEach { picked ->
-                            val current = picked.siteKey == anchor.siteKey
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth().clickable { onOpen(picked) }.padding(vertical = 10.dp),
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = if (current) MaterialTheme.colorScheme.primaryContainer
-                                        else MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.size(36.dp),
-                                ) {
-                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            if (current) Icons.Default.Check else Icons.Default.Layers,
-                                            null,
-                                            tint = if (current) MaterialTheme.colorScheme.onPrimaryContainer
-                                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(picked.sourceName.ifBlank { picked.siteKey },
-                                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
-                                    if (picked.remarks.isNotBlank()) {
-                                        Text(picked.remarks, fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                    }
-                                }
+                Column(Modifier.fillMaxWidth().heightIn(max = maxSheetH)) {
+                    // 拖手（Flutter showDragHandle 的灰色圆角小横条）
+                    Box(
+                        Modifier.padding(top = 10.dp).size(width = 32.dp, height = 4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+                            .align(Alignment.CenterHorizontally)
+                    )
+                    // 标题区：variants.first.name + 副标题，fromLTRB(20, 0, 20, 12)
+                    Column(
+                        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 12.dp),
+                        horizontalAlignment = Alignment.Start,
+                    ) {
+                        Text(
+                            variants.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: anchor.name,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "共 ${variants.size} 个来源，点击任一来源进入详情",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    // Divider(height: 1)
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                    // ListView.separated(vertical padding 6, separator Divider(indent:20))
+                    Column(
+                        Modifier.fillMaxWidth().weight(1f, fill = false)
+                            .heightIn(max = maxSheetH - 120.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 6.dp)
+                    ) {
+                        variants.forEachIndexed { index, picked ->
+                            if (index > 0) {
+                                Box(
+                                    Modifier.fillMaxWidth().padding(start = 20.dp).height(1.dp)
+                                        .background(MaterialTheme.colorScheme.outlineVariant)
+                                )
                             }
+                            ListVariantRow(
+                                item = picked,
+                                current = picked.siteKey == anchor.siteKey,
+                                onClick = { onOpen(picked) },
+                            )
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/** 上游 ListTile：CircleAvatar(18) + title(sourceName +「当前」) + subtitle(year·remarks·type) + chevron。 */
+@Composable
+private fun ListVariantRow(item: Vod, current: Boolean, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        // leading: CircleAvatar(radius 18) = 36dp
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = if (current) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.size(36.dp),
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    if (current) Icons.Default.Check else Icons.Default.LiveTv,
+                    null,
+                    tint = if (current) MaterialTheme.colorScheme.onPrimaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            // title: sourceName + 当前标签
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    item.sourceName.ifBlank { item.siteKey },
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (current) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                    ) {
+                        Text(
+                            "当前", fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            }
+            // subtitle: [year, remarks, type].join(' · ')
+            val sub = listOf(item.year, item.remarks, item.type).filter { it.isNotBlank() }.joinToString(" · ")
+            if (sub.isNotBlank()) {
+                Text(sub, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(Icons.Default.KeyboardArrowRight, null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
     }
 }
 
