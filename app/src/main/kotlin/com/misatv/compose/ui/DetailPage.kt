@@ -202,8 +202,21 @@ fun DetailPage(vm: AppViewModel) {
                         Column(Modifier.weight(1f)) {
                             Text(vod.name, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.ExtraBold, color = heroTitle, maxLines = 3, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(vod.year, vod.area, vod.type, vod.remarks).filter { it.isNotBlank() }.take(5).forEach { MetaPill(it) }
+                            // v96：对齐上游 detail_page.dart 标签区——用 Wrap（这里 FlowRow）
+                            // 自动换行，放不下就换下一行；remarks 是角标定位，部分源把诊断
+                            // 信息塞进去，超 16 字截断成角标长度（如「更新至170集/共180集」），
+                            // 否则原样 Row 会被压成两行撑破胶囊、盖住真正的元数据。
+                            androidx.compose.foundation.layout.FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (vod.year.isNotBlank()) MetaPill(vod.year.trim())
+                                if (vod.area.isNotBlank()) MetaPill(vod.area.trim())
+                                if (vod.type.isNotBlank()) MetaPill(vod.type.trim())
+                                if (vod.remarks.isNotBlank()) {
+                                    val r = vod.remarks.trim()
+                                    MetaPill(if (r.length > 16) r.substring(0, 16) + "…" else r, highlight = true)
+                                }
                             }
                             Spacer(Modifier.height(12.dp))
                             if (vod.director.isNotBlank()) Text("导演 ${vod.director}", style = MaterialTheme.typography.bodySmall, color = heroBody)
@@ -534,6 +547,7 @@ private fun MetaPill(text: String, highlight: Boolean = false) {
             color = if (highlight) MaterialTheme.colorScheme.primary
                     else if (isLight) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
                     else Color.White.copy(alpha = 0.9f),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp))
     }
 }
