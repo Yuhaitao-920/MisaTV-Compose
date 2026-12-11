@@ -68,6 +68,11 @@ data class AppActions(
      * 这样无论用户从详情页、播放页还是功能/设置页进登录，登录成功后都能恢复横屏播放。
      */
     fun resumeAfterLogin() {
+        // v111 幂等闸门：登录成功后 WebView 继续跳转会再次触发 onPageFinished→polling=true，
+        // 轮询重启后第二次检测到 cookie 会再次调用本方法 → playRetryTick++ 两次 →
+        // 播放页 effect 跑两次，第一次被 composition 取消（日志 214034 的
+        // "The coroutine scope left the composition"）。恢复流程尚在飞行中时直接忽略重复调用。
+        if (vm.resumeFullscreenAfterLogin) return
         // 是否为了播放而登录：进入登录页时由播放/详情页设置的 pendingLoginProvider 判断。
         // 必须在清空前读取——功能/设置页纯账号登录时它为空，登录后不应强制跳播放页。
         val forPlay = vm.pendingLoginProvider.isNotBlank()

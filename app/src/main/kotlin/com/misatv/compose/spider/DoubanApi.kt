@@ -56,7 +56,16 @@ object DoubanApi {
         val rating: Double?,
         val author: String,
     )
-    data class DetailExtra(val recommendations: List<Rec>, val reviews: List<Review>)
+    /**
+     * 演职员（对齐上游 DoubanCastMember）：name 来自详情/演员表，avatar 为豆瓣图床 URL
+     * （已经 ImageRelay.wrap 包装），role 为饰演角色（如「饰 张三」），可为空。
+     */
+    data class CastMember(val name: String, val avatar: String, val role: String, val category: String)
+    data class DetailExtra(
+        val recommendations: List<Rec>,
+        val reviews: List<Review>,
+        val cast: List<CastMember> = emptyList(),
+    )
 
     private data class Resp(val status: Int, val body: String)
 
@@ -249,18 +258,65 @@ object DoubanApi {
             noteStatus(rvResp.status)
             val recs = if (recResp.status == 200) parseRecs(recResp.body) else emptyList()
             val reviews = if (rvResp.status == 200) parseReviews(rvResp.body) else emptyList()
+            // v111：对齐上游——演职员头像走 {mediaType}/{id}/celebrities，失败回退 credits。
+            // 与推荐/影评共用同一 subject，不重复 findSubject；头像经 ImageRelay 包装避免豆瓣图床 418。
+            val cast = loadCredits(mediaType, subject.id)
             com.misatv.compose.RuntimeLog.log(
                 "DoubanApi", "loadDetailExtra $name: $mediaType rec=${recResp.status}/${recResp.body.length}->${recs.size} " +
-                    "review=${rvResp.status}/${rvResp.body.length}->${reviews.size}",
+                    "review=${rvResp.status}/${rvResp.body.length}->${reviews.size} cast=${cast.size}",
             )
             // 空结果不能提前 return：类型可能标错（movie↔tv），必须继续试另一个类型。
+            // cast 仅作附加数据，不改变有效判断，避免媒体类型标错时提前返回丢掉推荐。
             if (recs.isEmpty() && reviews.isEmpty()) continue
-            val data = DetailExtra(recs, reviews)
+            val data = DetailExtra(recs, reviews, cast)
             extraCache[key] = System.currentTimeMillis() to data
             return data
         }
         com.misatv.compose.RuntimeLog.warn("DoubanApi", "loadDetailExtra empty: name=$name id=${subject.id} tried=$mediaTypes")
         return null
+    }
+
+    /**
+     * 演职员头像（对齐上游 _loadCredits）：详情接口只给演员名字，头像/饰演角色在
+     * {mediaType}/{id}/celebrities，个别类型无此接口时回退 credits。同步 OkHttp，IO 线程调用。
+     */
+    private fun loadCredits(mediaType: String, id: String): List<CastMember> {
+        var resp = get("$BASE/$mediaType/$id/celebrities?for_mobile=1", PC_UA)
+        noteStatus(resp.status)
+        if (resp.status == 200) return parseCredits(resp.body)
+        if (resp.status != 400 && resp.status != 404) return emptyList()
+        resp = get("$BASE/$mediaType/$id/credits?for_mobile=1", PC_UA)
+        noteStatus(resp.status)
+        if (resp.status != 200) return emptyList()
+        return parseCredits(resp.body)
+    }
+
+    /** celebrities.actors / credits.items → 演员表；头像经 ImageRelay 包装避免豆瓣图床 418。 */
+    private fun parseCredits(body: String): List<CastMember> {
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val rows = root.optJSONArray("actors") ?: root.optJSONArray("items") ?: return emptyList()
+        val out = mutableListOf<CastMember>()
+        val seen = HashSet<String>()
+        for (i in 0 until rows.length()) {
+            val raw = rows.optJSONObject(i) ?: continue
+            val name = raw.optString("name", "").trim()
+            if (name.isEmpty() || !seen.add(name)) continue
+            val avatarObj = raw.optJSONObject("avatar")
+            val avatarRaw = avatarObj?.let { it.optString("large", "").ifBlank { it.optString("normal", "") } }
+                ?.takeIf { it.isNotBlank() }
+                ?: raw.optString("avatar", "").trim()
+            val avatar = if (avatarRaw.isNotBlank()) ImageRelay.wrap(avatarRaw) else ""
+            var role = raw.optString("simple_character", "").ifBlank { raw.optString("character", "").trim() }.trim()
+            if (role.isNotEmpty() && !role.startsWith("饰")) {
+                Regex("饰\\s*([^)）]+)").find(role)?.let { role = "饰 ${it.groupValues[1].trim()}" }
+            }
+            val roles = raw.optJSONArray("roles")
+            val category = raw.optString("category", "").ifBlank {
+                if ((0 until (roles?.length() ?: 0)).any { roles?.optString(it) == "演员" }) "演员" else ""
+            }.trim()
+            out.add(CastMember(name, avatar, role, category))
+        }
+        return out
     }
 
     suspend fun loadRecommendations(name: String, year: String): List<Rec> = withContext(Dispatchers.IO) {

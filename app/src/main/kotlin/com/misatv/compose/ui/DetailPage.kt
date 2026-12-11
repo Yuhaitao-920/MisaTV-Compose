@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -384,11 +385,18 @@ fun DetailPage(vm: AppViewModel) {
                     }
                 }
             }
-            // 演职员：导演 + 主演，横向圆形头像卡片（对齐参考样式）。
-            val staff = remember(vod.id) {
-                val directors = vod.director.split("，", ",", "/", "、").map { it.trim() }.filter { it.isNotBlank() }
-                val actors = vod.actor.split("，", ",", "/", "、").map { it.trim() }.filter { it.isNotBlank() }
-                (directors.map { "导演" to it } + actors.map { "演员" to it }).take(12)
+            // v111 演职员：对齐上游 detail_page.dart 的 _CastCard —— 豆瓣人物真实头像 + 名字 + 饰演角色，
+            // 点击头像/名字全源搜索；豆瓣未返回或无头像时回退到源字段名字 + 人像剪影占位（不再显示姓氏首字）。
+            val doubanCast = doubanExtra?.cast.orEmpty()
+            val staff: List<com.misatv.compose.spider.DoubanApi.CastMember> = remember(vod.id, doubanCast) {
+                if (doubanCast.isNotEmpty()) {
+                    doubanCast.take(12)
+                } else {
+                    val directors = vod.director.split("，", ",", "/", "、").map { it.trim() }.filter { it.isNotBlank() }
+                    val actors = vod.actor.split("，", ",", "/", "、").map { it.trim() }.filter { it.isNotBlank() }
+                    (directors.map { com.misatv.compose.spider.DoubanApi.CastMember(it, "", "导演", "导演") } +
+                        actors.map { com.misatv.compose.spider.DoubanApi.CastMember(it, "", "演员", "演员") }).take(12)
+                }
             }
             if (staff.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -396,22 +404,62 @@ fun DetailPage(vm: AppViewModel) {
                     Spacer(Modifier.height(10.dp))
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        staff.forEach { (role, name) ->
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(72.dp)) {
+                        staff.forEach { member ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.width(76.dp).clickable {
+                                    // 对齐上游：点演员头像/名字 → 回主界面全源搜索该演员。
+                                    vm.pendingSearch = member.name
+                                    vm.searchScopeSite = false
+                                    actions.go("search")
+                                },
+                            ) {
                                 Surface(
-                                    shape = RoundedCornerShape(50),
+                                    shape = RoundedCornerShape(14.dp),
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                                    modifier = Modifier.size(64.dp),
+                                    modifier = Modifier.size(width = 76.dp, height = 96.dp).clip(RoundedCornerShape(14.dp)),
                                 ) {
                                     Box(Modifier.fillMaxSize(), Alignment.Center) {
-                                        Text(name.take(1), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                        if (member.avatar.isNotBlank()) {
+                                            AsyncImage(
+                                                model = member.avatar,
+                                                contentDescription = member.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        } else {
+                                            // 无头像占位：渐变底 + 人像剪影（对齐上游 _CastPlaceholder，不再用姓氏首字）。
+                                            Box(
+                                                Modifier.fillMaxSize().background(
+                                                    Brush.linearGradient(
+                                                        listOf(
+                                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                                                        )
+                                                    )
+                                                ),
+                                                Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Person,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(30.dp),
+                                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                Text(name, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
-                                Text(role, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                Text(member.name, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurface)
+                                val roleLabel = member.role.ifBlank { member.category }
+                                if (roleLabel.isNotBlank()) {
+                                    Text(roleLabel, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                }
                             }
                         }
                     }

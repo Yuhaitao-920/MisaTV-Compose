@@ -1597,6 +1597,10 @@ fun DriveLoginPage() {
     var polling by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var pageLoading by remember { mutableStateOf(true) }
+    // v111 幂等闸门：登录成功一旦处理过就锁死，防止 WebView 后续跳转触发 onPageFinished
+    // 重新置 polling=true → 二次检测 cookie → 二次 saveDriveCookie/resumeAfterLogin →
+    // 播放页解析两次（日志 214034 的 "The coroutine scope left the composition"）。
+    var loginHandled by remember { mutableStateOf(false) }
     // v51：JS 识别到二维码后把图片 dataURL 回调到这里，由 Compose 在视口正中叠加显示（不依赖网页 CSS）。
     var qrDataUrl by remember { mutableStateOf("") }
     // WebViewClient 在 factory 里创建，闭包捕获的 selected 会过时；用 rememberUpdatedState 取最新值。
@@ -1622,9 +1626,9 @@ fun DriveLoginPage() {
 
     // 定时轮询 WebView Cookie / localStorage， detects 登录成功后自动注入加固壳。
     LaunchedEffect(selected, polling) {
-        if (!polling) return@LaunchedEffect
+        if (!polling || loginHandled) return@LaunchedEffect
         val cfg = driveConfigs[selected] ?: return@LaunchedEffect
-        while (polling) {
+        while (polling && !loginHandled) {
             kotlinx.coroutines.delay(1500)
             val wv = webView
             // v60：对齐上游 useLocalStorageToken——迅雷登录后 token 在 localStorage 而非 Cookie，
@@ -1647,6 +1651,8 @@ fun DriveLoginPage() {
                 }.getOrNull()
             }
             if (!lsToken.isNullOrBlank()) {
+                if (loginHandled) return@LaunchedEffect
+                loginHandled = true
                 com.misatv.compose.RuntimeLog.log("LoginPage", "localStorage token detected provider=$selected len=${lsToken.length}")
                 vm.repo.saveDriveCookie(selected, lsToken)
                 actions.resumeAfterLogin()
@@ -1667,12 +1673,15 @@ fun DriveLoginPage() {
                 }
             }
             if (logged) {
+                if (loginHandled) return@LaunchedEffect
+                loginHandled = true
                 vm.repo.saveDriveCookie(selected, raw)
                 actions.resumeAfterLogin()
                 message = "✅ ${cfg.name}登录成功，正在返回继续播放…"
                 polling = false
                 kotlinx.coroutines.delay(700)
                 actions.back()
+                return@LaunchedEffect
             }
         }
     }
@@ -1686,6 +1695,7 @@ fun DriveLoginPage() {
                     FilterChip(selected = key == selected, onClick = {
                         selected = key
                         message = ""
+                        loginHandled = false // v111：换网盘是一次新的登录，重置幂等闸门
                         polling = true
                         loadError = null
                         pageLoading = true
@@ -1709,6 +1719,8 @@ fun DriveLoginPage() {
                 Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 20.dp, vertical = 8.dp)) {
                     XunleiLoginPanel { credential ->
+                        if (loginHandled) return@XunleiLoginPanel
+                        loginHandled = true
                         vm.repo.saveDriveCookie("thunder", credential)
                         actions.resumeAfterLogin()
                         polling = false
@@ -1723,6 +1735,8 @@ fun DriveLoginPage() {
                 Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 20.dp, vertical = 8.dp)) {
                     ProtocolLoginPanel(provider = selected, cfg = cfg) { provider, credential ->
+                        if (loginHandled) return@ProtocolLoginPanel
+                        loginHandled = true
                         vm.repo.saveDriveCookie(provider, credential)
                         actions.resumeAfterLogin()
                         polling = false
@@ -1805,7 +1819,9 @@ fun DriveLoginPage() {
                                     }
                                     override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
                                         pageLoading = false
-                                        polling = true
+                                        // v111：登录已处理后 WebView 的后续跳转（如夸克 →/list/all）不得重启轮询，
+                                        // 否则二次检测 cookie 会二次 resumeAfterLogin → 播放页解析两次。
+                                        if (!loginHandled) polling = true
                                         // v59 诊断：记录页面实际渲染情况，白屏时可从日志区分「页面空」还是「布局挤塌」。
                                         val diagKey = selectedState.value
                                         view?.evaluateJavascript(
@@ -1893,6 +1909,8 @@ fun DriveLoginPage() {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = {
                     if (manualCookie.isBlank()) { message = "请先粘贴 Cookie"; return@Button }
+                    if (loginHandled) return@Button
+                    loginHandled = true
                     vm.repo.saveDriveCookie(selected, manualCookie)
                     actions.resumeAfterLogin()
                     polling = false
