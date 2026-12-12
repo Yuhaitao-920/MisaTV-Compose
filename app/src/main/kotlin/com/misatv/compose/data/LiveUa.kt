@@ -36,7 +36,7 @@ object LiveUa {
             }
             if (hit) return r.ua
         }
-        return global
+        return globalUa
     }
 
     /** 供直播列表与频道流统一组装请求头：UA 非空时带上 User-Agent。 */
