@@ -1858,6 +1858,8 @@ fun LivePlayerPage(vm: AppViewModel) {
         if (ch.ua.isNotBlank()) m["User-Agent"] = ch.ua
         if (ch.referer.isNotBlank()) m["Referer"] = ch.referer
         m.putAll(ch.header)
+        // v134：上游 live_parser.dart 的 origin 字段，作为 Origin 头透传（已有同名头不覆盖）。
+        if (ch.origin.isNotBlank() && m.keys.none { it.equals("Origin", true) }) m["Origin"] = ch.origin
         return m
     }
     var controls by remember { mutableStateOf(true) }
@@ -1886,16 +1888,19 @@ fun LivePlayerPage(vm: AppViewModel) {
     // v118：拉取节目单（全局 EPG 地址，频道 tvg-id/名称匹配）。
     fun loadEpg() {
         val ch = channel ?: return
-        val url = vm.repo.prefs.epgUrl
-        if (url.isBlank()) {
+        // v134：线路级地址（逗号分隔）+ 频道级 epg 一起收集，对齐上游 collectEpgUrls。
+        val urls = com.misatv.compose.data.EpgCatchup.collectEpgUrls(
+            vm.repo.prefs.epgUrl, listOf(ch.epg)
+        )
+        if (urls.isEmpty()) {
             epgPrograms = emptyList()
             return
         }
         showEpg = true
         epgLoading = true
         liveScope.launch {
-            val key = ch.tvgId.ifBlank { ch.epg.ifBlank { ch.name } }
-            com.misatv.compose.data.EpgCatchup.fetch(url, key)
+            val keys = listOf(ch.tvgId, ch.epg, ch.name)
+            com.misatv.compose.data.EpgCatchup.fetch(urls, keys)
                 .onSuccess { epgPrograms = it }
                 .onFailure { epgPrograms = emptyList() }
             epgLoading = false

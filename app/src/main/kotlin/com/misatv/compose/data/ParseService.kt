@@ -36,15 +36,26 @@ object ParseService {
 
     /**
      * 解析目标地址。parses 列表来自站点配置；sniff 为网页嗅探回调（可为 null）。
+     * v134：上游 parse_play.dart 在解析接口前先处理 hhplayer 原生 bootstrap 页。
      */
     suspend fun resolve(
         parses: List<ParseBean>,
         target: String,
         sniff: (suspend (String) -> SniffHit?)? = null,
+        headers: Map<String, String> = emptyMap(),
     ): Resolution? {
         val url = unwrapRelayUrl(target.trim())
         if (url.isEmpty() || !url.matches(Regex("^https?://", RegexOption.IGNORE_CASE))) return null
         if (isMediaUrl(url)) return Resolution(url = url, via = "already-media")
+
+        // v134：巴士动漫 hhplayer 页面自带 bootstrap，按页面自己的 JSON POST 取真实流。
+        // 对齐上游 resolveParsedPlay —— 在普通解析接口/网页嗅探之前，且不依赖站点配置 parses。
+        if (HhplayerNative.isPage(url)) {
+            val direct = HhplayerNative.resolve(url, headers)
+            if (!direct.isNullOrBlank()) {
+                return Resolution(url = direct, headers = headers, via = "hhplayer-native")
+            }
+        }
 
         val deadline = System.currentTimeMillis() + BUDGET_MS
         fun left() = System.currentTimeMillis() < deadline

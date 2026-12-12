@@ -1513,10 +1513,10 @@ class Repository private constructor(context: Context) {
             // v125：parse!=0 网页播放页——调用站点配置的解析接口（parses[]）真正解析。
             // 上游顺序：JSON 接口(type 1/2) GET→POST → 网页接口(type 0) 嗅探 → 直嗅原址。
             // 本地 WebSniffer 是异步 WebView，无法在 suspend 链同步返回，这里只走 JSON 接口；
-            // 若解析接口未配置/失败，才落到下面的诊断文案（提示换线路）。
-            if (!normalized.canPlayDirectly && normalized.parse != 0 && site.parses.isNotEmpty()) {
+            // v134：hhplayer 原生解析不依赖 parses[]，故移除 site.parses 非空前置条件。
+            if (!normalized.canPlayDirectly && normalized.parse != 0) {
                 val resolved = try {
-                    ParseService.resolve(site.parses, normalized.url)
+                    ParseService.resolve(site.parses, normalized.url, headers = normalized.headers)
                 } catch (e: Throwable) {
                     RuntimeLog.warn("Parse", "解析接口异常: ${e.message}")
                     null

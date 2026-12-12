@@ -152,6 +152,11 @@ data class LiveChannel(
     val tvgName: String = "",
     val tvgChno: String = "",
     val catchupReplace: String = "",
+    /** v134：对齐上游 live_parser.dart 的 click/format/origin/parse 字段。 */
+    val click: String = "",
+    val format: String = "",
+    val origin: String = "",
+    val parse: Int? = null,
 ) {
     /** 是否声明了回看能力（上游：catchup-type 或 catchup-source 非空）。 */
     val canCatchup: Boolean get() = catchupType.isNotBlank() || catchupSource.isNotBlank()

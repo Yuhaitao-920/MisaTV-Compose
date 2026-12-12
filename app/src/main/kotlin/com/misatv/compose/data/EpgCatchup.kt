@@ -4,13 +4,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.ByteArrayInputStream
+import java.io.File
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.nio.charset.Charset
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
 
 /**
  * 直播节目单 + 回看（对齐上游 services/live/epg.dart + catchup.dart）。
@@ -22,10 +27,17 @@ object EpgCatchup {
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }
+
+    // v134：对齐上游 epg_service.dart —— 6 小时内复用缓存，回源失败退回旧缓存。
+    private const val TTL_MS = 6L * 60 * 60 * 1000
+    private const val EPG_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+    private data class CachedXml(val text: String, val at: Long)
+    private val xmlCache = mutableMapOf<String, CachedXml>()
 
     data class Program(
         val title: String,
@@ -47,18 +59,116 @@ object EpgCatchup {
 
     private val XMLTV_DATE = SimpleDateFormat("yyyyMMddHHmmss Z", Locale.getDefault())
 
-    /** 拉取并解析 XMLTV 节目单。channelKey 用 tvg-id 或频道名匹配。 */
-    suspend fun fetch(url: String, channelKey: String): Result<List<Program>> = withContext(Dispatchers.IO) {
+    /** 兼容旧调用：单个 XMLTV 地址 + 单个频道键。 */
+    suspend fun fetch(url: String, channelKey: String): Result<List<Program>> =
+        fetch(listOf(url), listOf(channelKey))
+
+    /**
+     * v134：对齐上游 epg_service.dart —— 多地址、多频道键，6h 内存/磁盘缓存，
+     * gzip/GBK 解码，回源失败退回旧缓存（不阻断直播播放）。
+     */
+    suspend fun fetch(
+        urls: Collection<String>,
+        channelKeys: Collection<String>,
+        refresh: Boolean = false,
+    ): Result<List<Program>> = withContext(Dispatchers.IO) {
         runCatching {
-            if (url.isBlank()) return@runCatching emptyList()
-            val req = Request.Builder().url(url).get().build()
-            val xml = client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("EPG HTTP ${resp.code}")
-                resp.body?.string().orEmpty()
+            val keys = channelKeys.map { it.trim().replace(" ", "") }.filter { it.isNotBlank() }.toSet()
+            val all = mutableListOf<Program>()
+            for (u in urls.map { it.trim() }.filter { it.isNotBlank() }.distinct()) {
+                val xml = loadXml(u, refresh) ?: continue
+                all += parseXmltv(xml, "")
             }
-            parseXmltv(xml, channelKey)
+            if (keys.isEmpty()) {
+                all.sortedBy { it.startMs }
+            } else {
+                all.filter { p ->
+                    val chKey = p.channelId.trim().replace(" ", "")
+                    keys.any { k -> chKey.equals(k, true) }
+                }.sortedBy { it.startMs }
+            }
         }
     }
+
+    /** 对齐上游 collectEpgUrls：线路级地址为先，频道级 epg 兜底；跳过模板/非 http/非 xml|gz。 */
+    fun collectEpgUrls(liveEpg: String, channelEpgs: Collection<String>): List<String> {
+        val out = mutableListOf<String>()
+        fun push(raw: String) {
+            val t = raw.trim()
+            if (t.isEmpty() || t.contains('{')) return
+            if (!t.startsWith("http://", true) && !t.startsWith("https://", true)) return
+            val low = t.lowercase()
+            if (!low.contains("xml") && !low.contains("gz")) return
+            if (!out.contains(t)) out += t
+        }
+        liveEpg.split(',').forEach(::push)
+        channelEpgs.forEach(::push)
+        return out
+    }
+
+    private fun loadXml(url: String, refresh: Boolean): String? {
+        val now = System.currentTimeMillis()
+        val mem = xmlCache[url]
+        if (!refresh && mem != null && now - mem.at < TTL_MS) return mem.text
+        val file = cacheFile(url)
+        if (!refresh && file.exists() && now - file.lastModified() < TTL_MS) {
+            val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+            if (!text.isNullOrBlank()) {
+                xmlCache[url] = CachedXml(text, file.lastModified())
+                return text
+            }
+        }
+        val fresh = runCatching { fetchText(url) }.getOrNull()
+        if (!fresh.isNullOrBlank()) {
+            xmlCache[url] = CachedXml(fresh, now)
+            runCatching {
+                file.parentFile?.mkdirs()
+                file.writeText(fresh, Charsets.UTF_8)
+            }
+            return fresh
+        }
+        // 回源失败：宁可用旧缓存，也不要让节目单整页空白。
+        if (file.exists()) {
+            val stale = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+            if (!stale.isNullOrBlank()) {
+                xmlCache[url] = CachedXml(stale, file.lastModified())
+                return stale
+            }
+        }
+        return mem?.text
+    }
+
+    private fun fetchText(url: String): String {
+        val req = Request.Builder().url(url).get()
+            .header("User-Agent", EPG_UA).header("Accept", "*/*").build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("EPG HTTP ${resp.code}")
+            var bytes = resp.body?.bytes().orEmpty()
+            if (bytes.size > 1 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) {
+                bytes = GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
+            }
+            return decodeXml(bytes)
+        }
+    }
+
+    private fun decodeXml(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        val head = String(bytes.copyOfRange(0, minOf(256, bytes.size)), Charset.forName("ISO-8859-1"))
+        val enc = Regex("""encoding\s*=\s*["']([\w-]+)["']""", RegexOption.IGNORE_CASE)
+            .find(head)?.groupValues?.getOrNull(1)?.lowercase() ?: "utf-8"
+        val charset = when (enc) {
+            "gbk", "gb2312", "gb18030" -> Charset.forName("GBK")
+            else -> Charsets.UTF_8
+        }
+        return String(bytes, charset).replace("\uFEFF", "")
+    }
+
+    private fun cacheFile(url: String): File =
+        File(File(Repository.appContext().filesDir, "epg_cache"), md5(url) + ".xml")
+
+    private fun md5(s: String): String =
+        MessageDigest.getInstance("MD5").digest(s.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 
     /** 解析 XMLTV <programme start= stop= channel=> <title>…</title>。 */
     fun parseXmltv(xml: String, channelKey: String): List<Program> {

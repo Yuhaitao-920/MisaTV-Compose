@@ -4,17 +4,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * v133：直播订阅解析增强（对齐上游 services/live/live_parser.dart）。
+ * v134：直播订阅解析增强（对齐上游 services/live/live_parser.dart + core/utils/text_utils.dart）。
  *
  * 旧 parseLiveList 只认 `#EXTINF` + 单行 `name,url`，本解析器补齐：
- *  - TVBox JSON 订阅：`[{group, channels:[{name, urls, logo, ua, referer, header, catchup...}]}]`
- *  - M3U：顶层 meta / 设置行 / `url|K=V&K2=V2` 内联头 / tvg-* / catchup-\u0001 三段
- *  - TXT：`分组,#genre#` 分组、`name,url1#url2` 多线路、内联头
+ *  - TVBox JSON 订阅：group/channels，逐频道 ua/referer/header/click/format/origin/parse/catchup/tvg-*
+ *  - M3U：顶层 meta / 裸设置行（ua=、parse=、click=、format=、origin=、referer=、header=、
+ *    #EXTHTTP: / #EXTVLCOPT: / #KODIPROP:）/ `url|K=V&K2=V2` 内联头 / catchup-\u0001 三段
+ *  - TXT：`分组,#genre#` 分组、`name,url1#url2` 多线路、设置行与内联头
  *  - 直链播放列表识别（订阅地址本身就是 HLS 媒体清单时按单条流处理）
- *  - 逐频道 ua / referer / header / tvg-name / tvg-chno / catchup-replace
  *
- * 纯函数，输入原文输出扁平 List<LiveChannel>（本地是单层模型，group 落在字段上；
- * 同一频道的多个线路输出为多条同名 LiveChannel，供播放器同名换线）。
+ * 本地是扁平模型，同一频道的多个线路输出为多条同名 LiveChannel（供播放器同名换线）。
  */
 object LiveParser {
     private const val DEFAULT_GROUP = "默认"
@@ -37,12 +36,7 @@ object LiveParser {
         )
     }
 
-    /**
-     * 统一入口：JSON → M3U → TXT 自动判别。
-     * @param sourceLabel 订阅源名，作为 group 前缀（对齐旧 parseLiveList）。
-     * @param defaultUa 订阅级默认 UA（对齐上游 applyDefaults）。
-     * @param defaultReferer 订阅级默认 Referer。
-     */
+    /** 统一入口：JSON → M3U → TXT 自动判别。 */
     fun parse(
         raw: String,
         sourceLabel: String = "",
@@ -52,9 +46,9 @@ object LiveParser {
         val s = raw.trim().trimStart('\uFEFF')
         if (s.isEmpty()) return emptyList()
         val parsed = when {
-            s.startsWith("[") && s.contains("\"channels\"") -> parseJson(s, sourceLabel)
-            s.startsWith("#EXTM3U", true) || s.contains("#EXTINF") -> parseM3u(s, sourceLabel)
-            else -> parseTxt(s, sourceLabel)
+            s.startsWith("[") && s.contains("\"channels\"") -> parseJson(s)
+            s.startsWith("#EXTM3U", true) || s.contains("#EXTINF") -> parseM3u(s)
+            else -> parseTxt(s)
         }
         return parsed.map { it.applyDefaults(sourceLabel, defaultUa, defaultReferer) }
     }
@@ -70,8 +64,111 @@ object LiveParser {
         return ch
     }
 
+    /** 上游 _Channel 的本地等价：把散落的 meta 收齐后一次性构造 LiveChannel。 */
+    private class Meta {
+        var logo = ""
+        var epg = ""
+        var ua = ""
+        var click = ""
+        var format = ""
+        var origin = ""
+        var referer = ""
+        var tvgId = ""
+        var tvgName = ""
+        var tvgChno = ""
+        var parse: Int? = null
+        var catchupType = ""
+        var catchupSource = ""
+        var catchupReplace = ""
+        val header = linkedMapOf<String, String>()
+
+        fun copyFrom(other: Meta) {
+            if (logo.isBlank()) logo = other.logo
+            if (epg.isBlank()) epg = other.epg
+            if (ua.isBlank()) ua = other.ua
+            if (click.isBlank()) click = other.click
+            if (format.isBlank()) format = other.format
+            if (origin.isBlank()) origin = other.origin
+            if (referer.isBlank()) referer = other.referer
+            if (tvgId.isBlank()) tvgId = other.tvgId
+            if (tvgName.isBlank()) tvgName = other.tvgName
+            if (tvgChno.isBlank()) tvgChno = other.tvgChno
+            if (parse == null) parse = other.parse
+            if (catchupType.isBlank()) catchupType = other.catchupType
+            if (catchupSource.isBlank()) catchupSource = other.catchupSource
+            if (catchupReplace.isBlank()) catchupReplace = other.catchupReplace
+            for ((k, v) in other.header) header.putIfAbsent(k, v)
+        }
+
+        /** 对齐上游 _mergeMetaToChannel：已知键落字段，header 落请求头。 */
+        fun merge(src: Map<String, String>) {
+            for ((rawKey, value) in src) {
+                when (rawKey.lowercase()) {
+                    "logo" -> if (logo.isBlank()) logo = value
+                    "epg" -> if (epg.isBlank()) epg = value
+                    "ua" -> if (ua.isBlank()) ua = value
+                    "click" -> if (click.isBlank()) click = value
+                    "format" -> if (format.isBlank()) format = value
+                    "origin" -> if (origin.isBlank()) origin = value
+                    "referer", "referrer" -> if (referer.isBlank()) referer = value
+                    "tvg-id" -> if (tvgId.isBlank()) tvgId = value
+                    "tvg-name" -> if (tvgName.isBlank()) tvgName = value
+                    "tvg-chno" -> if (tvgChno.isBlank()) tvgChno = value
+                    "parse" -> if (parse == null) parse = value.toIntOrNull()
+                    "catchup" -> applyCatchup(value)
+                    "header" -> mergeHeader(value)
+                    else -> Unit
+                }
+            }
+        }
+
+        private fun applyCatchup(value: String) {
+            if (value.contains('\u0001')) {
+                val p = value.split('\u0001', limit = 3)
+                if (p.isNotEmpty()) catchupType = p[0]
+                if (p.size > 1 && catchupSource.isBlank()) catchupSource = p[1]
+                if (p.size > 2) catchupReplace = p[2]
+            } else {
+                catchupType = value
+            }
+        }
+
+        private fun mergeHeader(value: String) {
+            val v = value.trim()
+            if (v.startsWith("{")) {
+                runCatching {
+                    val jo = JSONObject(v)
+                    jo.keys().forEach { k -> header.putIfAbsent(k, jo.optString(k)) }
+                }
+                return
+            }
+            parseKv(v).forEach { (k, v2) -> header.putIfAbsent(k, v2) }
+        }
+
+        fun channel(name: String, url: String, group: String): LiveChannel = LiveChannel(
+            name = name.ifBlank { DEFAULT_CHANNEL },
+            url = url,
+            group = group.ifBlank { DEFAULT_GROUP },
+            logo = logo,
+            epg = epg.ifBlank { tvgName },
+            tvgId = tvgId,
+            tvgName = tvgName,
+            tvgChno = tvgChno,
+            ua = ua,
+            referer = referer,
+            header = header.toMap(),
+            catchupType = catchupType,
+            catchupSource = catchupSource,
+            catchupReplace = catchupReplace,
+            click = click,
+            format = format,
+            origin = origin,
+            parse = parse,
+        )
+    }
+
     // ── JSON 订阅 ─────────────────────────────────────────────────────
-    private fun parseJson(raw: String, sourceLabel: String): List<LiveChannel> = runCatching {
+    private fun parseJson(raw: String): List<LiveChannel> = runCatching {
         val arr = JSONArray(raw)
         val out = mutableListOf<LiveChannel>()
         for (i in 0 until arr.length()) {
@@ -87,108 +184,92 @@ object LiveParser {
                 }
                 co.optString("url").takeIf { isLiveUrl(it) }?.let { urls += it }
                 if (urls.isEmpty()) continue
-                val headerMap = mutableMapOf<String, String>()
+
+                val meta = Meta()
                 co.optJSONObject("header")?.let { ho ->
-                    ho.keys().forEach { k -> headerMap[k] = ho.optString(k) }
+                    ho.keys().forEach { k -> meta.header[k] = ho.optString(k) }
                 }
-                val ua = co.optString("ua")
-                val referer = co.optString("referer")
-                val logo = co.optString("logo")
-                val epg = co.optString("epg")
-                var ct = ""
-                var cs = co.optString("catchup-source")
-                var cr = co.optString("catchup-replace")
+                val rawMeta = linkedMapOf<String, String>()
+                listOf("logo", "epg", "ua", "click", "format", "origin", "referer",
+                    "tvg-id", "tvg-name", "tvg-chno").forEach { k ->
+                    co.optString(k).takeIf { it.isNotBlank() }?.let { rawMeta[k] = it }
+                }
+                co.optString("parse").takeIf { it.isNotBlank() }?.let { rawMeta["parse"] = it }
+                co.optString("catchup-source").takeIf { it.isNotBlank() }?.let { rawMeta["catchup-source"] = it }
+                co.optString("catchup-replace").takeIf { it.isNotBlank() }?.let { rawMeta["catchup-replace"] = it }
                 co.optJSONObject("catchup")?.let { cj ->
-                    ct = cj.optString("type")
-                    if (cs.isBlank()) cs = cj.optString("source")
-                    if (cr.isBlank()) cr = cj.optString("replace")
+                    listOf("type", "source", "replace").forEach { k ->
+                        cj.optString(k).takeIf { it.isNotBlank() }?.let { rawMeta["catchup-$k"] = it }
+                    }
                 }
-                for (u in urls) {
-                    out += LiveChannel(
-                        name = name, url = u, group = group, logo = logo, epg = epg,
-                        tvgId = co.optString("tvg-id"), tvgName = co.optString("tvg-name"),
-                        tvgChno = co.optString("tvg-chno"), ua = ua, referer = referer,
-                        header = headerMap.toMap(), catchupType = ct, catchupSource = cs,
-                        catchupReplace = cr,
-                    )
+                meta.merge(rawMeta)
+                // meta.merge 只认 catchup / header；这里补 JSON 专属的 catchup-* 键。
+                meta.catchupType = co.optJSONObject("catchup")?.optString("type")?.ifBlank { meta.catchupType } ?: meta.catchupType
+                meta.catchupSource = co.optString("catchup-source").ifBlank {
+                    co.optJSONObject("catchup")?.optString("source")?.ifBlank { meta.catchupSource } ?: meta.catchupSource
                 }
+                meta.catchupReplace = co.optString("catchup-replace").ifBlank {
+                    co.optJSONObject("catchup")?.optString("replace")?.ifBlank { meta.catchupReplace } ?: meta.catchupReplace
+                }
+                for (u in urls) out += meta.channel(name, u, group)
             }
         }
         out
     }.getOrDefault(emptyList())
 
     // ── M3U ───────────────────────────────────────────────────────────
-    private fun parseM3u(raw: String, sourceLabel: String): List<LiveChannel> {
+    private fun parseM3u(raw: String): List<LiveChannel> {
         val text = raw.replace("\r\n", "\n").replace('\r', '\n')
         val out = mutableListOf<LiveChannel>()
         var currentGroup = DEFAULT_GROUP
-        var pendingName = ""; var pendingLogo = ""; var pendingTvgId = ""; var pendingTvgName = ""; var pendingTvgChno = ""
-        var pendingCt = ""; var pendingCs = ""; var pendingCr = ""; var pendingUa = ""; var pendingRef = ""
-        var pendingHeader = emptyMap<String, String>()
+        var pending = Meta()
         for (rawLine in text.split('\n')) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
-            if (line.startsWith("#EXTM3U", true)) continue
+            if (line.startsWith("#EXTM3U", true)) {
+                pending = Meta(); pending.merge(m3uMeta(line)); continue
+            }
+            if (isSettingLine(line) || isSettingLine(line.removePrefix("#"))) {
+                pending.merge(m3uSettings(line)); continue
+            }
             if (line.startsWith("#EXTINF", true) || line.contains("#EXTINF")) {
-                val comma = line.indexOf(',')
-                pendingName = if (comma >= 0) line.substring(comma + 1).trim() else ""
                 currentGroup = normGroup(attr(line, "group-title")).ifBlank { currentGroup }
-                pendingLogo = attr(line, "tvg-logo")
-                pendingTvgId = attr(line, "tvg-id")
-                pendingTvgName = attr(line, "tvg-name")
-                pendingTvgChno = attr(line, "tvg-chno")
-                val cu = attr(line, "catchup").ifBlank { attr(line, "catchup-type") }
-                pendingCs = attr(line, "catchup-source")
-                var ct = cu
-                if (cu.contains('\u0001')) {
-                    val p = cu.split('\u0001', limit = 3); ct = p[0]
-                    if (p.size > 1 && pendingCs.isBlank()) pendingCs = p[1]
-                    if (p.size > 2) pendingCr = p[2]
-                }
-                pendingCt = ct
-                pendingUa = attr(line, "ua")
-                pendingRef = attr(line, "referer")
-                pendingHeader = parseKv(attr(line, "header")).ifEmpty { pendingHeader }
+                val ch = Meta()
+                ch.merge(m3uMeta(line))
+                ch.copyFrom(pending)
+                pending = ch
                 continue
             }
-            if (line.startsWith("#")) {
-                if (line.contains("=")) pendingHeader = pendingHeader + parseKv(line.removePrefix("#").trim())
-                continue
-            }
+            if (line.startsWith("#")) continue
             val parts = line.split('|', limit = 2)
             val url = parts[0].trim()
             if (!isLiveUrl(url)) continue
-            val hdr = pendingHeader + (if (parts.size > 1) parseKv(parts[1]) else emptyMap())
-            out += LiveChannel(
-                name = pendingName.ifBlank { DEFAULT_CHANNEL }, url = url,
-                group = currentGroup.ifBlank { DEFAULT_GROUP }, logo = pendingLogo,
-                epg = pendingTvgName, tvgId = pendingTvgId, tvgName = pendingTvgName,
-                tvgChno = pendingTvgChno, ua = pendingUa, referer = pendingRef,
-                header = hdr, catchupType = pendingCt, catchupSource = pendingCs,
-                catchupReplace = pendingCr,
-            )
-            pendingName = ""; pendingLogo = ""; pendingTvgId = ""; pendingTvgName = ""; pendingTvgChno = ""
-            pendingCt = ""; pendingCs = ""; pendingCr = ""; pendingUa = ""; pendingRef = ""; pendingHeader = emptyMap()
+            if (parts.size > 1) {
+                // 上游 _parseHeaderString：url|K=V 全部作为请求头，不当作 ua/origin 字段。
+                parseKv(parts[1]).forEach { (k, v) -> pending.header.putIfAbsent(k, v) }
+            }
+            out += pending.channel("", url, currentGroup)
+            pending = Meta()
         }
         return out
     }
 
     // ── TXT ───────────────────────────────────────────────────────────
-    private fun parseTxt(raw: String, sourceLabel: String): List<LiveChannel> {
+    private fun parseTxt(raw: String): List<LiveChannel> {
         val text = raw.replace("\r\n", "\n").replace('\r', '\n')
         val out = mutableListOf<LiveChannel>()
         var group = DEFAULT_GROUP
-        var pendingHeader = emptyMap<String, String>()
+        var pending = Meta()
         for (rawLine in text.split('\n')) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
-            if (line.startsWith("#")) {
-                if (line.contains("=")) pendingHeader = pendingHeader + parseKv(line.removePrefix("#").trim())
-                continue
+            if (isSettingLine(line) || isSettingLine(line.removePrefix("#"))) {
+                pending.merge(m3uSettings(line)); continue
             }
+            if (line.startsWith("#")) continue
             if (line.contains("#genre#")) {
                 group = normGroup(line.split(',', limit = 2)[0].trim()).ifBlank { DEFAULT_GROUP }
-                pendingHeader = emptyMap()
+                pending = Meta()
                 continue
             }
             if (!line.contains(",")) continue
@@ -198,26 +279,82 @@ object LiveParser {
                 val parts = piece.trim().split('|', limit = 2)
                 val u = parts[0].trim()
                 if (!isLiveUrl(u)) continue
-                val hdr = pendingHeader + (if (parts.size > 1) parseKv(parts[1]) else emptyMap())
-                out += LiveChannel(
-                    name = name.ifBlank { DEFAULT_CHANNEL }, url = u, group = group,
-                    header = hdr,
-                )
+                val ch = Meta(); ch.copyFrom(pending)
+                if (parts.size > 1) parseKv(parts[1]).forEach { (k, v) -> ch.header.putIfAbsent(k, v) }
+                out += ch.channel(name, u, group)
             }
-            pendingHeader = emptyMap()
+            pending = Meta()
         }
         return out
     }
 
     private fun normGroup(s: String): String = s.trim().trim('"')
 
+    /** 对齐上游 m3uMeta：EXTINF 里的 tvg-* / ua / catchup 三段。 */
+    private fun m3uMeta(line: String): Map<String, String> {
+        val out = linkedMapOf<String, String>()
+        fun put(k: String, v: String) { if (v.isNotBlank()) out[k] = v }
+        put("logo", attr(line, "tvg-logo"))
+        put("epg", attr(line, "tvg-url"))
+        put("tvg-id", attr(line, "tvg-id"))
+        put("tvg-name", attr(line, "tvg-name"))
+        put("tvg-chno", attr(line, "tvg-chno"))
+        put("ua", attr(line, "ua"))
+        val catchup = attr(line, "catchup")
+        val source = attr(line, "catchup-source")
+        val replace = attr(line, "catchup-replace")
+        if (catchup.isNotBlank() || source.isNotBlank() || replace.isNotBlank()) {
+            out["catchup"] = "$catchup\u0001$source\u0001$replace"
+        }
+        return out
+    }
+
+    /** 对齐上游 isSettingLine：裸 ua=/parse=/click=/... 与 VLC/Kodi 特殊行。 */
+    private fun isSettingLine(line: String): Boolean {
+        val l = line.trim()
+        return listOf("ua", "parse", "click", "player", "header", "format", "origin", "referer")
+            .any { l.startsWith(it, true) } ||
+            l.startsWith("#EXTHTTP:", true) ||
+            l.startsWith("#EXTVLCOPT:", true) ||
+            l.startsWith("#KODIPROP:", true)
+    }
+
+    /** 对齐上游 m3uSettings。 */
+    private fun m3uSettings(raw: String): Map<String, String> {
+        val line = raw.trim()
+        val out = linkedMapOf<String, String>()
+        fun value(key: String): String {
+            val idx = line.indexOf("$key=", ignoreCase = true)
+            if (idx < 0) return ""
+            return line.substring(idx + key.length + 1).trim().trim('"')
+        }
+        fun put(k: String, v: String) { if (v.isNotBlank()) out[k] = v }
+        put("ua", value("ua"))
+        put("parse", value("parse"))
+        put("click", value("click"))
+        put("header", value("header"))
+        put("format", value("format"))
+        put("origin", value("origin"))
+        put("referer", value("referer"))
+        if (line.startsWith("#EXTHTTP:", true)) put("header", line.substringAfter(":").trim())
+        if (line.startsWith("#EXTVLCOPT:", true)) {
+            if (line.contains("http-user-agent", true)) put("ua", value("http-user-agent"))
+            if (line.contains("http-origin", true)) put("origin", value("http-origin"))
+            if (line.contains("http-referrer", true)) put("referer", value("http-referrer"))
+        }
+        if (line.startsWith("#KODIPROP:", true) && line.contains("manifest_type=", true)) {
+            put("format", value("manifest_type"))
+        }
+        return out
+    }
+
     private fun attr(line: String, key: String): String =
         Regex("$key\\s*=\\s*\"([^\"]*)\"", RegexOption.IGNORE_CASE)
             .find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
 
-    /** `K=V&K2=V2`（值可带引号），用于内联请求头 / 设置行。 */
+    /** `K=V&K2=V2`（值可带引号）：上游 url| 内联头与 header= 设置行。 */
     private fun parseKv(text: String): Map<String, String> {
-        val out = mutableMapOf<String, String>()
+        val out = linkedMapOf<String, String>()
         for (param in text.split('&')) {
             val idx = param.indexOf('=')
             if (idx <= 0) continue
