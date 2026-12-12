@@ -168,6 +168,13 @@ class SyncplayClient(private val host: String, private val port: Int) {
         send(buildJsonObject { put("Chat", text) })
     }
 
+    /** 同步发送（房主退出前广播 close 用）：不走协程，保证在 disconnect 之前写出。 */
+    fun sendChatNow(message: String) {
+        val text = message.trim()
+        if (text.isEmpty() || !connected) return
+        runCatching { send(buildJsonObject { put("Chat", text) }) }
+    }
+
     suspend fun requestList() = withContext(Dispatchers.IO) {
         if (connected) send(buildJsonObject { put("List", JsonObject(emptyMap<String, kotlinx.serialization.json.JsonElement>())) })
     }

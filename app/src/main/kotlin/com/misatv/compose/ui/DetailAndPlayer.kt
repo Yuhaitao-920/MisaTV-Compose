@@ -702,6 +702,12 @@ fun PlayerPage(vm: AppViewModel) {
         }
         com.misatv.compose.party.PartyState.currentPositionMs = { player.currentPosition }
         com.misatv.compose.party.PartyState.currentPaused = { !player.isPlaying }
+        // v129 上游 348cf7a5：房间内任何人点「同步进度」强制对齐到发起人位置。
+        com.misatv.compose.party.PartyState.onForceSync = { ms ->
+            if (com.misatv.compose.party.PartyState.active && kotlin.math.abs(player.currentPosition - ms) > 600L) {
+                player.seekTo(ms)
+            }
+        }
         // v128 上游 party_media：房主提供当前可播直链（headers 去登录态后分发），
         // 没有订阅的观众收到后直接起播并对齐片名/进度。
         com.misatv.compose.party.PartyState.currentMedia = {
@@ -726,6 +732,7 @@ fun PlayerPage(vm: AppViewModel) {
             com.misatv.compose.party.PartyState.onRemoteSeek = null
             com.misatv.compose.party.PartyState.currentPositionMs = null
             com.misatv.compose.party.PartyState.currentPaused = null
+            com.misatv.compose.party.PartyState.onForceSync = null
             com.misatv.compose.party.PartyState.currentMedia = null
             com.misatv.compose.party.PartyState.onRemoteMedia = null
         }

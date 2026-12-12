@@ -25,10 +25,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -56,6 +59,15 @@ fun PartyPage() {
     var status by remember { mutableStateOf(if (PartyState.active) "已组队" else "未组队") }
     var chatText by remember { mutableStateOf("") }
     val clipboard = LocalClipboardManager.current
+    // v129：房间解散/限频倒计时是 PartyState 普通字段，用 1s tick 驱动 Compose 刷新。
+    var tick by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) {
+        while (true) { delay(1000L); tick++ }
+    }
+    // 读取 tick 以确保每秒重组，从而刷新下面两个 PartyState 普通字段。
+    @Suppress("UNUSED_VARIABLE") val clock = tick
+    val closedReason = PartyState.roomClosedReason
+    val syncWait = PartyState.syncCooldownLeft
 
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF10141C), Color(0xFF0A0D13))))) {
         LazyColumn(
@@ -144,6 +156,38 @@ fun PartyPage() {
                         } else {
                             PartyState.roster.forEach { Text("• $it", color = Color.White.copy(0.85f), style = MaterialTheme.typography.bodyMedium) }
                         }
+                    }
+                }
+            }
+
+            // v129 上游 348cf7a5：手动同步进度 / 房主解散提示 / 退出房间。
+            item {
+                Spacer(Modifier.height(16.dp))
+                GlassPanel(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("房间操作", fontWeight = FontWeight.Bold, color = Color.White)
+                        Spacer(Modifier.height(6.dp))
+                        if (closedReason.isNotBlank()) {
+                            Text(closedReason, color = Color(0xFFFFB4A2), style = MaterialTheme.typography.bodyMedium)
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        Row {
+                            Button(
+                                enabled = PartyState.active && syncWait == 0,
+                                onClick = {
+                                    val pos = PartyState.currentPositionMs?.invoke() ?: 0L
+                                    val ok = PartyState.requestSync(pos)
+                                    status = if (ok) "已发起同步，房间成员正在对齐…" else "同步太频繁，请稍后再试"
+                                },
+                            ) { Text(if (syncWait > 0) "同步进度(${syncWait}s)" else "同步进度") }
+                            Spacer(Modifier.size(10.dp))
+                            Button(onClick = {
+                                PartyState.disconnect()
+                                status = "已退出房间"
+                            }) { Text("退出房间") }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text("进度漂移时点「同步进度」把全房间拉齐；进播放页后以当前播放位置为准。", color = Color.White.copy(0.5f), style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
