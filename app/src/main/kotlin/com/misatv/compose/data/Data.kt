@@ -501,13 +501,13 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putBoolean("eula_accepted", value).apply()
 
     var subscriptionUrl: String
+        get() = sp.getString("subscription_url", "").orEmpty()
+        set(value) = sp.edit().putString("subscription_url", value).apply()
 
     /** v126④：订阅「链接→自定义名」映射 JSON（ProfileNameSync，LWW 跨端同步）。 */
     var profileNamesJson: String
         get() = sp.getString("profile_names_json", "[]").orEmpty()
         set(value) = sp.edit().putString("profile_names_json", value).apply()
-        get() = sp.getString("subscription_url", "").orEmpty()
-        set(value) = sp.edit().putString("subscription_url", value).apply()
 
     var sitesJson: String
         get() = sp.getString("sites_json", "").orEmpty()
