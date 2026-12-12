@@ -99,11 +99,11 @@ object UpdateDownloader {
                     error("APK 校验失败（SHA256 不匹配），已删除损坏文件")
                 }
             }
-            RuntimeLog.log("UpdateDownloader", "下载完成 ${file.length()} bytes ${file.absolutePath}")
+            com.misatv.compose.RuntimeLog.log("UpdateDownloader", "下载完成 ${file.length()} bytes ${file.absolutePath}")
             Result.success(file)
         } catch (e: Throwable) {
             if (e is DownloadAborted || cancel.cancelled) {
-                RuntimeLog.log("UpdateDownloader", "下载已取消")
+                com.misatv.compose.RuntimeLog.log("UpdateDownloader", "下载已取消")
             }
             Result.failure(e)
         }
@@ -169,7 +169,7 @@ object UpdateDownloader {
                 Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
         } catch (e: Throwable) {
-            RuntimeLog.log("UpdateDownloader", "打不开安装权限设置：${e.message}")
+            com.misatv.compose.RuntimeLog.log("UpdateDownloader", "打不开安装权限设置：${e.message}")
             try {
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
