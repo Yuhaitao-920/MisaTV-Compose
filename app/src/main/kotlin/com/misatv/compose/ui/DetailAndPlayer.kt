@@ -565,7 +565,7 @@ fun PlayerPage(vm: AppViewModel) {
             for (g in player.currentTracks.groups) {
                 if (g.type != androidx.media3.common.C.TRACK_TYPE_AUDIO) continue
                 for (i in 0 until g.length) {
-                    val f = g.getFormat(i)
+                    val f = g.getTrackFormat(i)
                     val lang = f.language?.takeIf { it.isNotBlank() && it != "und" } ?: "音轨"
                     val ch = when (f.channelCount) { 2 -> "立体声"; 6 -> "5.1"; 8 -> "7.1"; else -> "" }
                     val label = listOf(lang, f.label?.takeIf { it.isNotBlank() }, ch, if (f.bitrate > 0) "${f.bitrate / 1000}kbps" else "")
