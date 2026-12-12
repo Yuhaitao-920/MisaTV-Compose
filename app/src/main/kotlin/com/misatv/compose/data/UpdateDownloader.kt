@@ -140,7 +140,7 @@ object UpdateDownloader {
                 out.flush()
             }
         }
-        onProgress(received = file.length(), total = total)
+        onProgress(file.length(), total)
     }
 
     private class DownloadAborted : Exception("下载已取消")
