@@ -3374,3 +3374,68 @@ fun SkipSegmentsPage(vm: AppViewModel) {
         }
     }
 }
+
+/**
+ * v127：蜘蛛 action 返回的内置浏览器页（对齐上游 spider_action_web_page.dart）。
+ * 登录成功后 cookie 规则命中的键相对打开时发生变化就自动关闭页面，
+ * 与网盘面板共用同一个 WebView CookieManager，登录态可被后续取链直接使用。
+ */
+@Composable
+fun SpiderWebPage(vm: AppViewModel) {
+    val web = vm.spiderWeb
+    val actions = LocalAppActions.current
+    if (web == null) {
+        LaunchedEffect(Unit) { actions.back() }
+        return
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val done = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val initial = remember(web.url) {
+        val cm = android.webkit.CookieManager.getInstance()
+        web.cookies.associate { rule ->
+            rule.url to rule.keys.associateWith { key -> spiderCookieValue(cm.getCookie(rule.url), key) }
+        }
+    }
+    SubPage("配置中心") {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                android.webkit.WebView(ctx).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.javaScriptCanOpenWindowsAutomatically = true
+                    android.webkit.CookieManager.getInstance().setAcceptCookie(true)
+                    webViewClient = object : android.webkit.WebViewClient() {
+                        override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            if (web.cookies.isEmpty() || !done.compareAndSet(false, true)) return
+                            val cm = android.webkit.CookieManager.getInstance()
+                            val satisfied = web.cookies.all { rule ->
+                                val before = initial[rule.url].orEmpty()
+                                val now = cm.getCookie(rule.url).orEmpty()
+                                rule.keys.all { key ->
+                                    val v = spiderCookieValue(now, key)
+                                    v != null && v != before[key]
+                                }
+                            }
+                            if (satisfied) {
+                                android.widget.Toast.makeText(context, "登录成功，正在返回", android.widget.Toast.LENGTH_SHORT).show()
+                                actions.back()
+                            } else {
+                                done.set(false)
+                            }
+                        }
+                    }
+                    loadUrl(web.url)
+                }
+            },
+        )
+    }
+}
+
+private fun spiderCookieValue(raw: String?, key: String): String? {
+    if (raw.isNullOrBlank()) return null
+    return raw.split(';').map { it.trim() }
+        .firstOrNull { it.startsWith("$key=", ignoreCase = true) }
+        ?.substringAfter('=')
+}

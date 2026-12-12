@@ -99,6 +99,8 @@ data class Vod(
     val sameFromOther: Int = 0,
     // v125：网盘目录条目（对齐上游 vod_tag=1/folder）。点开后进入目录浏览而非普通详情。
     val isFolder: Boolean = false,
+    // v127：TVBox 蜘蛛 action —— 配置中心 / 网盘扫码登录入口（对齐上游 VodItem.action）。
+    val action: String = "",
 ) {
     val score: String get() = if (remarks.isBlank()) "暂无评分" else remarks
 }
@@ -399,6 +401,7 @@ object VodParser {
                 val tag = o["vod_tag"].str()
                 tag == "1" || tag.equals("folder", true) || o["vod_class"].str().equals("folder", true)
             }.getOrDefault(false),
+            action = o["action"].str(),
         )
     }
 

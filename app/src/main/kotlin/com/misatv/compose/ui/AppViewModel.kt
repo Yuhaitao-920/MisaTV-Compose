@@ -180,6 +180,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** v120 设备流转：本集为接收方临时直链，不写观看历史与断点（对齐上游 ephemeral）。 */
     var flowEphemeral: Boolean by mutableStateOf(false)
 
+    /** v127 蜘蛛 action：配置中心 / 扫码登录要打开的内置网页。 */
+    var spiderWeb: com.misatv.compose.spider.SpiderWeb? by mutableStateOf(null)
+
     /** v120 设备流转：服务开关状态（Compose 可见），FeaturesPage 切换时同步。 */
     var flowReceiveOn: Boolean by mutableStateOf(repo.prefs.flowReceive)
 

@@ -36,6 +36,8 @@ class Repository private constructor(context: Context) {
     private val app = context.applicationContext
     val prefs = Prefs(app)
     private val spider = SpiderManager(app) { prefs.remoteSpider }
+    /** v127：按配置/站点/分类隔离的首页磁盘缓存（对齐上游 home_cache）。 */
+    private val homeDisk = HomeCacheStore(app.filesDir)
 
     private val _sites = MutableStateFlow(emptyList<SiteConfig>())
     val sites: StateFlow<List<SiteConfig>> = _sites.asStateFlow()
@@ -766,6 +768,10 @@ class Repository private constructor(context: Context) {
             val json = prefs.homeCacheJson
             if (json.isBlank()) null else AppJson.decodeFromString<HomeResult>(json)
         }.getOrNull()?.takeIf { it.items.isNotEmpty() }
+            ?: runCatching {
+                val site = _sites.value.firstOrNull { it.key == siteKey }
+                homeDisk.read(HomeCacheStore.key(prefs.activeProfileId, site, "推荐", 1))?.result
+            }.getOrNull()?.takeIf { it.items.isNotEmpty() }
         RuntimeLog.log("Home", "缓存${if (result != null) "命中" else "解析失败/为空"} site=$siteKey items=${result?.items?.size ?: 0}")
         return result
     }
@@ -776,6 +782,10 @@ class Repository private constructor(context: Context) {
     fun cachedHome(siteKey: String?, category: String, page: Int): HomeResult? {
         if (siteKey.isNullOrBlank()) return null
         readHomeMemory(homeCacheKey(siteKey, category, page), homeCacheTtlMs)?.let { return it }
+        val site = _sites.value.firstOrNull { it.key == siteKey }
+        runCatching {
+            homeDisk.read(HomeCacheStore.key(prefs.activeProfileId, site, category, page))?.result
+        }.getOrNull()?.takeIf { it.items.isNotEmpty() }?.let { return it }
         if (category == "推荐" && page == 1) return cachedHome(siteKey)
         return null
     }
@@ -785,6 +795,11 @@ class Repository private constructor(context: Context) {
         if (siteKey.isNullOrBlank() || result.items.isEmpty()) return
         writeHomeMemory(homeCacheKey(siteKey, category, page), result)
         if (result.categories.isNotEmpty()) rememberCategories(siteKey, result.categories)
+        // v127：所有分类/分页都写磁盘缓存（配置变更时 key 自然失效），失败不影响主流程。
+        runCatching {
+            val site = _sites.value.firstOrNull { it.key == siteKey }
+            homeDisk.write(HomeCacheStore.key(prefs.activeProfileId, site, category, page), result)
+        }.onFailure { RuntimeLog.warn("Home", "磁盘缓存首页失败: ${it.message}") }
         if (category != "推荐" || page != 1) return
         runCatching {
             prefs.homeCacheJson = AppJson.encodeToString(result)
@@ -841,6 +856,28 @@ class Repository private constructor(context: Context) {
                 error = result.errorMessage.orEmpty(),
                 elapsedMs = elapsed,
             )
+        }
+
+    /**
+     * v127：调用蜘蛛 action()（配置中心 / 网盘扫码登录），解析成 msg + web。
+     * 安卓原生对话框由加固壳蜘蛛自己弹；这里只负责它返回的文本结果。
+     */
+    suspend fun spiderAction(vod: Vod, action: String): com.misatv.compose.spider.SpiderActionResult =
+        withContext(Dispatchers.IO) {
+            val site = _sites.value.firstOrNull { it.key == vod.siteKey }
+                ?: return@withContext com.misatv.compose.spider.SpiderActionResult()
+            val ctx = SpiderContext(site.api, site.ext, site.type, site.canSearch, site.quickSearch != 0, site.filterable != 0)
+            val result = runCatching {
+                withTimeout(30_000L) { spider.call("action", ctx, mapOf("action" to action)) }
+            }.getOrElse {
+                RuntimeLog.warn("SpiderAction", "action 调用失败 key=${site.key} action=$action err=${it.message}")
+                return@withContext com.misatv.compose.spider.SpiderActionResult()
+            }
+            if (!result.errorMessage.isNullOrBlank()) {
+                RuntimeLog.warn("SpiderAction", "action 返回错误 key=${site.key}: ${result.errorMessage}")
+                return@withContext com.misatv.compose.spider.SpiderActionResult()
+            }
+            com.misatv.compose.spider.SpiderActionParser.parse(result.data.orEmpty())
         }
 
     suspend fun home(site: SiteConfig?, category: String, page: Int): HomeResult = withContext(Dispatchers.IO) {

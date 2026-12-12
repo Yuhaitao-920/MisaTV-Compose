@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.collect
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -22,10 +23,14 @@ import androidx.navigation.compose.rememberNavController
 import com.misatv.compose.data.Episode
 import com.misatv.compose.data.LiveChannel
 import com.misatv.compose.data.Vod
+import android.widget.Toast
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class AppActions(
     val nav: NavHostController,
     val vm: AppViewModel,
+    val context: android.content.Context,
 ) {
     // 底部主壳（MainShell）的内层导航器。search/home/library/features 等 tab 页注册在这里，
     // 顶层 NavHost 未注册这些路由；由 MainShell 在创建 inner 后注入，go() 据此跳转，避免导航到不存在路由而闪退。
@@ -34,6 +39,46 @@ data class AppActions(
         // v83 对齐上游：打开详情立即作废本轮全源搜索，停止在途源请求与回填，
         // 避免搜索占用 JAR host 导致详情页取链排队卡死。
         vm.repo.cancelActiveSearch()
+        // v127：蜘蛛 action（配置中心 / 网盘扫码登录）——对齐上游 tryHandleSpiderAction。
+        // 名字像配置项时才检查，避免把普通视频的网址 id 误判成配置入口。
+        val looksConfig = Regex("配置|网页|登录|网盘|云盘|扫码|管理|排序|线路").containsMatchIn(vod.name)
+        if (looksConfig && !vod.isFolder) {
+            val direct = when {
+                isHttpUrl(vod.id) -> vod.id.trim()
+                isHttpUrl(vod.remarks) -> vod.remarks.trim()
+                else -> null
+            }
+            if (direct != null) {
+                vm.spiderWeb = com.misatv.compose.spider.SpiderWeb(direct)
+                nav.navigate("spiderWeb")
+                return
+            }
+            val id = vod.id.trim()
+            val actionName = vod.action.trim().ifBlank {
+                if (id.length <= 24 && !id.contains('/') && !id.all { it.isDigit() }) id else ""
+            }
+            if (actionName.isNotBlank()) {
+                vm.viewModelScope.launch {
+                    val result = vm.repo.spiderAction(vod, actionName)
+                    withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        when {
+                            result.web != null -> {
+                                vm.spiderWeb = result.web
+                                nav.navigate("spiderWeb")
+                            }
+                            result.msg.isNotBlank() -> Toast.makeText(context, result.msg, Toast.LENGTH_SHORT).show()
+                            else -> {
+                                // 原生对话框由蜘蛛自己弹；无 web/msg 时按上游口径回落普通详情。
+                                vm.detail = vod
+                                vm.currentEpisode = null
+                                if (nav.currentDestination?.route != "detail") nav.navigate("detail")
+                            }
+                        }
+                    }
+                }
+                return
+            }
+        }
         // v125：网盘目录条目（vod_tag=1/folder）转目录浏览，而不是当普通详情打开失败。
         if (vod.isFolder) {
             vm.folderRoot = vod
@@ -43,6 +88,11 @@ data class AppActions(
         vm.detail = vod
         vm.currentEpisode = null
         if (nav.currentDestination?.route != "detail") nav.navigate("detail")
+    }
+
+    private fun isHttpUrl(s: String): Boolean {
+        val t = s.trim()
+        return (t.startsWith("http://", true) || t.startsWith("https://", true)) && !t.any { it.isWhitespace() }
     }
 
     fun openPlayer(vod: Vod, episode: Episode? = null) {
@@ -104,7 +154,7 @@ fun AppRoot() {
     val context = LocalContext.current
     val nav = rememberNavController()
     val vm: AppViewModel = viewModel(factory = viewModelFactory { AppViewModel(context.applicationContext as android.app.Application) })
-    val actions = remember(nav, vm) { AppActions(nav, vm) }
+    val actions = remember(nav, vm, context) { AppActions(nav, vm, context.applicationContext) }
 
     // v120 设备流转：冷启动若开关已开则拉起 LAN 接收服务；收到 /flow 载荷弹确认框。
     var flowIncoming by remember { mutableStateOf<com.misatv.compose.data.FlowReceiver.FlowPayload?>(null) }
@@ -219,6 +269,7 @@ fun AppRoot() {
                 composable("detail") { DetailPage(vm) }
                 composable("folderBrowse") { FolderBrowsePage(vm) }
                 composable("spiderDebug") { SpiderDebugPage(vm) }
+                composable("spiderWeb") { SpiderWebPage(vm) }
                 composable("player") { PlayerPage(vm) }
                 composable("livePlayer") { LivePlayerPage(vm) }
                 composable("mediaLibrary") { MediaLibraryPage(vm) }

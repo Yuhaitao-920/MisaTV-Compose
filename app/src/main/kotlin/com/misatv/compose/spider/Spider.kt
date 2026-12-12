@@ -18,6 +18,8 @@ interface Spider {
     fun search(params: Map<String, String>): String
     fun detail(params: Map<String, String>): String
     fun play(params: Map<String, String>): String
+    /** v127：上游 Spider.action(String) —— 配置中心 / 网盘扫码登录入口。 */
+    fun action(action: String): String = ""
 }
 
 /** Typed site configuration passed to a spider call. */

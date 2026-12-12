@@ -643,6 +643,7 @@ class SpiderManager(
                 "search" -> local.search(params)
                 "detail" -> local.detail(params)
                 "play" -> local.play(params)
+                "action" -> local.action(params["action"].orEmpty())
                 else -> throw SpiderLoadException("未知 spider 方法: $method")
             }
             SpiderCallResult(data = LocalSpiderProxy.rewrite(json), errorMessage = null)
@@ -710,6 +711,11 @@ class SpiderManager(
                     str("playerContent", arrayOf(S, S), arrayOf(flag, id))
                 }
             }
+            // v127：TVBox/FongMi 的 action(String) —— 加固壳配置中心、网盘扫码登录。
+            // 原生 Android 对话框由蜘蛛自己弹；这里只取它返回的 web/msg 文本。
+            "action" -> runCatching {
+                str("action", arrayOf(S), arrayOf(params["action"].orEmpty()))
+            }.getOrDefault("")
             else -> throw SpiderLoadException("未知 spider 方法: $method")
         }
         return SpiderCallResult(data = data, errorMessage = null)
