@@ -55,6 +55,9 @@ class Repository private constructor(context: Context) {
     private val _downloads = MutableStateFlow(emptyList<DownloadItem>())
     val downloads: StateFlow<List<DownloadItem>> = _downloads.asStateFlow()
 
+    private val _profiles = MutableStateFlow<List<SiteProfile>>(emptyList())
+    val profiles: StateFlow<List<SiteProfile>> = _profiles.asStateFlow()
+
     init {
         _sites.value = runCatching {
             AppJson.parseToJsonElement(prefs.sitesJson).jsonArray.map { parseSite(it.jsonObject) }
@@ -70,6 +73,31 @@ class Repository private constructor(context: Context) {
                 runCatching { AppJson.decodeFromJsonElement(Vod.serializer(), it) }.getOrNull()
             }
         }.getOrDefault(emptyList())
+        // 下载记录：重启后把「下载中/排队中」标记为中断（任务不会跨进程续跑），已完成保留。
+        _downloads.value = runCatching {
+            AppJson.parseToJsonElement(prefs.downloadsJson).jsonArray.mapNotNull {
+                runCatching { AppJson.decodeFromJsonElement(DownloadItem.serializer(), it) }.getOrNull()
+            }.map {
+                if (it.state == "下载中" || it.state == "排队中") it.copy(state = "已中断") else it
+            }
+        }.getOrDefault(emptyList())
+        // 多仓：加载已保存的 profile 列表；active 非 default 时载入对应仓的站点。
+        _profiles.value = runCatching {
+            AppJson.parseToJsonElement(prefs.siteProfilesJson).jsonArray.mapNotNull {
+                runCatching { AppJson.decodeFromJsonElement(SiteProfile.serializer(), it) }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
+        val activeId = prefs.activeProfileId
+        if (activeId != "default") {
+            val p = _profiles.value.firstOrNull { it.id == activeId }
+            if (p != null) {
+                _sites.value = runCatching {
+                    AppJson.parseToJsonElement(p.sitesJson).jsonArray.map { parseSite(it.jsonObject) }
+                }.getOrDefault(_sites.value)
+            } else {
+                prefs.activeProfileId = "default" // profile 被删但 id 残留：回退默认仓
+            }
+        }
     }
 
     companion object {
@@ -163,7 +191,93 @@ class Repository private constructor(context: Context) {
 
     fun saveSites(list: List<SiteConfig>) {
         _sites.value = list
-        prefs.sitesJson = AppJson.encodeToString(list)
+        val json = AppJson.encodeToString(list)
+        prefs.sitesJson = json
+        // 多仓：当前仓同步保存（纯加法；无仓时 createProfile 才激活，零用户不受影响）。
+        val id = prefs.activeProfileId
+        if (id != "default" || _profiles.value.isNotEmpty()) {
+            syncActiveProfileSites(json)
+        }
+    }
+
+    // ── 多仓订阅（对齐上游 repo_picker.dart，纯加法向后兼容） ──
+    private fun persistProfiles() {
+        runCatching { prefs.siteProfilesJson = AppJson.encodeToString(_profiles.value) }
+    }
+
+    /** 当前 active profile（可能尚未出现在列表里——默认仓）。 */
+    fun activeProfile(): SiteProfile = _profiles.value.firstOrNull { it.id == prefs.activeProfileId }
+        ?: SiteProfile(id = "default", name = "默认订阅", sitesJson = prefs.sitesJson)
+
+    private fun syncActiveProfileSites(json: String) {
+        val id = prefs.activeProfileId
+        val cur = _profiles.value
+        val idx = cur.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            _profiles.value = cur.toMutableList().also { it[idx] = it[idx].copy(sitesJson = json) }
+            persistProfiles()
+        } else if (id != "default") {
+            // active 指向一个尚未落盘的仓：补一条，避免切换后丢失。
+            _profiles.value = cur + SiteProfile(id, "订阅仓 ${cur.size + 1}", json)
+            persistProfiles()
+        }
+    }
+
+    /** 列出所有仓（始终含默认仓作为第一项，即使 profiles 列表为空）。 */
+    fun allProfiles(): List<SiteProfile> {
+        val base = _profiles.value.toMutableList()
+        if (base.none { it.id == "default" }) {
+            base.add(0, SiteProfile("default", "默认订阅", prefs.sitesJson))
+        }
+        return base
+    }
+
+    /** 新建仓：以当前站点为模板复制一份，避免新仓空白无站点可用。 */
+    fun createProfile(name: String): SiteProfile {
+        val id = "p-${System.currentTimeMillis()}"
+        val currentJson = AppJson.encodeToString(_sites.value)
+        val p = SiteProfile(id, name.ifBlank { "订阅仓 ${_profiles.value.size + 1}" }, currentJson)
+        _profiles.value = _profiles.value + p
+        persistProfiles()
+        return p
+    }
+
+    /** 切换仓：先把当前站点存回当前仓，再载入目标仓站点。 */
+    fun switchProfile(id: String) {
+        // 存当前
+        val currentJson = AppJson.encodeToString(_sites.value)
+        val curId = prefs.activeProfileId
+        if (curId != "default") syncActiveProfileSites(currentJson)
+        else prefs.sitesJson = currentJson
+        // 载入目标
+        val target = allProfiles().firstOrNull { it.id == id } ?: return
+        prefs.activeProfileId = id
+        val sites = runCatching {
+            AppJson.parseToJsonElement(target.sitesJson).jsonArray.map { parseSite(it.jsonObject) }
+        }.getOrDefault(emptyList())
+        _sites.value = sites
+        prefs.sitesJson = target.sitesJson
+        prefs.selectedSiteKey = ""
+        RuntimeLog.log("Profile", "切换订阅仓: ${target.name} (${sites.size} 站点)")
+    }
+
+    fun renameProfile(id: String, name: String) {
+        _profiles.value = _profiles.value.map { if (it.id == id) it.copy(name = name) else it }
+        persistProfiles()
+    }
+
+    /** 删除仓（默认仓不可删，避免无仓可用）。 */
+    fun deleteProfile(id: String): Boolean {
+        if (id == "default") return false
+        val rest = _profiles.value.filterNot { it.id == id }
+        _profiles.value = rest
+        persistProfiles()
+        if (prefs.activeProfileId == id) {
+            // 先把 active 改掉，避免 switchProfile 的 syncActiveProfileSites 把已删仓写回。
+            prefs.activeProfileId = "default"
+            switchProfile("default")
+        }
+        return true
     }
 
     /**
@@ -1109,9 +1223,24 @@ class Repository private constructor(context: Context) {
 
     fun addDownload(item: DownloadItem) {
         _downloads.value = listOf(item) + _downloads.value
+        persistDownloads()
+    }
+
+    /** 下载进度/状态回填（播放器下载当前视频，对齐上游 video_download_task）。 */
+    fun updateDownload(title: String, state: String, progress: Float) {
+        var changed = false
+        _downloads.value = _downloads.value.map {
+            if (it.title == title) { changed = true; it.copy(state = state, progress = progress) } else it
+        }
+        if (changed) persistDownloads()
     }
 
     fun removeDownload(title: String) {
         _downloads.value = _downloads.value.filterNot { it.title == title }
+        persistDownloads()
+    }
+
+    private fun persistDownloads() {
+        runCatching { prefs.downloadsJson = AppJson.encodeToString(_downloads.value) }
     }
 }

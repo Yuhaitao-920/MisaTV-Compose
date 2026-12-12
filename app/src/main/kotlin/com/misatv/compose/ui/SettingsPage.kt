@@ -84,6 +84,10 @@ fun SettingsPage(vm: AppViewModel) {
     val keyboard = LocalSoftwareKeyboardController.current
     var showJarDialog by remember { mutableStateOf(false) }
     var jarInput by remember { mutableStateOf(prefs.spiderArtifact) }
+    // 检查更新（对齐上游 update_dialog.dart）：复刻版仅提示，不自动替换 APK。
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateRelease by remember { mutableStateOf<com.misatv.compose.data.UpdateChecker.Release?>(null) }
+    var updateError by remember { mutableStateOf("") }
 
     fun doImport() {
         val target = url.trim()
@@ -178,6 +182,8 @@ fun SettingsPage(vm: AppViewModel) {
                         }
                         Spacer(Modifier.width(10.dp))
                         TextButton(onClick = { actions.go("siteList") }) { Text("站点管理") }
+                        Spacer(Modifier.width(10.dp))
+                        TextButton(onClick = { actions.go("profiles") }) { Text("订阅仓") }
                     }
                 }
             }
@@ -260,6 +266,18 @@ fun SettingsPage(vm: AppViewModel) {
                 SettingsCard {
                     SectionHead(Icons.Default.Info, "关于")
                     SettingItem(Icons.Default.Info, "关于与免责声明", "版本信息与免责条款") { actions.go("about") }
+                    SettingItem(Icons.Default.Refresh, "检查更新",
+                        if (checkingUpdate) "正在检查 GitHub Releases…" else "查看是否有新版本（当前 1.0-compose）") {
+                        if (checkingUpdate) return@SettingItem
+                        checkingUpdate = true
+                        updateError = ""
+                        scope.launch {
+                            val r = com.misatv.compose.data.UpdateChecker.latest()
+                            checkingUpdate = false
+                            r.onSuccess { updateRelease = it }
+                              .onFailure { updateError = it.message ?: "检查失败" }
+                        }
+                    }
                     SettingItem(Icons.Default.Settings, "运行日志", "查看应用运行日志") { actions.go("logs") }
                     SettingItem(Icons.Default.Share, "发送最新日志", "拉起系统分享，把当天日志发给任意应用") {
                         val ok = com.misatv.compose.MainActivity.shareLogFile(context)
@@ -272,6 +290,49 @@ fun SettingsPage(vm: AppViewModel) {
                 }
             }
         }
+    }
+
+    // 检查更新结果弹窗（对齐上游 update_dialog.dart，复刻版仅提示不自动替换）。
+    if (updateError.isNotBlank()) {
+        AlertDialog(
+            onDismissRequest = { updateError = "" },
+            title = { Text("检查更新失败") },
+            text = { Text(updateError) },
+            confirmButton = { TextButton(onClick = { updateError = "" }) { Text("知道了") } },
+        )
+    }
+    updateRelease?.let { rel ->
+        AlertDialog(
+            onDismissRequest = { updateRelease = null },
+            title = { Text("发现新版本 ${rel.version}") },
+            text = {
+                Column {
+                    Text("当前版本 1.0-compose · 最新 ${rel.version}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f))
+                    Spacer(Modifier.height(8.dp))
+                    Text("更新说明：", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(4.dp))
+                    Text(rel.notes, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f))
+                    Spacer(Modifier.height(10.dp))
+                    Text("注：本复刻版不会自动下载替换 APK，请自行到发布页下载安装。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val target = rel.apkUrl.ifBlank { rel.pageUrl }
+                    try {
+                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse(target)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (e: Throwable) {
+                        android.widget.Toast.makeText(context, "打不开浏览器：${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    updateRelease = null
+                }) { Text(if (rel.apkUrl.isNotBlank()) "下载 APK" else "前往发布页") }
+            },
+            dismissButton = { TextButton(onClick = { updateRelease = null }) { Text("稍后") } },
+        )
     }
 
     if (showJarDialog) {

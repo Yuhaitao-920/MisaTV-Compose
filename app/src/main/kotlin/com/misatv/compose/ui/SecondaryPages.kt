@@ -348,7 +348,7 @@ fun DownloadsPage() {
             }
             item { SectionHeader("手动下载", "${downloads.size} 个") }
             if (downloads.isEmpty()) {
-                item { EmptyState(Icons.Filled.Download, "还没有下载记录", "在播放器底栏点下载按钮，即可把当前视频保存到下载目录。") }
+                item { EmptyState(Icons.Filled.Download, "还没有下载记录", "在播放器里点「播放设置 → 下载当前视频」，即可把当前视频保存到下载目录。") }
             } else {
                 items(downloads) { item ->
                     CardDownloadItem(item.title, item.state, item.progress,
@@ -380,7 +380,7 @@ fun DownloadsPage() {
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text("下载目录", style = MaterialTheme.typography.bodyMedium)
-                            Text("未启用（需要先开启边播边缓存）", style = MaterialTheme.typography.bodySmall,
+                            Text("Android/data/com.misatv.compose/files/Downloads/MisaTV（播放器设置→下载当前视频）", style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                         }
                     }
@@ -2239,6 +2239,91 @@ fun SharePushPage(vm: AppViewModel) {
                     }
                     Spacer(Modifier.width(12.dp))
                     TextButton(onClick = { text = ""; message = "" }, enabled = !busy) { Text("清空") }
+                }
+            }
+            if (message.isNotBlank()) item { InfoLine(message) }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 订阅仓管理（对齐上游 repo_picker.dart 的 profile/depot 快速切换）
+// 纯加法：默认仓 = 现有订阅，行为与旧版完全一致；新建仓以当前站点为模板复制。
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+fun ProfilesPage(vm: AppViewModel) {
+    val repo = vm.repo
+    val profiles by repo.profiles.collectAsState()
+    val activeId = repo.prefs.activeProfileId
+    val all = remember(profiles, activeId) { repo.allProfiles() }
+    var newName by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+
+    SubPage("订阅仓") {
+        LazyColumn(Modifier.fillMaxSize()) {
+            item { PageTitle("订阅仓", "快速切换多套订阅；未创建时只有默认仓，行为不变", showTitle = false) }
+            item { InfoLine("当前仓：${repo.activeProfile().name} · ${repo.sites.value.size} 个站点。切换会保存当前站点到原仓，再载入目标仓。") }
+            item { SectionHeader("全部订阅仓", "${all.size} 个") }
+            items(all) { p ->
+                val active = p.id == activeId
+                Surface(
+                    color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                ) {
+                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.VideoLibrary, null, tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(p.name, style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                            val cnt = runCatching {
+                                com.misatv.compose.data.AppJson.parseToJsonElement(p.sitesJson).jsonArray.size
+                            }.getOrDefault(0)
+                            Text("${cnt} 个站点${if (active) " · 使用中" else ""}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                        }
+                        if (active) {
+                            Text("当前", color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelMedium)
+                        } else {
+                            TextButton(onClick = {
+                                repo.switchProfile(p.id)
+                                message = "已切换到「${p.name}」"
+                            }) { Text("切换") }
+                        }
+                        if (p.id != "default") {
+                            IconButton(onClick = {
+                                if (repo.deleteProfile(p.id)) message = "已删除「${p.name}」"
+                            }) { Icon(Icons.Filled.Delete, "删除仓", modifier = Modifier.size(18.dp)) }
+                        }
+                    }
+                }
+            }
+            item {
+                SectionHeader("新建订阅仓", "")
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    label = { Text("仓名称") },
+                    placeholder = { Text("例如：备用订阅 / 测试站") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                )
+                Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
+                    Button(onClick = {
+                        val p = repo.createProfile(newName.trim())
+                        repo.switchProfile(p.id)
+                        newName = ""
+                        message = "已创建并切换到「${p.name}」（复制了当前 ${repo.sites.value.size} 个站点）"
+                    }) {
+                        Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("新建并切换")
+                    }
                 }
             }
             if (message.isNotBlank()) item { InfoLine(message) }

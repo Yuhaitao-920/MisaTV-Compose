@@ -195,6 +195,14 @@ data class DownloadItem(
     val state: String = "排队中",
 )
 
+/** 订阅仓（对齐上游 site_config.dart 的 profile/depot 概念）。 */
+@Serializable
+data class SiteProfile(
+    val id: String,
+    val name: String,
+    val sitesJson: String = "[]",
+)
+
 @Serializable
 data class FilterGroup(val name: String, val values: List<String>)
 
@@ -481,6 +489,30 @@ class Prefs(context: Context) {
     var historyJson: String
         get() = sp.getString("history_json", "[]").orEmpty()
         set(value) = sp.edit().putString("history_json", value).apply()
+
+    var downloadsJson: String
+        get() = sp.getString("downloads_json", "[]").orEmpty()
+        set(value) = sp.edit().putString("downloads_json", value).apply()
+
+    /** 播放详情悬浮指标（对齐上游 playerSettings.overlayMetrics）。逗号分隔的指标 id。 */
+    var overlayMetrics: String
+        get() = sp.getString("overlay_metrics", "title,episode,source,line,clock,resolution,progress,remaining,buffer")
+            ?: "title,episode,source,line,clock,resolution,progress,remaining,buffer"
+        set(value) = sp.edit().putString("overlay_metrics", value).apply()
+
+    /** 悬浮指标字号（对齐上游 overlayFontSize，10~28）。 */
+    var overlayFontSize: Float
+        get() = sp.getFloat("overlay_font_size", 13f)
+        set(value) = sp.edit().putFloat("overlay_font_size", value).apply()
+
+    /** 多仓订阅（对齐上游 repo_picker.dart 的 profile/depot）。空=仅默认仓，行为与旧版一致。 */
+    var siteProfilesJson: String
+        get() = sp.getString("site_profiles_json", "[]").orEmpty()
+        set(value) = sp.edit().putString("site_profiles_json", value).apply()
+
+    var activeProfileId: String
+        get() = sp.getString("active_profile_id", "default").orEmpty().ifBlank { "default" }
+        set(value) = sp.edit().putString("active_profile_id", value).apply()
 
     var remoteSpider: Boolean
         get() = sp.getBoolean("remote_spider", true)

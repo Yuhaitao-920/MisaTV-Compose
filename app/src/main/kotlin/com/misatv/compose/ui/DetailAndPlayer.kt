@@ -105,6 +105,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -421,6 +422,18 @@ fun PlayerPage(vm: AppViewModel) {
     // 这里等价用 Media3 的 player.videoSize；未给出有效尺寸时保持空串不显示。
     // 只在尺寸变化时更新，避免逐帧 setState。
     var resolutionLabel by remember { mutableStateOf("") }
+    // 悬浮指标：从 Media3 视频/音频格式提取的帧率/编码/容器/音轨（对齐上游 _MediaStats）。
+    var statFps by remember { mutableStateOf("") }
+    var statCodec by remember { mutableStateOf("") }
+    var statFormat by remember { mutableStateOf("") }
+    var statAudio by remember { mutableStateOf("") }
+    // 悬浮指标配置（对齐上游 playerSettings.overlayMetrics / overlayFontSize）。
+    var overlayMetricIds by remember { mutableStateOf(OverlayMetrics.parse(vm.repo.prefs.overlayMetrics)) }
+    var overlayFontSize by remember { mutableFloatStateOf(vm.repo.prefs.overlayFontSize) }
+    var showOverlaySettings by remember { mutableStateOf(false) }
+    // 弹窗草稿：打开时从已保存值复制，取消不改真正配置。
+    var overlayMetricIdsDraft by remember { mutableStateOf(overlayMetricIds) }
+    var overlayFontSizeDraft by remember { mutableFloatStateOf(overlayFontSize) }
     // 对齐上游外部播放器：保存解析后的直链与请求头，供「用外部播放器打开」使用。
     var resolvedPlayUrl by remember { mutableStateOf("") }
     var resolvedPlayHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -575,6 +588,24 @@ fun PlayerPage(vm: AppViewModel) {
                 val next = "${vs.width}×${vs.height}"
                 if (next != resolutionLabel) resolutionLabel = next
             }
+            // 悬浮指标：帧率 / 视频编码 / 容器格式 / 音频编码（对齐上游 _MediaStats）。
+            val vf = player.videoFormat
+            if (vf != null) {
+                val fps = if (vf.frameRate > 0) "${"%.0f".format(vf.frameRate)}fps" else ""
+                val codec = vf.codecs?.substringBefore(".")?.uppercase().orEmpty()
+                val fmt = when {
+                    vf.mimeType?.contains("mp4", true) == true -> "MP4"
+                    vf.mimeType?.contains("webm", true) == true -> "WebM"
+                    vf.mimeType?.contains("mpeg2ts", true) == true -> "TS"
+                    else -> ""
+                }
+                if (fps != statFps) statFps = fps
+                if (codec != statCodec) statCodec = codec
+                if (fmt != statFormat) statFormat = fmt
+            }
+            val af = player.audioFormat
+            val audioLabel = af?.codecs?.substringBefore(".")?.uppercase().orEmpty()
+            if (audioLabel != statAudio) statAudio = audioLabel
             // 一起看：每秒向房间上报本机的进度/暂停态（含保活），房主首次声明片名。
             if (com.misatv.compose.party.PartyState.active && nowRt - lastPartyPublish >= 1000L) {
                 lastPartyPublish = nowRt
@@ -1073,6 +1104,14 @@ fun PlayerPage(vm: AppViewModel) {
                 position = position,
                 duration = duration,
                 buffered = buffered,
+                enabled = overlayMetricIds,
+                fontSize = overlayFontSize,
+                fps = statFps,
+                codec = statCodec,
+                format = statFormat,
+                audio = statAudio,
+                volume = "${(volume * 100).toInt()}%",
+                rate = "${speed}x",
             )
         }
 
@@ -1196,6 +1235,45 @@ fun PlayerPage(vm: AppViewModel) {
                                 }
                             }
                         }) { Text("用外部播放器打开") }
+
+                        // 下载当前视频（对齐上游 playback_part.dart「下载视频」条目 / download_part.dart）。
+                        // 用已解析直链 + 请求头下载到 Downloads/MisaTV，进度回填下载管理页。
+                        Spacer(Modifier.height(12.dp))
+                        Text("下载视频", style = MaterialTheme.typography.titleSmall)
+                        Text("把当前集保存到应用下载目录（HLS/磁力线路不支持整文件下载）",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(0.7f))
+                        Spacer(Modifier.height(6.dp))
+                        androidx.compose.material3.Button(onClick = {
+                            val url = resolvedPlayUrl
+                            if (url.isBlank()) {
+                                android.widget.Toast.makeText(context, "暂无已解析的播放地址", android.widget.Toast.LENGTH_SHORT).show()
+                            } else {
+                                val title = listOf(vod?.name.orEmpty(), episode?.name.orEmpty())
+                                    .filter { it.isNotBlank() }.joinToString(" ")
+                                    .ifBlank { "MisaTV 下载" }
+                                val ok = com.misatv.compose.player.MediaDownloader.start(title, url, resolvedPlayHeaders)
+                                android.widget.Toast.makeText(
+                                    context,
+                                    if (ok) "开始下载：$title（进度见 设置→下载管理）"
+                                    else "当前线路不支持整文件下载或已在队列中",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                                showSettings = false
+                            }
+                        }) { Text("下载当前视频") }
+
+                        // 悬浮指标设置（对齐上游 player_overlay_settings.dart）。
+                        Spacer(Modifier.height(12.dp))
+                        Text("悬浮指标", style = MaterialTheme.typography.titleSmall)
+                        Text("勾选播放画面四角显示的指标（点「详情」开关整层）",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(0.7f))
+                        Spacer(Modifier.height(6.dp))
+                        androidx.compose.material3.OutlinedButton(onClick = {
+                            overlayMetricIdsDraft = overlayMetricIds
+                            overlayFontSizeDraft = overlayFontSize
+                            showSettings = false
+                            showOverlaySettings = true
+                        }) { Text("设置显示的指标") }
                     }
                 },
                 confirmButton = { TextButton(onClick = { showSettings = false }) { Text("完成") } },
@@ -1256,6 +1334,66 @@ fun PlayerPage(vm: AppViewModel) {
                     }
                 },
                 confirmButton = { TextButton(onClick = { showSleepDialog = false }) { Text("完成") } },
+            )
+        }
+
+        // ── 悬浮指标设置（对齐上游 player_overlay_settings.dart） ──
+        if (showOverlaySettings) {
+            AlertDialog(
+                onDismissRequest = { showOverlaySettings = false },
+                title = { Text("悬浮指标设置") },
+                text = {
+                    Column {
+                        Text("勾选要在播放画面四角显示的指标；点底栏「详情」可随时开关整层。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(0.76f))
+                        Spacer(Modifier.height(10.dp))
+                        for ((corner, cornerLabel) in OverlayMetrics.corners) {
+                            Text(cornerLabel, style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (m in OverlayMetrics.all.filter { it.corner == corner }) {
+                                    FilterChip(
+                                        selected = m.id in overlayMetricIdsDraft,
+                                        onClick = {
+                                            overlayMetricIdsDraft = if (m.id in overlayMetricIdsDraft)
+                                                overlayMetricIdsDraft - m.id else overlayMetricIdsDraft + m.id
+                                        },
+                                        label = { Text(m.label) },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("字号", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(12.dp))
+                            androidx.compose.material3.Slider(
+                                value = overlayFontSizeDraft,
+                                onValueChange = { overlayFontSizeDraft = it },
+                                valueRange = 10f..28f,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("${overlayFontSizeDraft.toInt()}px", style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(onClick = {
+                            overlayMetricIdsDraft = OverlayMetrics.defaultIds
+                            overlayFontSizeDraft = 13f
+                        }) { Text("恢复默认") }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        overlayMetricIds = overlayMetricIdsDraft
+                        overlayFontSize = overlayFontSizeDraft
+                        vm.repo.prefs.overlayMetrics = overlayMetricIds.joinToString(",")
+                        vm.repo.prefs.overlayFontSize = overlayFontSize
+                        showOverlaySettings = false
+                    }) { Text("完成") }
+                },
+                dismissButton = { TextButton(onClick = { showOverlaySettings = false }) { Text("取消") } },
             )
         }
 
@@ -1336,7 +1474,11 @@ fun PlayerPage(vm: AppViewModel) {
     }
 }
 
-/** 详情浮层：四角指标（1:1 _detailsOverlay）。 */
+/** 详情浮层：四角指标（1:1 _detailsOverlay + player_overlay_settings）。
+ *
+ * [enabled] 为勾选的指标 id 集合（OverlayMetrics），[fontSize] 为字号(px)。
+ * 每项按 OverlayMetrics 定义的角落归位；值为空则该行不显示。
+ */
 @Composable
 private fun DetailsOverlay(
     title: String,
@@ -1348,30 +1490,64 @@ private fun DetailsOverlay(
     position: Long,
     duration: Long,
     buffered: Long,
+    enabled: Set<String>,
+    fontSize: Float,
+    fps: String = "",
+    codec: String = "",
+    format: String = "",
+    audio: String = "",
+    volume: String = "",
+    rate: String = "",
 ) {
+    val base = fontSize.coerceIn(10f, 28f).sp
     val metricStyle = TextStyle(
         color = Color.White,
-        fontSize = 13.sp,
+        fontSize = base,
         fontWeight = FontWeight.Medium,
-        lineHeight = 17.sp,
+        lineHeight = (base.value * 1.3f).sp,
+        shadow = Shadow(color = Color.Black, blurRadius = 4f),
     )
+    fun textFor(id: String): String? = when (id) {
+        "title" -> title
+        "episode" -> episode
+        "resolution" -> resolution
+        "fps" -> fps
+        "codec" -> codec
+        "format" -> format
+        "source" -> source
+        "line" -> line
+        "clock" -> clock
+        "progress" -> "${fmtTime(position)} / ${fmtTime(duration)}"
+        "remaining" -> if (duration > 0) "-${fmtTime((duration - position).coerceAtLeast(0))}" else ""
+        "buffer" -> if (buffered > 0) "缓冲 +${(buffered - position).coerceAtLeast(0) / 1000}s" else ""
+        "net" -> "" // 实时网速需带宽采样，Android 端暂无稳定来源，保留开关但不显示
+        "audio" -> audio
+        "volume" -> volume
+        "rate" -> rate
+        else -> ""
+    }?.takeIf { it.isNotBlank() }
+
     Box(Modifier.fillMaxSize().padding(18.dp)) {
-        Column(Modifier.align(Alignment.TopStart)) {
-            Text(title, style = metricStyle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold))
-            Text(episode, style = metricStyle)
-            if (source.isNotBlank()) Text(source, style = metricStyle)
-            if (line.isNotBlank()) Text(line, style = metricStyle)
-        }
-        Column(Modifier.align(Alignment.TopEnd), horizontalAlignment = Alignment.End) {
-            Text(clock, style = metricStyle)
-            if (resolution.isNotBlank()) Text(resolution, style = metricStyle)
-        }
-        Column(Modifier.align(Alignment.BottomStart)) {
-            Text("${fmtTime(position)} / ${fmtTime(duration)}", style = metricStyle)
-            if (duration > 0) Text("-${fmtTime((duration - position).coerceAtLeast(0))}", style = metricStyle)
-        }
-        Column(Modifier.align(Alignment.BottomEnd), horizontalAlignment = Alignment.End) {
-            if (buffered > 0) Text("缓冲 +${(buffered - position).coerceAtLeast(0) / 1000}s", style = metricStyle)
+        for ((corner, align) in listOf(
+            "tl" to Alignment.TopStart, "tr" to Alignment.TopEnd,
+            "bl" to Alignment.BottomStart, "br" to Alignment.BottomEnd,
+        )) {
+            val ids = OverlayMetrics.all.filter { it.corner == corner && it.id in enabled }
+            if (ids.isEmpty()) continue
+            Column(
+                Modifier.align(align),
+                horizontalAlignment = if (corner.endsWith("r")) Alignment.End else Alignment.Start,
+            ) {
+                for (m in ids) {
+                    val t = textFor(m.id) ?: continue
+                    Text(
+                        t,
+                        style = if (m.id == "title") metricStyle.copy(
+                            fontSize = (base.value + 4f).sp, fontWeight = FontWeight.Bold
+                        ) else metricStyle,
+                    )
+                }
+            }
         }
     }
 }

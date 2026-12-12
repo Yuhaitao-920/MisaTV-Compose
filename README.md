@@ -82,7 +82,12 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- **最新 v115（再排查补齐 5 项，代码 commit `4b3ad31` / run `48920539187` success）**：用户「检查一下还有啥，一起加上」。先 `git fetch + merge --ff-only` 确认与远端对齐（`0 0`），再逐项对照上游功能清单与本地实现深度。上游最新提交仍是 12-11 两条（SurfaceView/游客直链），v112 已跟进、无新增；本次补的是**上游功能清单里有、本地缺或空实现**的 5 项：
+- **最新 v116（再排查补齐 4 项，含多仓订阅切换）**：用户「检查一下还有啥，一起加上」并全选 4 项。先对齐远端（本地代码 `4b3ad31` 与远端一致，仅 README 的 API 提交引用差异，fetch 502 后台重试）。对照上游 128 个模块，补上游有/本地缺或空壳的 4 项：
+  - **① 播放器下载当前视频（对齐 `download_part.dart` / `playback_part.dart`）**：此前下载页是静态壳、`addDownload` 只加记录、播放器无入口。新增 `player/MediaDownloader.kt`（OkHttp 流式下载到 `Android/data/com.misatv.compose/files/Downloads/MisaTV`，透传 UA/Referer/Cookie 头，HLS/磁力/非 http 明确拒绝并提示）；播放设置面板加「下载当前视频」按钮；`Repository.addDownload/updateDownload` + `Prefs.downloadsJson` 持久化进度，重启后未完成任务标「已中断」。
+  - **② 检查更新（对齐 `update_dialog.dart` / `update_gate.dart`）**：新增 `data/UpdateChecker.kt` 读本仓库 GitHub Releases API（tag/说明/APK 资产）；设置页「关于」区加入口 + 弹窗，跳转发布页/APK。复刻版版本号独立（1.0-compose），仅提示不自动替换 APK。
+  - **③ 播放悬浮指标设置（对齐 `player_overlay_settings.dart`）**：新增 `ui/OverlayMetrics.kt`（16 指标四角分组，对齐上游 `kPlayerOverlayMetrics`）；播放设置面板加「悬浮指标」入口，勾选指标 + 字号(10~28px)持久化到 `Prefs.overlayMetrics/overlayFontSize`；`DetailsOverlay` 改造为按配置四角渲染，帧率/编码/容器/音轨从 Media3 `videoFormat/audioFormat` 提取，默认集合覆盖原有全部指标（零配置体验不变）。
+  - **④ 多仓订阅切换（对齐 `repo_picker.dart`，纯加法向后兼容）**：`SiteProfile` + `Prefs.siteProfilesJson/activeProfileId`；`Repository` 加 create/switch/rename/delete profile，切换时保存当前仓站点再载入目标仓。零配置用户只有「默认订阅」仓、行为完全不变；`saveSites` 唯一写入点同步当前仓，避免订阅丢失。设置页「订阅配置」加「订阅仓」入口 + `ProfilesPage`。
+- **v115（再排查补齐 5 项，代码 commit `4b3ad31` / run `48920539187` success）**：用户「检查一下还有啥，一起加上」。先 `git fetch + merge --ff-only` 确认与远端对齐（`0 0`），再逐项对照上游功能清单与本地实现深度。上游最新提交仍是 12-11 两条（SurfaceView/游客直链），v112 已跟进、无新增；本次补的是**上游功能清单里有、本地缺或空实现**的 5 项：
   - **① 睡眠定时（对齐上游 `sleep_timer_sheet.dart` / sleep_timer service）**：新增 `player/SleepTimer.kt`（全局单例 + StateFlow），预设 15/30/45/60/90/120 分钟到点自动暂停 + 「播完当前视频后暂停（不连播）」+ 关闭；播放设置面板加入口，顶栏剩余时间徽标（`剩余 29:30 / 本集播完`），200ms 轮询检测截止，到点 pause 并 Toast 提示。
   - **② 无痕模式真正生效（此前是空壳开关）**：`Prefs.incognito` 持久化，FeaturesPage 开关写 prefs；`AppViewModel.saveProgress`（观看历史/断点）与 `addSearchHistory`（搜索历史）在无痕下跳过写入并记日志。
   - **③ 推送网盘分享链接（对齐上游 12-08 `drive_share_push.dart`）**：新增 `SharePushPage`（功能页→网盘与同步入口），粘贴夸克/UC 分享链接或口令，复用 `DriveGuest.resolveGuest` 游客解析直链直接起播，无需转存。为透传游客 UA/Referer，`Episode` 加带默认值的 `headers` 字段（兼容旧序列化缓存），`Repository.playUrl` 直链分支把 `episode.headers` 透传进 `PlayOutcome`，播放器据此设请求头（否则 CDN 403）。
