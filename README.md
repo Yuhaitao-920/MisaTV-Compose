@@ -253,6 +253,6 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
   - 提交单文件：`PUT` 同一 URL，JSON body = `{"message":"...","content":"<base64>","sha":"<上一步的sha>","branch":"main"}`
   - **绝不在聊天 / 日志 / README 里明文写出 token。**
 - **`git push/fetch` 的 SSL EOF / CONNECT 502**：凭据其实是存在的（`git credential fill` 能取到 token）；若 SSL 仍失败，直接用上面的 curl/API 方式提交，效果等同。
-- **多电脑协作状态（2026-12-12 核对）**：远端 main 已到 **v112**（12-11 22:33 推送），含 v108–v112 记录（v109 播放器修复、v110 音量 HUD / 功能栏 / 返回栈修复、详情页加速等）；这台工作区代码副本停在 **v107**。**改 README 一律先 curl 拉远端最新版为基准**（本次即以远端 v112 README 续写），不要用本地旧 README 覆盖远端，否则会丢掉 v108–v112 的记录。继续开发代码前，同样先把本地代码同步到远端最新版。
-- **严禁破坏性 git 操作**：`git reset --hard origin/main`、`git checkout .`、`git clean -fd`——本地 HEAD 停在 `5a94017`、11 个 M 文件是 v93–v107 的生效内容，不是「待丢弃的脏改动」。
+- **多电脑协作状态（2026-12-12 核对）**：远端 main 已到 **v112**（含 v108–v112 记录：v109 播放器修复、v110 音量 HUD / 功能栏 / 返回栈修复、v111 演职员真实头像、v112 游客免登录直链等）。本机工作区已于 2026-12-12 **对齐到远端**（HEAD=`7c6af38`，`git status` 干净，`rev-list HEAD...origin/main` = `0 0`）。换电脑/新会话接手，先 `git fetch origin` 看分叉：若 `0 N`（本地落后），直接 `git reset --hard origin/main` 对齐即可；**动手前务必确认工作区无真正的本地独有改动**（本次对齐前 11 个 M 文件已逐个 diff 确认均为已推送内容的旧副本，备份在 `_backup_before_v112_20261212_082127`）。
+- **危险操作口径**：`git reset --hard` / `git checkout .` / `git clean -fd` 会丢弃工作区未提交改动——**仅当确认这些改动已全部在远端（分叉 `0 N`、且逐文件 diff 无独有内容）时才可用**；若有真正本地独有改动，先备份再操作。不要"以本地过期 HEAD 覆盖远端"。
 - **构建取包**：推到 main 后 Actions 自动构建，产物在工件 `misatv-compose-arm64`；下载慢用 `curl -C -` 续传；交付前校验 APK 的 MD5 与 dex 新增标志串。
