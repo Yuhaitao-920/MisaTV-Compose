@@ -438,6 +438,12 @@ fun PlayerPage(vm: AppViewModel) {
     var statCodec by remember { mutableStateOf("") }
     var statFormat by remember { mutableStateOf("") }
     var statAudio by remember { mutableStateOf("") }
+    // 实时网速（对齐上游 network_speed_smoother + play_speed_meter）：
+    // Media3 onBandwidthEstimate 采样 → 中位数平滑，轮询读出展示。切集/停播归零。
+    var statNet by remember { mutableStateOf("") }
+    val netSmoother = remember { com.misatv.compose.player.NetworkSpeedSmoother() }
+    // v121 网盘慢速自动换路：每集只换一次；记录已换路的剧集 url，避免循环。
+    var retriedDriveUrl by remember { mutableStateOf("") }
     // 悬浮指标配置（对齐上游 playerSettings.overlayMetrics / overlayFontSize）。
     var overlayMetricIds by remember { mutableStateOf(OverlayMetrics.parse(vm.repo.prefs.overlayMetrics)) }
     var overlayFontSize by remember { mutableFloatStateOf(vm.repo.prefs.overlayFontSize) }
@@ -454,6 +460,76 @@ fun PlayerPage(vm: AppViewModel) {
     var selectedAudioTrack by remember { mutableIntStateOf(-1) }
 
     val pip = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
+
+    // v121 实时网速采样：Media3 onBandwidthEstimate → 中位数平滑器。切集/停播归零。
+    androidx.compose.runtime.DisposableEffect(player) {
+        val bandwidthListener = object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+            override fun onBandwidthEstimate(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                totalLoadTimeMs: Int,
+                totalBytesLoaded: Long,
+                bitrateEstimate: Long,
+            ) {
+                netSmoother.add(bitrateEstimate)
+            }
+        }
+        player.addAnalyticsListener(bandwidthListener)
+        onDispose { player.removeAnalyticsListener(bandwidthListener) }
+    }
+    // 切集时清空平滑器，避免把上一集样本算进新集。
+    LaunchedEffect(episode?.url) { netSmoother.reset(); statNet = "" }
+
+    // v121 网盘慢速自动换路（对齐上游 drive_slow_switch + player_page._switchDriveToServe）。
+    // Android 加固壳是进程内 classloader、无独立 serve host，等价做法是「重新取链」：
+    // 重新调用 playerContent（对齐 upstream replayViaServe 的 re-call），壳可能返回自己的
+    // /proxy 回放地址；从原进度续播。每集只换一次，避免循环。
+    LaunchedEffect(resolvedPlayUrl, episode?.url) {
+        val url = resolvedPlayUrl
+        val epNow = episode ?: return@LaunchedEffect
+        val vodNow = vod ?: return@LaunchedEffect
+        if (url.isBlank() || !com.misatv.compose.player.DriveSlowSwitch.isDriveCdn(url)) return@LaunchedEffect
+        if (retriedDriveUrl == epNow.url) return@LaunchedEffect
+        val site = vm.repo.sites.value.firstOrNull { it.key == vodNow.siteKey }
+        if (site == null || site.spiderToken.isBlank()) return@LaunchedEffect // 只有加固壳源有回放能力
+        kotlinx.coroutines.delay(com.misatv.compose.player.DriveSlowSwitch.WARMUP_MS)
+        var samples = 0
+        var stalls = 0
+        var lowSpeed = 0
+        var switched = false
+        while (!switched) {
+            kotlinx.coroutines.delay(com.misatv.compose.player.DriveSlowSwitch.SAMPLE_INTERVAL_MS)
+            // 当前剧集/地址已变（用户换集），退出监测。
+            if (episode?.url != epNow.url || resolvedPlayUrl != url) break
+            if (!player.isPlaying && !buffering) continue // 暂停时不采样
+            samples++
+            if (buffering) stalls++
+            // netSmoother.value 单位 bits/s，换算 bytes/s 与阈值比较。
+            val bytesPerSec = netSmoother.value / 8.0
+            if (bytesPerSec > 0.0 && bytesPerSec < com.misatv.compose.player.DriveSlowSwitch.LOW_SPEED_BYTES_PER_SEC.toDouble()) lowSpeed++
+            val sample = com.misatv.compose.player.DriveSlowSwitch.Sample(samples, stalls, lowSpeed)
+            if (com.misatv.compose.player.DriveSlowSwitch.shouldSwitch(
+                    s = sample, isDriveCdn = true, isJarSpider = true, alreadyRetried = false,
+                )) {
+                switched = true
+                val resume = player.currentPosition
+                com.misatv.compose.RuntimeLog.warn(
+                    "DriveSlow", "网盘直链持续低速，重新取链 index=${epNow.name} url=${url.take(120)} resume=${resume}ms"
+                )
+                android.widget.Toast.makeText(context, "网盘直链速度过慢，正在重新取链…", android.widget.Toast.LENGTH_SHORT).show()
+                val again = withContext(kotlinx.coroutines.Dispatchers.IO) { vm.repo.playUrl(vodNow, epNow) }
+                if (again.url.isNotBlank() && again.url != url && episode?.url == epNow.url) {
+                    retriedDriveUrl = epNow.url
+                    resolvedPlayUrl = again.url
+                    resolvedPlayHeaders = again.headers
+                    PlayerHub.play(context, again.url, vodNow.name, epNow.name, headers = again.headers)
+                    player.seekTo(resume.coerceAtLeast(0))
+                    com.misatv.compose.RuntimeLog.log("DriveSlow", "换路成功: ${again.url.take(120)}")
+                } else {
+                    com.misatv.compose.RuntimeLog.warn("DriveSlow", "重新取链未得到新地址，保持原播放")
+                }
+            }
+        }
+    }
 
     // 弹幕：切换剧集/影片时按片名搜索并加载（对齐上游 player 的弹幕编排）。
     // 只在设置启用时加载；未找到源时保持空列表，不影响播放。
@@ -648,6 +724,13 @@ fun PlayerPage(vm: AppViewModel) {
             val af = player.audioFormat
             val audioLabel = af?.codecs?.substringBefore(".")?.uppercase().orEmpty()
             if (audioLabel != statAudio) statAudio = audioLabel
+            // 实时网速：仅在正在播放时展示，暂停/缓冲归零（对齐上游平滑+停止语义）。
+            val netBits = if (player.isPlaying) netSmoother.value else 0L
+            val netLabel = if (netBits > 0) {
+                val mbps = netBits / 1_000_000.0
+                if (mbps >= 1.0) "%.1f MB/s".format(mbps / 8.0) else "%.0f KB/s".format(netBits / 8.0 / 1000.0)
+            } else ""
+            if (netLabel != statNet) statNet = netLabel
             // 一起看：每秒向房间上报本机的进度/暂停态（含保活），房主首次声明片名。
             if (com.misatv.compose.party.PartyState.active && nowRt - lastPartyPublish >= 1000L) {
                 lastPartyPublish = nowRt
@@ -1161,6 +1244,7 @@ fun PlayerPage(vm: AppViewModel) {
                 codec = statCodec,
                 format = statFormat,
                 audio = statAudio,
+                net = statNet,
                 volume = "${(volume * 100).toInt()}%",
                 rate = "${speed}x",
             )
@@ -1557,6 +1641,7 @@ private fun DetailsOverlay(
     codec: String = "",
     format: String = "",
     audio: String = "",
+    net: String = "",
     volume: String = "",
     rate: String = "",
 ) {
@@ -1581,7 +1666,7 @@ private fun DetailsOverlay(
         "progress" -> "${fmtTime(position)} / ${fmtTime(duration)}"
         "remaining" -> if (duration > 0) "-${fmtTime((duration - position).coerceAtLeast(0))}" else ""
         "buffer" -> if (buffered > 0) "缓冲 +${(buffered - position).coerceAtLeast(0) / 1000}s" else ""
-        "net" -> "" // 实时网速需带宽采样，Android 端暂无稳定来源，保留开关但不显示
+        "net" -> net // 实时网速：Media3 onBandwidthEstimate + 中位数平滑（对齐上游）
         "audio" -> audio
         "volume" -> volume
         "rate" -> rate

@@ -25,6 +25,9 @@ object UpdateChecker {
         val pageUrl: String,
         val apkUrl: String,
         val publishedAt: String,
+        /** GitHub asset 的 digest（形如 sha256:xxx），用于应用内下载后校验；可能为空。 */
+        val digest: String = "",
+        val apkSize: Long = 0L,
     )
 
     private val client: OkHttpClient by lazy {
@@ -50,6 +53,8 @@ object UpdateChecker {
                 val notes = obj.optString("body", "").ifBlank { "本次发布没有填写更新说明。" }
                 val page = obj.optString("html_url", RELEASES_PAGE).ifBlank { RELEASES_PAGE }
                 var apk = ""
+                var digest = ""
+                var apkSize = 0L
                 val assets = obj.optJSONArray("assets")
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
@@ -57,6 +62,8 @@ object UpdateChecker {
                         val name = a.optString("name", "")
                         if (name.endsWith(".apk", ignoreCase = true)) {
                             apk = a.optString("browser_download_url", "")
+                            digest = a.optString("digest", "")
+                            apkSize = a.optLong("size", 0L)
                             break
                         }
                     }
@@ -67,6 +74,8 @@ object UpdateChecker {
                     pageUrl = page,
                     apkUrl = apk,
                     publishedAt = obj.optString("published_at", ""),
+                    digest = digest,
+                    apkSize = apkSize,
                 )
             }
         }
