@@ -82,7 +82,7 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- **最新 v116（再排查补齐 4 项，含多仓订阅切换）**：用户「检查一下还有啥，一起加上」并全选 4 项。先对齐远端（本地代码 `4b3ad31` 与远端一致，仅 README 的 API 提交引用差异，fetch 502 后台重试）。对照上游 128 个模块，补上游有/本地缺或空壳的 4 项：
+- **最新 v116（再排查补齐 4 项，最终 commit `c772f6c` / run `48926074611` success；首个 run `48925874309` 因 Media3 `mimeType` 字段与 kotlinx `jsonArray` 未导入编译失败，已修）**：APK `MisaTV-Compose-v116.apk` 24,043,646 bytes，MD5 `4c07dccb29d9c0a89ed025d5957e1b0d`，11 dex，dex 标志全命中（MediaDownloader/UpdateChecker/OverlayMetrics/下载当前视频/检查更新/悬浮指标/订阅仓/sampleMimeType/siteProfilesJson）。用户「检查一下还有啥，一起加上」并全选 4 项。先对齐远端（本地代码 `4b3ad31` 与远端一致，仅 README 的 API 提交引用差异，fetch 502 后台重试）。对照上游 128 个模块，补上游有/本地缺或空壳的 4 项：
   - **① 播放器下载当前视频（对齐 `download_part.dart` / `playback_part.dart`）**：此前下载页是静态壳、`addDownload` 只加记录、播放器无入口。新增 `player/MediaDownloader.kt`（OkHttp 流式下载到 `Android/data/com.misatv.compose/files/Downloads/MisaTV`，透传 UA/Referer/Cookie 头，HLS/磁力/非 http 明确拒绝并提示）；播放设置面板加「下载当前视频」按钮；`Repository.addDownload/updateDownload` + `Prefs.downloadsJson` 持久化进度，重启后未完成任务标「已中断」。
   - **② 检查更新（对齐 `update_dialog.dart` / `update_gate.dart`）**：新增 `data/UpdateChecker.kt` 读本仓库 GitHub Releases API（tag/说明/APK 资产）；设置页「关于」区加入口 + 弹窗，跳转发布页/APK。复刻版版本号独立（1.0-compose），仅提示不自动替换 APK。
   - **③ 播放悬浮指标设置（对齐 `player_overlay_settings.dart`）**：新增 `ui/OverlayMetrics.kt`（16 指标四角分组，对齐上游 `kPlayerOverlayMetrics`）；播放设置面板加「悬浮指标」入口，勾选指标 + 字号(10~28px)持久化到 `Prefs.overlayMetrics/overlayFontSize`；`DetailsOverlay` 改造为按配置四角渲染，帧率/编码/容器/音轨从 Media3 `videoFormat/audioFormat` 提取，默认集合覆盖原有全部指标（零配置体验不变）。
