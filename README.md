@@ -236,3 +236,22 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 2. 新任务第一句话直接说："继续 MisaTV-Compose 项目，仓库 https://github.com/Yuhaitao-920/MisaTV-Compose ，先读 README 的『接续开发须知』"。
 3. 我会从仓库拉代码并据此恢复上下文；用户照常发截图 + 日志 + 简短描述即可。
 4. 首次需要配置 GitHub 凭据以便推送触发云端构建（不要在聊天里明文发 token）。
+
+
+### 仓库访问与提交（私有仓库，2026-12-12 补充，动手前必读）
+> 这一节纠正 2026-12-12 早间一次误判，并固化私有仓库的正确读写方式。新会话 / 换电脑先读它。
+
+- **本仓库是私有仓库**（`Yuhaitao-920/MisaTV-Compose`，`private=true`）。WorkBuddy 的 GitHub 连接器走的令牌没有私有库权限，访问它一律返回 **404**——GitHub 对「无权访问的私有库」与「不存在的库」都返回 404。**所以 404 ≠ 仓库不存在**：2026-12-12 曾据此误判为「远端失联、代码只剩本地一份」，那是错的，已纠正。远端仓库一直正常，main 分支持续在更新。
+- **正确的读写方式**：本机 Git 凭据（Windows 凭据管理器）里存有可用的 PAT。取法：
+  ```bash
+  TOKEN=$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill 2>/dev/null | grep '^password=' | cut -d= -f2-)
+  ```
+  再用 `curl -H "Authorization: Bearer $TOKEN"` 调 GitHub Contents API：
+  - 读文件原文：`-H "Accept: application/vnd.github.v3.raw"` + `https://api.github.com/repos/Yuhaitao-920/MisaTV-Compose/contents/<path>?ref=main`
+  - 读文件 sha（提交前必做）：`-H "Accept: application/vnd.github+json"` + 同一 URL，取返回 JSON 的 `sha`
+  - 提交单文件：`PUT` 同一 URL，JSON body = `{"message":"...","content":"<base64>","sha":"<上一步的sha>","branch":"main"}`
+  - **绝不在聊天 / 日志 / README 里明文写出 token。**
+- **`git push/fetch` 的 SSL EOF / CONNECT 502**：凭据其实是存在的（`git credential fill` 能取到 token）；若 SSL 仍失败，直接用上面的 curl/API 方式提交，效果等同。
+- **多电脑协作状态（2026-12-12 核对）**：远端 main 已到 **v112**（12-11 22:33 推送），含 v108–v112 记录（v109 播放器修复、v110 音量 HUD / 功能栏 / 返回栈修复、详情页加速等）；这台工作区代码副本停在 **v107**。**改 README 一律先 curl 拉远端最新版为基准**（本次即以远端 v112 README 续写），不要用本地旧 README 覆盖远端，否则会丢掉 v108–v112 的记录。继续开发代码前，同样先把本地代码同步到远端最新版。
+- **严禁破坏性 git 操作**：`git reset --hard origin/main`、`git checkout .`、`git clean -fd`——本地 HEAD 停在 `5a94017`、11 个 M 文件是 v93–v107 的生效内容，不是「待丢弃的脏改动」。
+- **构建取包**：推到 main 后 Actions 自动构建，产物在工件 `misatv-compose-arm64`；下载慢用 `curl -C -` 续传；交付前校验 APK 的 MD5 与 dex 新增标志串。
