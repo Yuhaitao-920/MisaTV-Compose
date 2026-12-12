@@ -161,10 +161,13 @@ fun AppRoot() {
                 composable("mediaLibrary") { MediaLibraryPage() }
                 composable("downloads") { DownloadsPage() }
                 composable("videoDownloads") { VideoDownloadsPage() }
-                composable("sync") { SyncPage() }
-                composable("dav") { DavBrowsePage() }
+                composable("sync") { SyncPage(vm) }
+                composable("dav") { DavBrowsePage(vm) }
                 composable("subscription") { SubscriptionPage(vm) }
                 composable("contentFilter") { ContentFilterPage() }
+                composable("liveUa") { LiveUaPage(vm) }
+                composable("siteManage") { SiteManagePage(vm) }
+                composable("tvbus") { TvBusPage() }
                 composable("profiles") { ProfilesPage(vm) }
                 composable("sharePush") { SharePushPage(vm) }
                 composable("party") { PartyPage() }

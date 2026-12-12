@@ -1,5 +1,7 @@
 package com.misatv.compose.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -35,6 +38,7 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Folder
@@ -46,6 +50,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -428,75 +433,117 @@ fun VideoDownloadsPage() = DownloadsPage()
 // 多端同步（1:1 sync_page.dart）
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
-fun SyncPage() {
-    var device by remember { mutableStateOf("") }
+fun SyncPage(vm: AppViewModel) {
+    val context = LocalContext.current
+    val repo = vm.repo
+    val prefs = repo.prefs
+    val scope = rememberCoroutineScope()
     var path by remember { mutableStateOf("/MisaTV/sync.json") }
-    var lanEnabled by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var syncMessage by remember { mutableStateOf("") }
+    var hasBackup by remember { mutableStateOf(com.misatv.compose.data.BackupManager.latestBackupText(context) != null) }
+
+    // 从本机文件选择器导入备份 JSON（真实可用，对齐上游备份导入）
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = true
+            val text = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            }.getOrNull()
+            if (text.isNullOrBlank()) {
+                syncMessage = "导入失败：无法读取文件内容"; busy = false; return@launch
+            }
+            com.misatv.compose.data.BackupManager.parse(text)
+                .onSuccess { b -> repo.applyBackup(b); syncMessage = "备份已导入：站点 ${runCatching { org.json.JSONArray(b.sitesJson).length() }.getOrDefault(0)} 个" }
+                .onFailure { syncMessage = "导入失败：${it.message}" }
+            busy = false
+        }
+    }
+
+    fun exportLocal() {
+        val payload = com.misatv.compose.data.BackupManager.collect(prefs, repo.currentSitesJson())
+        val json = com.misatv.compose.data.BackupManager.toJson(payload)
+        val result = com.misatv.compose.data.BackupManager.exportToDownloads(context, json)
+        hasBackup = true
+        syncMessage = if (result != null) "备份已导出到 $result" else "导出失败：无法写入下载目录"
+    }
+
+    fun importLocalLatest() {
+        val text = com.misatv.compose.data.BackupManager.latestBackupText(context)
+        if (text.isNullOrBlank()) { syncMessage = "没有找到本机备份文件"; return }
+        com.misatv.compose.data.BackupManager.parse(text)
+            .onSuccess { b -> repo.applyBackup(b); syncMessage = "已导入最近备份（${b.exportedAt}）" }
+            .onFailure { syncMessage = "导入失败：${it.message}" }
+    }
+
+    fun webDavSync() {
+        if (prefs.webdavUrl.isBlank()) { syncMessage = "请先在「DAV 浏览」配置 WebDAV 服务器"; return }
+        busy = true; syncMessage = "正在 WebDAV 同步…"
+        scope.launch {
+            val fileUrl = com.misatv.compose.data.WebDav.absoluteUrl(prefs.webdavUrl, path)
+            val payload = com.misatv.compose.data.BackupManager.collect(prefs, repo.currentSitesJson())
+            val mine = com.misatv.compose.data.BackupManager.toJson(payload)
+            // 先取远端：有则按 exportedAt 取较新一份；无则上传本机。
+            val remote = com.misatv.compose.data.WebDav.getText(fileUrl, prefs.webdavUser, prefs.webdavPassword).getOrNull()
+            if (remote.isNullOrBlank()) {
+                val put = com.misatv.compose.data.WebDav.putText(fileUrl, prefs.webdavUser, prefs.webdavPassword, mine)
+                syncMessage = put.fold({ "已上传本机备份到 WebDAV：$path" }, { "上传失败：${it.message}" })
+            } else {
+                val r = com.misatv.compose.data.BackupManager.parse(remote)
+                val m = com.misatv.compose.data.BackupManager.parse(mine)
+                if (r.isSuccess && m.isSuccess && r.getOrThrow().exportedAt > m.getOrThrow().exportedAt) {
+                    repo.applyBackup(r.getOrThrow())
+                    syncMessage = "已拉取远端较新备份并应用"
+                } else {
+                    val put = com.misatv.compose.data.WebDav.putText(fileUrl, prefs.webdavUser, prefs.webdavPassword, mine)
+                    syncMessage = put.fold({ "本机备份较新，已上传到 WebDAV" }, { "上传失败：${it.message}" })
+                }
+            }
+            busy = false
+        }
+    }
+
     SubPage(title = "多端同步", actions = {
         if (busy) CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
     }) {
         LazyColumn(Modifier.fillMaxSize()) {
             item {
-                InfoLine("同步观看历史、收藏与片头片尾设置。历史使用版本号 + 墓碑合并，删除与清空不会被另一台设备的旧数据复活；收藏与片头片尾按更新时间取新。")
+                InfoLine("备份包含订阅、收藏、历史、搜索历史与播放设置，全部以本机 JSON 文件保存，不上传任何服务器。WebDAV 同步需你自备服务器与地址。")
             }
             item {
-                SectionCard("本机", Icons.Filled.Movie) {
-                    OutlinedTextField(device, { device = it }, label = { Text("设备名") },
-                        placeholder = { Text("留空则使用系统主机名") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                SectionCard("本机备份", Icons.Filled.Movie) {
+                    Text("导出：把当前设置打包写入「下载」目录；导入：从本机文件或最近的备份恢复。", style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(10.dp))
-                    InfoLine("局域网配对码：${"A1B2-C3D4-E5F6"}")
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = { exportLocal() }) { Text("导出备份") }
+                        OutlinedButton(onClick = { importLauncher.launch("application/json") }) { Text("从文件导入") }
+                    }
+                    if (hasBackup) {
+                        Spacer(Modifier.height(8.dp))
+                        TextButton(onClick = { importLocalLatest() }) { Text("导入最近的备份") }
+                    }
                 }
             }
             item {
                 SectionCard("WebDAV 同步", Icons.Filled.Cloud) {
-                    InfoLine("还没有 WebDAV 服务器。请到「DAV 浏览」添加并配置。")
+                    InfoLine(if (prefs.webdavUrl.isBlank()) "尚未配置服务器，请在「DAV 浏览」填写地址/账号后返回。" else "服务器：${prefs.webdavUrl}")
                     Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(path, { path = it }, label = { Text("远端文件路径") },
+                    OutlinedTextField(path, { path = it }, label = { Text("远端同步文件路径") },
                         placeholder = { Text("/MisaTV/sync.json") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     Spacer(Modifier.height(8.dp))
-                    InfoLine("还没有同步过")
-                    Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        Button(onClick = { busy = true }) { Icon(Icons.Filled.Sync, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("立即同步") }
-                    }
-                }
-            }
-            item {
-                SectionCard("局域网同步", Icons.Filled.Lan) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("开启局域网同步服务", style = MaterialTheme.typography.bodyMedium)
-                            Text(if (lanEnabled) "端口 7890 · 其他设备可用配对码连接" else "开启后其他设备可在同一 Wi-Fi 下同步",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
-                        }
-                        Switch(checked = lanEnabled, onCheckedChange = { lanEnabled = it })
-                    }
-                    AnimatedVisibility(lanEnabled) {
-                        Column {
-                            Spacer(Modifier.height(4.dp))
-                            InfoLine("本机地址：192.168.1.20:7890")
-                            Spacer(Modifier.height(12.dp))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                OutlinedButton(onClick = {
-                                    busy = true
-                                    syncMessage = "已在局域网内广播发现请求；同一网络的设备开启同步后可互相发现。"
-                                    busy = false
-                                }) { Text("从其他设备同步") }
-                            }
+                        Button(onClick = { webDavSync() }, enabled = !busy && prefs.webdavUrl.isNotBlank()) {
+                            Icon(Icons.Filled.Sync, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("立即同步")
                         }
                     }
                 }
             }
             item {
-                SectionCard("设备流转", Icons.Filled.Link) {
-                    InfoLine("在播放器里点「流转」，选择同一局域网的另一台 MisaTV，就能把正在看的这一集推过去接着播。")
-                    Spacer(Modifier.height(8.dp))
-                    InfoLine("· 像投屏一样是一次性操作：点一次用一次，不常驻后台广播。\n· 推送方会自动退出播放器。\n· 只传「播放地址 + 片名/集数」，不传订阅与账号凭据。")
+                SectionCard("局域网 / 设备流转", Icons.Filled.Lan) {
+                    InfoLine("「一起看」与设备流转使用局域网发现，属桌面端能力；Android 端实际可用的多端同步以上方「本机备份 / WebDAV」为准。")
                 }
             }
-            item { InfoLine("提示：「一起看」复用这里的局域网服务。") }
             if (syncMessage.isNotBlank()) item { InfoLine(syncMessage) }
         }
     }
@@ -506,14 +553,51 @@ fun SyncPage() {
 // DAV 浏览（1:1 dav_browse_page.dart）
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
-fun DavBrowsePage() {
-    var url by remember { mutableStateOf("") }
-    var user by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+fun DavBrowsePage(vm: AppViewModel) {
+    val actions = LocalAppActions.current
+    val scope = rememberCoroutineScope()
+    val prefs = vm.repo.prefs
+    var url by remember { mutableStateOf(prefs.webdavUrl) }
+    var user by remember { mutableStateOf(prefs.webdavUser) }
+    var password by remember { mutableStateOf(prefs.webdavPassword) }
     var message by remember { mutableStateOf("") }
+    var entries by remember { mutableStateOf<List<com.misatv.compose.data.WebDav.Entry>>(emptyList()) }
+    var dirHref by remember { mutableStateOf("/") }
+    var browsing by remember { mutableStateOf(false) }
+    var connected by remember { mutableStateOf(false) }
+
+    fun loadDir(href: String) {
+        if (url.isBlank()) { message = "请输入服务地址"; return }
+        browsing = true; message = "正在列目录…"
+        scope.launch {
+            com.misatv.compose.data.WebDav.list(url, href, user, password)
+                .onSuccess { list ->
+                    entries = list.sortedWith(compareBy({ !it.isDir }, { it.name }))
+                    dirHref = href
+                    connected = true
+                    message = "连接成功：${list.size} 项"
+                    prefs.webdavUrl = url; prefs.webdavUser = user; prefs.webdavPassword = password
+                }
+                .onFailure { message = "连接失败：${it.message}" }
+            browsing = false
+        }
+    }
+
+    fun playEntry(e: com.misatv.compose.data.WebDav.Entry) {
+        val full = com.misatv.compose.data.WebDav.absoluteUrl(url, e.href)
+        val hdrs = com.misatv.compose.data.WebDav.playbackHeaders(user, password)
+        val episode = com.misatv.compose.data.Episode(name = e.name, url = full, flag = "WebDAV", headers = hdrs)
+        val vod = com.misatv.compose.data.Vod(
+            id = "dav-${System.currentTimeMillis()}", name = e.name,
+            episodes = listOf(episode), siteKey = "",
+        )
+        message = "正在起播：${e.name}"
+        actions.openPlayer(vod, episode)
+    }
+
     SubPage("DAV 浏览") {
         LazyColumn(Modifier.fillMaxSize()) {
-            item { PageTitle("WebDAV", "连接你自己的网盘服务", showTitle = false) }
+            item { PageTitle("WebDAV", "连接你自己的网盘服务，浏览并直接播放视频", showTitle = false) }
             item {
                 GlassPanel(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -524,15 +608,56 @@ fun DavBrowsePage() {
                         Spacer(Modifier.height(10.dp))
                         OutlinedTextField(password, { password = it }, label = { Text("密码") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                         Spacer(Modifier.height(14.dp))
-                        Row {
-                            Button(onClick = { message = if (url.isBlank()) "请输入服务地址" else "连接需在设备侧完成，请确认地址可访问。" }) {
-                                Text("连接")
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(onClick = { loadDir("/") }, enabled = !browsing) { Text(if (browsing) "连接中…" else "连接") }
+                            if (connected && dirHref != "/") {
+                                TextButton(onClick = {
+                                    val parent = dirHref.trimEnd('/').substringBeforeLast('/')
+                                    loadDir(if (parent.isBlank()) "/" else "$parent/")
+                                }) { Text("上一级") }
                             }
                         }
                     }
                 }
             }
             if (message.isNotBlank()) item { InfoLine(message) }
+            if (connected) {
+                item { SectionHeader("目录：$dirHref", "${entries.size} 项") }
+                items(entries) { e ->
+                    val canPlay = !e.isDir && com.misatv.compose.data.WebDav.isPlayable(e.name)
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)
+                            .clickable {
+                                if (e.isDir) {
+                                    val child = if (e.href.endsWith("/")) e.href else "${e.href}/"
+                                    loadDir(child)
+                                } else if (canPlay) {
+                                    playEntry(e)
+                                } else {
+                                    message = "该文件类型不支持直接播放：${e.name}"
+                                }
+                            },
+                    ) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                if (e.isDir) Icons.Filled.Folder else Icons.Filled.Movie,
+                                null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(e.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    if (e.isDir) "文件夹" else "${e.size / 1024} KB${if (canPlay) " · 可播放" else ""}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -616,18 +741,103 @@ fun SubscriptionPage(vm: AppViewModel) {
 fun ContentFilterPage() {
     val prefs = LocalAppActions.current.vm.repo.prefs
     var words by remember { mutableStateOf(prefs.blockedWords) }
+    var enabled by remember { mutableStateOf(prefs.contentFilterEnabled) }
+    var message by remember { mutableStateOf("") }
+    // 关闭过滤需密码（对齐上游 R18 屏蔽关闭需密码）：首次关闭先设置密码，之后校验。
+    var showPwdDialog by remember { mutableStateOf(false) }
+    var pwdInput by remember { mutableStateOf("") }
+    var pwdError by remember { mutableStateOf("") }
+
+    fun toggleFilter(newValue: Boolean) {
+        if (!newValue && prefs.contentFilterEnabled) {
+            // 从开→关：需要密码
+            if (prefs.filterPassword.isBlank()) { pwdError = "首次关闭请先设置密码"; pwdInput = "" }
+            else pwdError = ""
+            showPwdDialog = true
+        } else {
+            enabled = newValue
+            prefs.contentFilterEnabled = newValue
+            message = if (newValue) "内容过滤已开启" else "内容过滤已关闭"
+        }
+    }
+
+    if (showPwdDialog) {
+        AlertDialog(
+            onDismissRequest = { showPwdDialog = false },
+            title = { Text(if (prefs.filterPassword.isBlank()) "设置关闭密码" else "输入关闭密码") },
+            text = {
+                Column {
+                    Text(
+                        if (prefs.filterPassword.isBlank()) "关闭内容过滤需要密码，请设置一个（之后修改/关闭都要用它）"
+                        else "输入密码以关闭内容过滤",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        pwdInput, { pwdInput = it; pwdError = "" },
+                        label = { Text("密码") }, singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (pwdError.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(pwdError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (pwdInput.isBlank()) { pwdError = "密码不能为空"; return@TextButton }
+                    if (prefs.filterPassword.isBlank()) {
+                        prefs.filterPassword = pwdInput
+                        prefs.contentFilterEnabled = false
+                        enabled = false
+                        message = "已设置密码并关闭内容过滤"
+                    } else if (pwdInput == prefs.filterPassword) {
+                        prefs.contentFilterEnabled = false
+                        enabled = false
+                        message = "内容过滤已关闭"
+                    } else {
+                        pwdError = "密码错误"
+                        return@TextButton
+                    }
+                    showPwdDialog = false; pwdInput = ""
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { showPwdDialog = false }) { Text("取消") } },
+        )
+    }
+
     SubPage("内容过滤") {
         LazyColumn(Modifier.fillMaxSize()) {
             item { PageTitle("内容过滤", "命中屏蔽词的内容将不会显示", showTitle = false) }
             item {
-                OutlinedTextField(words, { words = it }, label = { Text("屏蔽词，每行一个") }, minLines = 8,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
-            }
-            item {
-                Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                    Button(onClick = { prefs.blockedWords = words }) { Text("保存") }
+                SectionCard("R18 屏蔽", Icons.Filled.Shield) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("启用内容过滤", style = MaterialTheme.typography.bodyMedium)
+                            Text(if (enabled) "正在按屏蔽词过滤；关闭需密码" else "已关闭（部分内容可能不适合所有年龄）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
+                        }
+                        Switch(checked = enabled, onCheckedChange = { toggleFilter(it) })
+                    }
                 }
             }
+            item {
+                SectionCard("屏蔽词", Icons.Filled.FilterList) {
+                    OutlinedTextField(words, { words = it }, label = { Text("屏蔽词，每行一个") }, minLines = 8,
+                        modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Button(onClick = {
+                            prefs.blockedWords = words
+                            message = "屏蔽词已保存"
+                        }) { Text("保存") }
+                    }
+                }
+            }
+            if (message.isNotBlank()) item { InfoLine(message) }
         }
     }
 }
@@ -2327,6 +2537,285 @@ fun ProfilesPage(vm: AppViewModel) {
                 }
             }
             if (message.isNotBlank()) item { InfoLine(message) }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// v117 直播自定义 UA（对齐上游 live UA 全局默认 + 按地址片段/正则匹配）
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+fun LiveUaPage(vm: AppViewModel) {
+    val repo = vm.repo
+    val prefs = repo.prefs
+    var globalUa by remember { mutableStateOf(prefs.liveUaGlobal) }
+    var rules by remember {
+        mutableStateOf(com.misatv.compose.data.LiveUa.parseRules(prefs.liveUaRulesJson))
+    }
+    var message by remember { mutableStateOf("") }
+    var newPattern by remember { mutableStateOf("") }
+    var newUa by remember { mutableStateOf("") }
+    var newRegex by remember { mutableStateOf(false) }
+
+    fun persist() {
+        prefs.liveUaGlobal = globalUa.trim()
+        prefs.liveUaRulesJson = com.misatv.compose.data.LiveUa.serializeRules(rules)
+        message = "已保存（直播源拉取与频道播放都会按此设置带 UA）"
+    }
+
+    SubPage("直播自定义 UA") {
+        LazyColumn(Modifier.fillMaxSize()) {
+            item { PageTitle("直播自定义 UA", "部分 CDN 只对常见 UA 返回流，可按地址匹配覆盖", showTitle = false) }
+            item {
+                SectionCard("全局默认 UA", Icons.Filled.Link) {
+                    OutlinedTextField(
+                        globalUa, { globalUa = it },
+                        label = { Text("User-Agent") },
+                        placeholder = { Text("留空使用 okhttp/3.12.0") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    InfoLine("对所有直播生效；为空时用播放器默认值。")
+                }
+            }
+            item {
+                SectionCard("按地址匹配规则", Icons.Filled.FilterList) {
+                    InfoLine("命中第一条启用规则即使用其 UA：普通匹配=地址包含片段；正则=按正则表达式匹配。")
+                    Spacer(Modifier.height(10.dp))
+                    itemsIndexed(rules) { idx, rule ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(rule.pattern.ifBlank { "(空匹配)" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Switch(checked = rule.enabled, onCheckedChange = {
+                                        rules[idx] = rule.copy(enabled = it)
+                                    })
+                                    IconButton(onClick = { rules.removeAt(idx) }) { Icon(Icons.Filled.Delete, "删除规则", modifier = Modifier.size(18.dp)) }
+                                }
+                                Text("UA：${rule.ua.ifBlank { "(空)" }}${if (rule.regex) " · 正则" else ""}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                SectionCard("新增规则", Icons.Filled.Add) {
+                    OutlinedTextField(newPattern, { newPattern = it }, label = { Text("地址片段 / 正则") },
+                        placeholder = { Text("例如 cCTV 或 http.*live") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(newUa, { newUa = it }, label = { Text("User-Agent") },
+                        placeholder = { Text("例如 Mozilla/5.0 ...") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = newRegex, onCheckedChange = { newRegex = it })
+                        Text("使用正则表达式", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = {
+                        if (newPattern.isBlank() || newUa.isBlank()) { message = "请填写匹配片段与 UA"; return@Button }
+                        if (newRegex && runCatching { Regex(newPattern) }.isFailure) { message = "正则表达式无效"; return@Button }
+                        rules.add(com.misatv.compose.data.LiveUaRule(newPattern.trim(), newUa.trim(), newRegex, true))
+                        newPattern = ""; newUa = ""; newRegex = false
+                        message = "规则已添加，记得点保存"
+                    }) { Text("添加规则") }
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    Button(onClick = { persist() }) { Text("保存设置") }
+                }
+            }
+            if (message.isNotBlank()) item { InfoLine(message) }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// v117 站点管理增强（对齐上游订阅维护：编辑 / 删除+墓碑 / 体检一键删失败源）
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+fun SiteManagePage(vm: AppViewModel) {
+    val repo = vm.repo
+    val scope = rememberCoroutineScope()
+    val sites by repo.sites.collectAsState()
+    var message by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<com.misatv.compose.data.SiteConfig?>(null) }
+    var editName by remember { mutableStateOf("") }
+    var editApi by remember { mutableStateOf("") }
+    var editExt by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf<com.misatv.compose.data.SiteConfig?>(null) }
+    var healthResults by remember { mutableStateOf<List<com.misatv.compose.data.SiteHealthResult>>(emptyList()) }
+    var showHealth by remember { mutableStateOf(false) }
+
+    fun openEdit(s: com.misatv.compose.data.SiteConfig) {
+        editing = s; editName = s.name; editApi = s.api; editExt = s.ext
+    }
+
+    fun runHealth() {
+        if (sites.isEmpty()) { message = "没有站点可体检"; return }
+        busy = true; showHealth = false; message = "正在体检 ${sites.size} 个站点（最多 12s/站）…"
+        scope.launch {
+            val results = repo.healthCheckSites()
+            healthResults = results
+            showHealth = true
+            busy = false
+            message = "体检完成：成功 ${results.count { it.ok }} / 失败 ${results.count { !it.ok }}"
+        }
+    }
+
+    if (editing != null) {
+        val s = editing!!
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text("编辑站点：${s.displayName}") },
+            text = {
+                Column {
+                    OutlinedTextField(editName, { editName = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(editApi, { editApi = it }, label = { Text("接口 / api") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(editExt, { editExt = it }, label = { Text("扩展 / ext") }, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val ok = repo.updateSite(s.key, s.copy(name = editName.trim(), api = editApi.trim(), ext = editExt.trim()))
+                    editing = null
+                    message = if (ok) "站点已更新" else "未找到该站点"
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } },
+        )
+    }
+
+    if (confirmDelete != null) {
+        val s = confirmDelete!!
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("删除站点") },
+            text = { Text("删除「${s.displayName}」并写入墓碑，刷新订阅将不再复活。可在订阅页手动清理墓碑。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    repo.deleteSite(s.key)
+                    confirmDelete = null
+                    message = "已删除「${s.displayName}」"
+                }) { Text("删除") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("取消") } },
+        )
+    }
+
+    SubPage(title = "站点管理", actions = {
+        if (busy) CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+    }) {
+        LazyColumn(Modifier.fillMaxSize()) {
+            item { PageTitle("站点管理", "编辑接口 / 删除（墓碑防复活）/ 体检一键删失败源", showTitle = false) }
+            item {
+                InfoLine("共 ${sites.size} 个站点。墓碑中的站点 key：${repo.deletedSiteKeys().size} 个。")
+            }
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = { runHealth() }, enabled = !busy) { Text(if (busy) "体检中…" else "体检全部站点") }
+                    OutlinedButton(onClick = { val n = repo.clearTombstones(); message = "已清理 $n 个墓碑" }) { Text("清理墓碑") }
+                }
+            }
+            if (showHealth) {
+                item {
+                    SectionCard("体检结果", Icons.Filled.WarningAmber) {
+                        healthResults.forEach { r ->
+                            Text(
+                                "${if (r.ok) "✓" else "✗"} ${r.name} · ${if (r.ok) "${r.count} 条" else r.detail}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (r.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        val failCount = healthResults.count { !it.ok }
+                        if (failCount > 0) {
+                            Button(onClick = {
+                                healthResults.filter { !it.ok }.forEach { repo.deleteSite(it.key) }
+                                message = "已删除 $failCount 个失败源"
+                            }) { Text("一键删除 $failCount 个失败源") }
+                        }
+                    }
+                }
+            }
+            item { SectionHeader("站点列表", "${sites.size} 个") }
+            items(sites) { s ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                ) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(s.displayName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(s.api.ifBlank { s.spiderToken }, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = { openEdit(s) }) { Icon(Icons.Filled.Edit, "编辑", modifier = Modifier.size(18.dp)) }
+                        IconButton(onClick = { confirmDelete = s }) { Icon(Icons.Filled.Delete, "删除", modifier = Modifier.size(18.dp)) }
+                    }
+                }
+            }
+            if (message.isNotBlank()) item { InfoLine(message) }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// v117 TVBus P2P 直播：引擎下载与管理（框架，真机待验证）
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+fun TvBusPage() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var engineUrl by remember { mutableStateOf("") }
+    var status by remember {
+        mutableStateOf(com.misatv.compose.player.TvBus.engineInfo(context))
+    }
+    var busy by remember { mutableStateOf(false) }
+
+    SubPage("TVBus P2P 直播") {
+        LazyColumn(Modifier.fillMaxSize()) {
+            item { PageTitle("TVBus P2P 直播", "按直播源提供的 Go 引擎播放 tvbus:// 频道", showTitle = false) }
+            item {
+                SectionCard("引擎状态", Icons.Filled.Dns) {
+                    InfoLine(status)
+                    Spacer(Modifier.height(8.dp))
+                    InfoLine("说明：上游 TVBus 依赖 FongMi/TV 的 Go 引擎(core.so)与 Java 桥接。本复刻版提供引擎下载/管理框架，但不含随包桥接组件，tvbus:// 频道暂不能直接播放；需真机 + 兼容引擎验证。")
+                }
+            }
+            item {
+                SectionCard("安装引擎", Icons.Filled.Download) {
+                    OutlinedTextField(engineUrl, { engineUrl = it }, label = { Text("core.so 下载地址") },
+                        placeholder = { Text("https://.../core.so") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = {
+                            if (engineUrl.isBlank()) { status = "请输入下载地址"; return@Button }
+                            busy = true; status = "正在下载引擎…"
+                            scope.launch {
+                                status = com.misatv.compose.player.TvBus.installEngine(context, engineUrl)
+                                busy = false
+                            }
+                        }, enabled = !busy) { Text(if (busy) "下载中…" else "下载并安装") }
+                        OutlinedButton(onClick = { status = com.misatv.compose.player.TvBus.uninstallEngine(context) }) { Text("删除引擎") }
+                    }
+                }
+            }
         }
     }
 }

@@ -9,3 +9,4 @@
 .cxx
 *.apk
 /release/
+_backup_*/

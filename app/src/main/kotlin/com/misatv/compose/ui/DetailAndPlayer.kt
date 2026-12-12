@@ -1562,6 +1562,10 @@ fun LivePlayerPage(vm: AppViewModel) {
     val context = LocalContext.current
     val player = remember { PlayerHub.get(context) }
     val channel = vm.liveChannel
+    // v117：直播 UA 按「全局默认 + 地址片段/正则规则」解析，透传给播放与重定向取址。
+    fun liveHeaders(url: String): Map<String, String> = com.misatv.compose.data.LiveUa.headers(
+        url, vm.repo.prefs.liveUaGlobal, vm.repo.prefs.liveUaRulesJson
+    )
     var controls by remember { mutableStateOf(true) }
     // 音量完全跟随系统媒体音量。
     var volume by remember { mutableFloatStateOf(systemVolumeRatio(context)) }
@@ -1666,7 +1670,7 @@ fun LivePlayerPage(vm: AppViewModel) {
         if (channel != null) {
             playError = null
             com.misatv.compose.RuntimeLog.log("Live", "播放频道 name=${channel.name} url=${channel.url.take(160)}")
-            PlayerHub.playLive(context, channel.url, channel.name, "直播")
+            PlayerHub.playLive(context, channel.url, channel.name, "直播", extraHeaders = liveHeaders(channel.url))
         }
     }
     LaunchedEffect(controls) {
@@ -1810,7 +1814,7 @@ fun LivePlayerPage(vm: AppViewModel) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TextButton(onClick = {
                             playError = null
-                            channel?.let { ch -> liveScope.launch { PlayerHub.playLive(context, ch.url, ch.name, "直播") } }
+                            channel?.let { ch -> liveScope.launch { PlayerHub.playLive(context, ch.url, ch.name, "直播", extraHeaders = liveHeaders(ch.url)) } }
                         }) { Text("重试", color = Color.White) }
                         TextButton(onClick = { actions.back() }) { Text("返回", color = Color.White) }
                     }

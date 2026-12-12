@@ -132,6 +132,15 @@ data class LiveSource(
     val ua: String = "",
 )
 
+/** v117：直播自定义 UA 规则（对齐上游 live UA 按地址片段/正则匹配）。 */
+@Serializable
+data class LiveUaRule(
+    val pattern: String = "",
+    val ua: String = "",
+    val regex: Boolean = false,
+    val enabled: Boolean = true,
+)
+
 /** 解析 m3u / TVBox「频道名,地址」文本为可播放频道。 */
 fun parseLiveList(text: String, sourceName: String = ""): List<LiveChannel> {
     val lines = text.lineSequence().map { it.trim().trimStart('\uFEFF') }.filter { it.isNotEmpty() }.toList()
@@ -163,7 +172,8 @@ fun parseLiveList(text: String, sourceName: String = ""): List<LiveChannel> {
             "" to line
         }
         val supportedScheme = url.startsWith("http", true) || url.startsWith("rtmp", true) ||
-            url.startsWith("rtsp", true) || url.startsWith("udp://", true)
+            url.startsWith("rtsp", true) || url.startsWith("udp://", true) ||
+            url.startsWith("tvbus://", true) // v117 TVBus P2P 频道
         if (!supportedScheme) continue
         val finalName = name.ifBlank { pendingName.ifBlank { url.substringAfterLast('/').take(24) } }
         out += LiveChannel(
@@ -201,6 +211,15 @@ data class SiteProfile(
     val id: String,
     val name: String,
     val sitesJson: String = "[]",
+)
+
+/** v117 站点体检结果（对齐上游订阅维护「体检」）。 */
+data class SiteHealthResult(
+    val key: String,
+    val name: String,
+    val ok: Boolean,
+    val detail: String = "",
+    val count: Int = 0,
 )
 
 @Serializable
@@ -610,6 +629,46 @@ class Prefs(context: Context) {
     var searchHistoryJson: String
         get() = sp.getString("search_history_json", "[]").orEmpty()
         set(value) = sp.edit().putString("search_history_json", value).apply()
+
+    // ── v117 新增：直播自定义 UA / WebDAV / 备份 / 站点墓碑 ──
+
+    /** v117 直播全局默认 UA，空则沿用 PlayerHub 的 okhttp/3.12.0。 */
+    var liveUaGlobal: String
+        get() = sp.getString("live_ua_global", "").orEmpty()
+        set(value) = sp.edit().putString("live_ua_global", value).apply()
+
+    /** v117 直播 UA 按地址片段/正则匹配规则（JSON 数组 List<LiveUaRule>）。 */
+    var liveUaRulesJson: String
+        get() = sp.getString("live_ua_rules_json", "[]").orEmpty()
+        set(value) = sp.edit().putString("live_ua_rules_json", value).apply()
+
+    /** v117 WebDAV 服务器连接配置（DAV 浏览 + 多端同步共用）。 */
+    var webdavUrl: String
+        get() = sp.getString("webdav_url", "").orEmpty()
+        set(value) = sp.edit().putString("webdav_url", value).apply()
+
+    var webdavUser: String
+        get() = sp.getString("webdav_user", "").orEmpty()
+        set(value) = sp.edit().putString("webdav_user", value).apply()
+
+    var webdavPassword: String
+        get() = sp.getString("webdav_password", "").orEmpty()
+        set(value) = sp.edit().putString("webdav_password", value).apply()
+
+    /** v117 内容过滤开关（关闭时需密码）。默认开。 */
+    var contentFilterEnabled: Boolean
+        get() = sp.getBoolean("content_filter_enabled", true)
+        set(value) = sp.edit().putBoolean("content_filter_enabled", value).apply()
+
+    /** v117 内容过滤密码，空=未设置（首次关闭时设置）。 */
+    var filterPassword: String
+        get() = sp.getString("filter_password", "").orEmpty()
+        set(value) = sp.edit().putString("filter_password", value).apply()
+
+    /** v117 站点墓碑 JSON 数组：被删除的站点 key，刷新订阅时不复活。 */
+    var deletedSiteKeysJson: String
+        get() = sp.getString("deleted_site_keys_json", "[]").orEmpty()
+        set(value) = sp.edit().putString("deleted_site_keys_json", value).apply()
 }
 
 /** Small HTTP helper with cleartext support for user-provided subscriptions. */

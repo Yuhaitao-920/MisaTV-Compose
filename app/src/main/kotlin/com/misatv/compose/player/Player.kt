@@ -177,6 +177,18 @@ object PlayerHub {
             playUdp(context, rawUrl.trim(), title, subtitle)
             return
         }
+        // v117 TVBus P2P 频道：无本地桥接时给明确错误，不让 ExoPlayer 撞未知 scheme 崩溃。
+        if (TvBus.isTvBusUrl(rawUrl)) {
+            val resolved = TvBus.resolvePlayableUrl(context, rawUrl.trim())
+            if (resolved == null) {
+                val hint = "TVBus P2P 频道需要随包 Go 引擎与桥接组件，当前版本仅提供框架，暂不能直接播放。"
+                RuntimeLog.warn("TvBus", "无法播放 $title：${TvBus.engineInfo(context)}，且缺少 tvbus P2P 桥接")
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    android.widget.Toast.makeText(context, hint, android.widget.Toast.LENGTH_LONG).show()
+                }
+                return
+            }
+        }
         val (raw, inlineHeaders) = splitUrlHeaders(rawUrl.trim())
         val headers = LinkedHashMap<String, String>().apply {
             putAll(inlineHeaders)

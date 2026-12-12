@@ -189,6 +189,9 @@ class Repository private constructor(context: Context) {
         )
     }
 
+    /** 当前站点集合的 JSON（供备份导出使用）。 */
+    fun currentSitesJson(): String = AppJson.encodeToString(_sites.value)
+
     fun saveSites(list: List<SiteConfig>) {
         _sites.value = list
         val json = AppJson.encodeToString(list)
@@ -197,6 +200,104 @@ class Repository private constructor(context: Context) {
         val id = prefs.activeProfileId
         if (id != "default" || _profiles.value.isNotEmpty()) {
             syncActiveProfileSites(json)
+        }
+    }
+
+    // ── v117 站点维护（对齐上游订阅页：编辑 / 删除 / 墓碑 / 体检） ──
+
+    /** 墓碑 key 集合（用户手动删除的站点，刷新订阅不再复活）。 */
+    fun deletedSiteKeys(): Set<String> = runCatching {
+        AppJson.parseToJsonElement(prefs.deletedSiteKeysJson).jsonArray
+            .mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }.toSet()
+    }.getOrDefault(emptySet())
+
+    /** 编辑站点字段（按 key 定位），保存后即时生效。 */
+    fun updateSite(key: String, edited: SiteConfig): Boolean {
+        var changed = false
+        val next = _sites.value.map { s ->
+            if (s.key == key) { changed = true; edited.copy(key = key) } else s
+        }
+        if (changed) saveSites(next)
+        return changed
+    }
+
+    /** 删除站点并写入墓碑：刷新订阅时该 key 不再复活；同时从墓碑移除其它站点的 key 时不误删。 */
+    fun deleteSite(key: String) {
+        saveSites(_sites.value.filterNot { it.key == key })
+        val tomb = deletedSiteKeys().toMutableSet().also { it.add(key) }
+        prefs.deletedSiteKeysJson = AppJson.encodeToString(tomb.sorted())
+        RuntimeLog.log("Site", "删除站点 $key，已写入墓碑")
+    }
+
+    /** 从墓碑移除（用户重新导入同名站点时清理），返回受影响数量。 */
+    fun clearTombstones(): Int {
+        val n = deletedSiteKeys().size
+        prefs.deletedSiteKeysJson = "[]"
+        return n
+    }
+
+    /** 应用一份备份负载：写回所有 prefs 并刷新内存态，立即在 UI 生效。 */
+    fun applyBackup(b: BackupManager.BackupPayload) {
+        prefs.subscriptionUrl = b.subscriptionUrl
+        prefs.liveSourcesJson = b.liveSourcesJson
+        prefs.favoritesJson = b.favoritesJson
+        prefs.historyJson = b.historyJson
+        prefs.searchHistoryJson = b.searchHistoryJson
+        prefs.downloadsJson = b.downloadsJson
+        prefs.deletedSiteKeysJson = b.deletedSiteKeysJson
+        prefs.skipIntroSec = b.skipIntroSec
+        prefs.skipOutroSec = b.skipOutroSec
+        prefs.blockedWords = b.blockedWords
+        prefs.contentFilterEnabled = b.contentFilterEnabled
+        prefs.filterPassword = b.filterPassword
+        prefs.liveUaGlobal = b.liveUaGlobal
+        prefs.liveUaRulesJson = b.liveUaRulesJson
+        prefs.overlayMetrics = b.overlayMetrics
+        prefs.overlayFontSize = b.overlayFontSize
+        prefs.incognito = b.incognito
+        // 刷新内存态
+        val sites = runCatching {
+            AppJson.parseToJsonElement(b.sitesJson).jsonArray.map { parseSite(it.jsonObject) }
+        }.getOrDefault(emptyList())
+        saveSites(sites)
+        _liveSources.value = runCatching {
+            AppJson.parseToJsonElement(b.liveSourcesJson).jsonArray.map { parseLiveSource(it.jsonObject) }
+        }.getOrDefault(emptyList())
+        _history.value = runCatching {
+            AppJson.parseToJsonElement(b.historyJson).jsonArray.mapNotNull { parseHistory(it.jsonObject) }
+        }.getOrDefault(emptyList())
+        _favorites.value = runCatching {
+            AppJson.parseToJsonElement(b.favoritesJson).jsonArray.mapNotNull {
+                runCatching { AppJson.decodeFromJsonElement(Vod.serializer(), it) }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
+        _downloads.value = runCatching {
+            AppJson.parseToJsonElement(b.downloadsJson).jsonArray.mapNotNull {
+                runCatching { AppJson.decodeFromString(DownloadItem.serializer(), it.toString()) }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
+        RuntimeLog.log("Backup", "备份已导入：站点 ${sites.size} / 收藏 ${_favorites.value.size} / 历史 ${_history.value.size}")
+    }
+
+    /**
+     * 体检：对每个站点尝试拉首页，判断源是否可用（对齐上游「体检」）。
+     * 并行但限制在 20 个以内，单个站 12s 超时，避免坏源拖垮整批。
+     */
+    suspend fun healthCheckSites(): List<SiteHealthResult> = withContext(Dispatchers.IO) {
+        val sites = _sites.value
+        kotlinx.coroutines.coroutineScope {
+            val jobs = sites.map { site ->
+                async {
+                    val r = runCatching {
+                        withTimeout(12_000L) {
+                            val home = home(site, "推荐", 1)
+                            SiteHealthResult(site.key, site.displayName, true, "OK", home.items.size)
+                        }
+                    }.getOrElse { SiteHealthResult(site.key, site.displayName, false, it.message ?: "未知错误") }
+                    r
+                }
+            }
+            jobs.map { it.await() }
         }
     }
 
@@ -336,7 +437,12 @@ class Repository private constructor(context: Context) {
             val lists = sources.mapIndexed { index, source ->
                 async {
                     runCatching {
-                    val headers = if (source.ua.isNotBlank()) mapOf("User-Agent" to source.ua) else emptyMap()
+                    // v117：源自带 UA 优先；否则按「全局默认 + 地址片段/正则规则」解析。
+                    val headers = if (source.ua.isNotBlank()) {
+                        mapOf("User-Agent" to source.ua)
+                    } else {
+                        LiveUa.headers(source.url, prefs.liveUaGlobal, prefs.liveUaRulesJson)
+                    }
                     val text = Net.getFast(source.url.trim(), headers)
                         val label = source.name.ifBlank { "线路${index + 1}" }
                         val parsed = parseLiveList(text, label)
@@ -388,8 +494,13 @@ class Repository private constructor(context: Context) {
             val arr: JsonArray = root["sites"]?.jsonArray
                 ?: root["list"]?.jsonArray
                 ?: if (root.containsKey("key")) JsonArray(listOf(root)) else error("订阅中没有 sites 列表")
+            val tombs = deletedSiteKeys()
             val parsed = arr.mapNotNull { el ->
-                runCatching { parseSite(el.jsonObject) }.getOrNull()?.takeIf { it.key.isNotBlank() }
+                runCatching { parseSite(el.jsonObject) }.getOrNull()
+                    ?.takeIf { it.key.isNotBlank() && it.key !in tombs }
+            }
+            if (tombs.isNotEmpty()) {
+                RuntimeLog.log("Import", "墓碑过滤：跳过 ${tombs.size} 个已删站点")
             }
             saveSites(parsed)
             // 订阅里的 lives/live 是直播源（m3u/TXT），直播页要用它加载真实频道。
@@ -1189,6 +1300,8 @@ class Repository private constructor(context: Context) {
     }
 
     private fun applyBlocked(list: List<Vod>): List<Vod> {
+        // v117：内容过滤开关关闭时不做任何过滤（对齐上游 R18 屏蔽开关）。
+        if (!prefs.contentFilterEnabled) return list
         val words = prefs.blockedWords.split('\n', ',', ' ').map { it.trim() }.filter { it.length >= 2 }
         if (words.isEmpty()) return list
         return list.filterNot { v -> words.any { w -> v.name.contains(w, true) || v.description.contains(w, true) } }

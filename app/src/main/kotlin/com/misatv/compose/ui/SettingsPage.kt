@@ -205,6 +205,8 @@ fun SettingsPage(vm: AppViewModel) {
                 SettingsCard {
                     SectionHead(Icons.Default.LiveTv, "直播源")
                     SettingItem(Icons.Default.LiveTv, "直播线路", "管理与切换直播订阅") { actions.go("live") }
+                    SettingItem(Icons.Default.Tune, "直播自定义 UA", "全局默认 UA + 按地址片段/正则匹配") { actions.go("liveUa") }
+                    SettingItem(Icons.Default.LiveTv, "TVBus P2P 直播", "下载 Go 引擎播放 tvbus:// 频道（需真机验证）") { actions.go("tvbus") }
                 }
             }
             item { Spacer(Modifier.height(14.dp)) }
@@ -257,8 +259,10 @@ fun SettingsPage(vm: AppViewModel) {
             item {
                 SettingsCard {
                     SectionHead(Icons.Default.Sync, "数据")
-                    SettingItem(Icons.Default.Sync, "数据同步", "在多台设备间同步订阅、收藏与历史") { actions.go("sync") }
-                    SettingItem(Icons.Default.Download, "导出设置备份", "订阅、收藏、历史与播放设置") { actions.go("subscription") }
+                    SettingItem(Icons.Default.Sync, "数据同步与备份", "本机备份导出/导入、WebDAV 多端同步") { actions.go("sync") }
+                    SettingItem(Icons.Default.Dns, "站点管理", "编辑接口 / 删除(墓碑) / 体检一键删失败源") { actions.go("siteManage") }
+                    SettingItem(Icons.Default.Cloud, "DAV 浏览", "连接 WebDAV 服务，浏览并直接播放视频") { actions.go("dav") }
+                    SettingItem(Icons.Default.Download, "导出设置备份", "订阅、收藏、历史与播放设置") { actions.go("sync") }
                 }
             }
             item { Spacer(Modifier.height(14.dp)) }
