@@ -238,11 +238,12 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 4. 首次需要配置 GitHub 凭据以便推送触发云端构建（不要在聊天里明文发 token）。
 
 
-### 仓库访问与提交（私有仓库，2026-12-12 补充，动手前必读）
-> 这一节纠正 2026-12-12 早间一次误判，并固化私有仓库的正确读写方式。新会话 / 换电脑先读它。
+### 仓库访问与提交（2026-12-12 更新：已转公开仓库，动手前必读）
+> 这一节记录 2026-12-12 围绕仓库可见性的折腾与最终状态，并固化正确的读写方式。新会话 / 换电脑先读它。
 
-- **本仓库是私有仓库**（`Yuhaitao-920/MisaTV-Compose`，`private=true`）。WorkBuddy 的 GitHub 连接器走的令牌没有私有库权限，访问它一律返回 **404**——GitHub 对「无权访问的私有库」与「不存在的库」都返回 404。**所以 404 ≠ 仓库不存在**：2026-12-12 曾据此误判为「远端失联、代码只剩本地一份」，那是错的，已纠正。远端仓库一直正常，main 分支持续在更新。
-- **正确的读写方式**：本机 Git 凭据（Windows 凭据管理器）里存有可用的 PAT。取法：
+- **当前状态：仓库已设为公开**（`Yuhaitao-920/MisaTV-Compose`，`visibility=public`，2026-12-12 由私有改为公开）。WorkBuddy 的 **GitHub 连接器现在可直接读写**，无需本机 token。
+- **历史（避免以后再踩）**：早间该仓库是私有时，连接器令牌无私有库权限，访问一律返回 **404**——GitHub 对「无权访问的私有库」与「不存在的库」都返回 404，曾据此误判为「远端失联、代码只剩本地一份」，是错的。当天用户决定把仓库改为公开，连接器随即恢复访问（实测 `get_file_contents` 返回 200）。**结论：404 不一定是不存在，先看仓库可见性与令牌权限。**
+- **读写方式（公开后首选连接器）**：直接用 GitHub 工具 `get_file_contents` / `create_or_update_file`（提交前先读 sha、带 sha 覆盖，天然防冲突）。若本机 `git push/fetch` 报 `SSL EOF` / `CONNECT 502`，或连接器临时不可用，可退回本机 Git 凭据 + curl：
   ```bash
   TOKEN=$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill 2>/dev/null | grep '^password=' | cut -d= -f2-)
   ```
