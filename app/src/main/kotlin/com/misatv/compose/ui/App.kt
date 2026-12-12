@@ -144,14 +144,8 @@ fun AppRoot() {
 
     // v120 老板键：实时同步当前路由，供 Activity 层判断「根页面首次返回只提示、双击才隐藏」。
     DisposableEffect(nav) {
-        val listener = object : androidx.navigation.NavController.OnDestinationChangedListener {
-            override fun onDestinationChanged(
-                controller: NavHostController,
-                destination: androidx.navigation.NavDestination,
-                arguments: android.os.Bundle?,
-            ) {
-                com.misatv.compose.BossKey.currentRoute = destination.route ?: "shell"
-            }
+        val listener = androidx.navigation.NavController.OnDestinationChangedListener { _, destination, _ ->
+            com.misatv.compose.BossKey.currentRoute = destination.route ?: "shell"
         }
         nav.addOnDestinationChangedListener(listener)
         onDispose { nav.removeOnDestinationChangedListener(listener) }

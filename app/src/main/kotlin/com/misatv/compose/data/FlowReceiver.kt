@@ -163,7 +163,7 @@ object FlowReceiver {
                             if (n < 0) break
                             read += n
                         }
-                        val body = String(buf, 0, read, StandardCharsets.UTF_8)
+                        val body = String(buf, 0, read)
                         val obj = JSONObject(body)
                         val host = (sock.remoteSocketAddress as? InetSocketAddress)?.address?.hostAddress.orEmpty()
                         val payload = FlowPayload.fromJson(obj, host)
