@@ -16,6 +16,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.FormBody
 import com.misatv.compose.spider.ImageRelay
 import java.util.concurrent.TimeUnit
 
@@ -51,11 +52,22 @@ data class SiteConfig(
     val jar: String = "",
     val spider: String = "",
     val categories: List<String> = emptyList(),
+    /** v125：该站配置的解析接口列表（对齐上游 ParseBean/parses[]），用于 play=1 网页播放页解析。 */
+    val parses: List<ParseBean> = emptyList(),
 ) {
     val displayName: String get() = name.ifBlank { key }
     val spiderToken: String get() = spider.ifBlank { jar }
     val canSearch: Boolean get() = searchable != 0
 }
+
+/** v125：解析接口配置（对齐上游 models/site_config.dart ParseBean）。 */
+@Serializable
+data class ParseBean(
+    val name: String = "",
+    val url: String = "",
+    val ext: String = "",
+    val type: Int = 0,
+)
 
 @Serializable
 data class Episode(
@@ -85,6 +97,8 @@ data class Vod(
     // 均为带默认值字段，旧序列化缓存反序列化时自动取默认值，不破坏历史数据。
     val sourceName: String = "",
     val sameFromOther: Int = 0,
+    // v125：网盘目录条目（对齐上游 vod_tag=1/folder）。点开后进入目录浏览而非普通详情。
+    val isFolder: Boolean = false,
 ) {
     val score: String get() = if (remarks.isBlank()) "暂无评分" else remarks
 }
@@ -224,7 +238,12 @@ data class HistoryItem(
     val episodeName: String = "",
     val episodeUrl: String = "",
     val episodeFlag: String = "",
-)
+) {
+    /** v125：历史条目稳定键（站点+视频ID），供 LWW 同步墓碑使用；派生不序列化。 */
+    val key: String get() = "$siteKeyKey|$vodIdKey"
+    private val siteKeyKey get() = vod.siteKey
+    private val vodIdKey get() = vod.id
+}
 
 @Serializable
 data class DownloadItem(
@@ -376,6 +395,10 @@ object VodParser {
             episodes = episodes,
             siteKey = siteKey,
             categoryId = o["type_id"].str(),
+            isFolder = runCatching {
+                val tag = o["vod_tag"].str()
+                tag == "1" || tag.equals("folder", true) || o["vod_class"].str().equals("folder", true)
+            }.getOrDefault(false),
         )
     }
 
@@ -537,6 +560,16 @@ class Prefs(context: Context) {
     var historyJson: String
         get() = sp.getString("history_json", "[]").orEmpty()
         set(value) = sp.edit().putString("history_json", value).apply()
+
+    /** v125：历史删除/清空的墓碑版本表（JSON object: key→version），供 LWW 合并防复活。 */
+    var historyTombstonesJson: String
+        get() = sp.getString("history_tombstones_json", "{}").orEmpty()
+        set(value) = sp.edit().putString("history_tombstones_json", value).apply()
+
+    /** v125：最近一次清空历史的版本号（全局墓碑）。 */
+    var historyClearVersion: String
+        get() = sp.getString("history_clear_version", "").orEmpty()
+        set(value) = sp.edit().putString("history_clear_version", value).ifBlank { remove("history_clear_version") }.apply()
 
     var downloadsJson: String
         get() = sp.getString("downloads_json", "[]").orEmpty()
@@ -775,6 +808,18 @@ object Net {
             response.body?.string() ?: error("空响应")
         }
     }
+
+    /** v125：POST 表单（解析接口用）。使用 fastClient 的超时配置。 */
+    suspend fun postForm(url: String, fields: Map<String, String>, headers: Map<String, String> = emptyMap()): String =
+        withContext(Dispatchers.IO) {
+            val body = FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build()
+            val builder = Request.Builder().url(url).post(body)
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            fastClient.newCall(builder.build()).execute().use { response ->
+                if (!response.isSuccessful) error("HTTP ${response.code}")
+                response.body?.string() ?: error("空响应")
+            }
+        }
 }
 
 /** Demo catalogue only: MisaTV ships with no built-in content source. */

@@ -151,6 +151,8 @@ fun FeaturesPage() {
                 FeatureClickRow("网页嗅探", "加载网页自动抓取 m3u8 / mp4 播放地址") { actions.go("sniffer") }
                 Spacer(Modifier.height(10.dp))
                 FeatureClickRow("视频下载", "查看与管理下载任务") { actions.go("videoDownloads") }
+                Spacer(Modifier.height(10.dp))
+                FeatureClickRow("蜘蛛调试", "对源跑一次 home/search/detail/play，查看原始返回、耗时与错误") { actions.go("spiderDebug") }
             }
         }
     }

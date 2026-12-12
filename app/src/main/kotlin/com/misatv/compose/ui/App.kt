@@ -34,6 +34,12 @@ data class AppActions(
         // v83 对齐上游：打开详情立即作废本轮全源搜索，停止在途源请求与回填，
         // 避免搜索占用 JAR host 导致详情页取链排队卡死。
         vm.repo.cancelActiveSearch()
+        // v125：网盘目录条目（vod_tag=1/folder）转目录浏览，而不是当普通详情打开失败。
+        if (vod.isFolder) {
+            vm.folderRoot = vod
+            if (nav.currentDestination?.route != "folderBrowse") nav.navigate("folderBrowse")
+            return
+        }
         vm.detail = vod
         vm.currentEpisode = null
         if (nav.currentDestination?.route != "detail") nav.navigate("detail")
@@ -211,6 +217,8 @@ fun AppRoot() {
                     if (vm.immersiveMode) ImmersiveShell(vm) else MainShell(vm)
                 }
                 composable("detail") { DetailPage(vm) }
+                composable("folderBrowse") { FolderBrowsePage(vm) }
+                composable("spiderDebug") { SpiderDebugPage(vm) }
                 composable("player") { PlayerPage(vm) }
                 composable("livePlayer") { LivePlayerPage(vm) }
                 composable("mediaLibrary") { MediaLibraryPage(vm) }

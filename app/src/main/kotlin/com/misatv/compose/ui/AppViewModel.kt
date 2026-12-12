@@ -136,6 +136,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var detail: Vod? by mutableStateOf(null)
     var detailLoading: Boolean by mutableStateOf(false)
 
+    /** v125：网盘目录浏览入口条目（进入 folderBrowse 路由）。 */
+    var folderRoot: Vod? by mutableStateOf(null)
+
     var liveGroup: String by mutableStateOf("全部")
     /** 订阅 lives/live 解析出的真实频道；不再使用 demo:// 假数据。 */
     var liveChannels: List<LiveChannel> by mutableStateOf(emptyList())

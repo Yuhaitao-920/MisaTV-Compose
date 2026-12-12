@@ -170,6 +170,16 @@ class Repository private constructor(context: Context) {
         filterable = jsonField(o, "filterable").toIntOrNull() ?: 0,
         jar = jsonField(o, "jar"),
         spider = jsonField(o, "spider"),
+        parses = (o["parses"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { el ->
+            runCatching { parseParseBean(el.jsonObject) }.getOrNull()
+        } ?: emptyList(),
+    )
+
+    private fun parseParseBean(o: JsonObject) = ParseBean(
+        name = jsonField(o, "name"),
+        url = jsonField(o, "url"),
+        ext = jsonField(o, "ext"),
+        type = jsonField(o, "type").toIntOrNull() ?: 0,
     )
 
     private fun parseLiveSource(o: JsonObject) = LiveSource(
@@ -240,6 +250,34 @@ class Repository private constructor(context: Context) {
     }
 
     /** 应用一份备份负载：写回所有 prefs 并刷新内存态，立即在 UI 生效。 */
+    /** v125：读取持久化的历史墓碑表。 */
+    private fun historyTombstones(): Map<String, String> = runCatching {
+        val el = AppJson.parseToJsonElement(prefs.historyTombstonesJson)
+        (el as? kotlinx.serialization.json.JsonObject).orEmpty().mapNotNull { (k, v) ->
+            val s = (v as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return@mapNotNull null
+            k to s
+        }.toMap()
+    }.getOrDefault(emptyMap())
+
+    private fun saveHistoryTombstones(m: Map<String, String>) {
+        prefs.historyTombstonesJson = AppJson.encodeToString(m)
+    }
+
+    /** v125：用 LWW 合并导入的历史，替代整份覆盖——防止删掉的条目复活、清空后旧数据回灌。 */
+    private fun mergeImportedHistory(imported: List<HistoryItem>): List<HistoryItem> {
+        val incomingEvents = HistorySync.eventsFromItems(imported)
+        val result = HistorySync.merge(
+            current = _history.value,
+            incoming = incomingEvents,
+            deletedVersions = historyTombstones(),
+            clearVersion = prefs.historyClearVersion.ifBlank { null },
+            keepLimit = prefs.historyLimit,
+        )
+        saveHistoryTombstones(result.deletedVersions)
+        prefs.historyClearVersion = result.clearVersion.orEmpty()
+        return result.items
+    }
+
     fun applyBackup(b: BackupManager.BackupPayload) {
         prefs.subscriptionUrl = b.subscriptionUrl
         prefs.liveSourcesJson = b.liveSourcesJson
@@ -269,9 +307,13 @@ class Repository private constructor(context: Context) {
         _liveSources.value = runCatching {
             AppJson.parseToJsonElement(b.liveSourcesJson).jsonArray.map { parseLiveSource(it.jsonObject) }
         }.getOrDefault(emptyList())
-        _history.value = runCatching {
+        val importedHistory = runCatching {
             AppJson.parseToJsonElement(b.historyJson).jsonArray.mapNotNull { parseHistory(it.jsonObject) }
         }.getOrDefault(emptyList())
+        // v125：LWW 合并（防删除复活/清空回灌），并回写合并后的 JSON 保持一致。
+        val mergedHistory = runCatching { mergeImportedHistory(importedHistory) }.getOrDefault(importedHistory)
+        _history.value = mergedHistory
+        prefs.historyJson = AppJson.encodeToString(mergedHistory)
         _favorites.value = runCatching {
             AppJson.parseToJsonElement(b.favoritesJson).jsonArray.mapNotNull {
                 runCatching { AppJson.decodeFromJsonElement(Vod.serializer(), it) }.getOrNull()
@@ -742,6 +784,30 @@ class Repository private constructor(context: Context) {
         if (json.isBlank()) return emptyMap()
         return AppJson.decodeFromString<Map<String, List<Category>>>(json)
     }
+
+    /** v125：蜘蛛调试——对某站点跑一次原始 spider 调用，返回原始数据/错误/耗时（对齐上游 spider_debug_service）。 */
+    data class DebugCallResult(
+        val method: String,
+        val raw: String,
+        val error: String,
+        val elapsedMs: Long,
+    )
+
+    suspend fun debugCall(site: SiteConfig, method: String, params: Map<String, String>): DebugCallResult =
+        withContext(Dispatchers.IO) {
+            val ctx = SpiderContext(site.api, site.ext, site.type, site.canSearch, site.quickSearch != 0, site.filterable != 0)
+            val t0 = System.currentTimeMillis()
+            val result = runCatching {
+                withTimeout(90_000L) { spider.call(method, ctx, params) }
+            }.getOrElse { SpiderCallResult(data = null, errorMessage = it.javaClass.simpleName + ": " + it.message) }
+            val elapsed = System.currentTimeMillis() - t0
+            DebugCallResult(
+                method = method,
+                raw = result.data.orEmpty(),
+                error = result.errorMessage.orEmpty(),
+                elapsedMs = elapsed,
+            )
+        }
 
     suspend fun home(site: SiteConfig?, category: String, page: Int): HomeResult = withContext(Dispatchers.IO) {
         // 只有在完全没有站点时才用演示数据；导入订阅后绝不回退到假数据，避免"首页不显示真实内容"。
@@ -1328,6 +1394,26 @@ class Repository private constructor(context: Context) {
                     message = normalized.message.ifBlank { "磁力/电驴链接" },
                 )
             }
+            // v125：parse!=0 网页播放页——调用站点配置的解析接口（parses[]）真正解析。
+            // 上游顺序：JSON 接口(type 1/2) GET→POST → 网页接口(type 0) 嗅探 → 直嗅原址。
+            // 本地 WebSniffer 是异步 WebView，无法在 suspend 链同步返回，这里只走 JSON 接口；
+            // 若解析接口未配置/失败，才落到下面的诊断文案（提示换线路）。
+            if (!normalized.canPlayDirectly && normalized.parse != 0 && site.parses.isNotEmpty()) {
+                val resolved = try {
+                    ParseService.resolve(site.parses, normalized.url)
+                } catch (e: Throwable) {
+                    RuntimeLog.warn("Parse", "解析接口异常: ${e.message}")
+                    null
+                }
+                if (resolved != null && resolved.url.isNotBlank() && !ParseService.isErrorVideoUrl(resolved.url)) {
+                    RuntimeLog.log("Parse", "解析成功 via=${resolved.via} url=${resolved.url.take(160)} headers=${resolved.headers.keys}")
+                    // 解析结果也过一遍 m3u8 净化。
+                    val finalUrl = com.misatv.compose.player.M3u8PurifyBridge.purifyIfNeeded(
+                        appContext(), resolved.url, resolved.headers,
+                    )
+                    return@withContext PlayOutcome(url = finalUrl, headers = resolved.headers, message = "解析成功 · ${resolved.via}")
+                }
+            }
         }
         // v112：网盘免登录直链（游客态）兜底——对齐上游 JarSpiderService.resolveGuestDrivePlay。
         // 只在功能页开关打开时生效；壳没取到直链（典型是没绑网盘账号）才试，且仅认夸克/UC 分享。
@@ -1415,13 +1501,26 @@ class Repository private constructor(context: Context) {
     fun clearSkipSegments() { prefs.skipSegmentsJson = "{}" }
 
     fun clearHistory() {
+        // v125：写全局清空墓碑（版本号最大），之后导入旧快照也不会回灌。
+        val now = System.currentTimeMillis()
+        prefs.historyClearVersion = HistorySync.Version.of(now, "local:clear")
         _history.value = emptyList()
         prefs.historyJson = "[]"
     }
 
     /** 追片页单条历史右侧 X 删除：按 vod.id 精确移除，不影响其它记录。 */
     fun removeHistory(vodId: String) {
+        val removed = _history.value.firstOrNull { it.vod.id == vodId }
         val next = _history.value.filterNot { it.vod.id == vodId }
+        // v125：为删除的条目写墓碑，导入含该条目的旧快照时不再复活。
+        if (removed != null) {
+            val tombstones = historyTombstones().toMutableMap()
+            val version = HistorySync.Version.of(System.currentTimeMillis(), "local:del:${removed.key}")
+            // 仅当新版本更大才覆盖，保证幂等。
+            val old = tombstones[removed.key]
+            if (old == null || HistorySync.Version.compare(version, old) > 0) tombstones[removed.key] = version
+            saveHistoryTombstones(tombstones)
+        }
         _history.value = next
         prefs.historyJson = AppJson.encodeToString(next)
     }
