@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Help
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Forward10
@@ -1877,6 +1878,8 @@ fun LivePlayerPage(vm: AppViewModel) {
     var showInfo by remember { mutableStateOf(false) }
     var showEpg by remember { mutableStateOf(false) }
     var showKeyHelp by remember { mutableStateOf(false) }
+    // v135：上游直播播放器「换台」面板（分组 + 频道网格，打开即定位当前频道）。
+    var showChannelPicker by remember { mutableStateOf(false) }
     var epgPrograms by remember { mutableStateOf<List<com.misatv.compose.data.EpgCatchup.Program>>(emptyList()) }
     var epgLoading by remember { mutableStateOf(false) }
     var playError by remember { mutableStateOf<String?>(null) }
@@ -2096,6 +2099,9 @@ fun LivePlayerPage(vm: AppViewModel) {
                     IconButton(onClick = { loadEpg() }) {
                         Icon(Icons.Filled.CalendarMonth, "节目单/回看", tint = Color.White)
                     }
+                    IconButton(onClick = { showChannelPicker = true }) {
+                        Icon(Icons.Filled.GridView, "换台", tint = Color.White)
+                    }
                     IconButton(onClick = { showKeyHelp = true }) {
                         Icon(Icons.Filled.Help, "按键帮助", tint = Color.White)
                     }
@@ -2164,6 +2170,18 @@ fun LivePlayerPage(vm: AppViewModel) {
             VolumeHud(volume, volumeHudVisible)
         }
 
+        if (showChannelPicker) {
+            ChannelPickerSheet(
+                channels = vm.liveChannels,
+                current = channel,
+                onPick = { picked ->
+                    vm.liveChannel = picked
+                    showChannelPicker = false
+                },
+                onDismiss = { showChannelPicker = false },
+            )
+        }
+
         if (showEpg) {
             AlertDialog(
                 onDismissRequest = { showEpg = false },
@@ -2202,7 +2220,14 @@ fun LivePlayerPage(vm: AppViewModel) {
                                                 TextButton(onClick = {
                                                     showEpg = false
                                                     val (pure, inline) = com.misatv.compose.player.PlayerHub.splitUrlHeaders(catchupUrl)
-                                                    val h = liveHeaders(pure).toMutableMap().apply { putAll(inline) }
+                                                    // v135：对齐上游 _channelHeaders（live_catchup_sheet.dart）：
+                                                    // 频道自带 UA/Referer/Origin/header + 回看地址内联头合并，
+                                                    // 再按「实际回看地址」重解一次 UA 规则（规则命中覆盖，否则不抢已有 UA）。
+                                                    val h = (channel?.let { liveHeaders(it) }
+                                                        ?: liveHeaders(pure)).toMutableMap().apply { putAll(inline) }
+                                                    com.misatv.compose.data.LiveUa.applyLiveStreamUa(
+                                                        h, pure, vm.repo.prefs.liveUaGlobal, vm.repo.prefs.liveUaRulesJson
+                                                    )
                                                     liveScope.launch {
                                                         PlayerHub.playLive(context, pure, channel?.name ?: "回看",
                                                             "回看 · ${p.rangeFmt()}", extraHeaders = h)
