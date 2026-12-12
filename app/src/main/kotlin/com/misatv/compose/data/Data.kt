@@ -218,6 +218,12 @@ data class HistoryItem(
     val position: Long,
     val duration: Long,
     val updatedAt: Long = System.currentTimeMillis(),
+    // v122 跨线路续播定位：详情刷新后剧集顺序/线路可能变化，仅靠 index 会定位错集。
+    // 记录当初正在看的集名/地址/线路，用集名归一精确定位（对齐上游 locateHistoryEpisode）。
+    // 带默认值以兼容旧 JSON 缓存（旧记录只有 index）。
+    val episodeName: String = "",
+    val episodeUrl: String = "",
+    val episodeFlag: String = "",
 )
 
 @Serializable

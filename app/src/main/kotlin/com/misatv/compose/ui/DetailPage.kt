@@ -104,8 +104,20 @@ fun DetailPage(vm: AppViewModel) {
     val activeProvider = vm.repo.detectDriveProvider(effectiveFlag)
     val needLoginForPlay = activeProvider.isNotBlank() && loggedCookies[activeProvider].isNullOrBlank()
     val resumeRecord: HistoryItem? = playHistory.firstOrNull { it.vod.id == vod.id }
-    val resumeEpisode: Episode? = resumeRecord?.episodeIndex?.let { idx ->
-        vod.episodes.getOrNull(idx) ?: vod.episodes.firstOrNull()
+    // v122 跨线路续播定位（对齐上游 locateHistoryEpisode）：详情刷新后剧集顺序/线路可能变化，
+    // 先用记忆的集名/地址精确归一，只有无集号标签才退回 index，避免续播错位到第一集。
+    val resumeEpisode: Episode? = resumeRecord?.let { rec ->
+        val located = com.misatv.compose.player.locateHistoryEpisode(
+            allEpisodes = vod.episodes,
+            rememberedFlag = rec.episodeFlag,
+            rememberedUrl = rec.episodeUrl,
+            rememberedName = rec.episodeName,
+            historyIndex = rec.episodeIndex,
+        )
+        // 旧历史记录（无 name/url）走原 index 兜底，保持向后兼容。
+        located?.let { vod.episodes.getOrNull(it) }
+            ?: if (rec.episodeName.isBlank() && rec.episodeUrl.isBlank())
+                vod.episodes.getOrNull(rec.episodeIndex) else null
     }
     val playLabel = when {
         needLoginForPlay -> "登录网盘"

@@ -628,7 +628,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return result
     }
 
-    fun saveProgress(vod: Vod, episode: Int, position: Long, duration: Long) {
+    fun saveProgress(vod: Vod, episode: Int, position: Long, duration: Long, ep: com.misatv.compose.data.Episode? = null) {
         // 无痕模式 / 设备流转临时集：不写入观看历史与断点进度（对齐上游 incognito / ephemeral）。
         if (repo.prefs.incognito) {
             com.misatv.compose.RuntimeLog.log("Incognito", "无痕模式：跳过写入观看历史 ${vod.name}")
@@ -638,7 +638,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             com.misatv.compose.RuntimeLog.log("FlowReceiver", "流转临时集：跳过写入观看历史 ${vod.name}")
             return
         }
-        repo.addHistory(HistoryItem(vod, episode, position, duration))
+        repo.addHistory(HistoryItem(
+            vod = vod, episodeIndex = episode, position = position, duration = duration,
+            episodeName = ep?.name.orEmpty(), episodeUrl = ep?.url.orEmpty(),
+            episodeFlag = ep?.flag.orEmpty(),
+        ))
     }
 
     fun requestSearch(query: String, siteKey: String? = null) {

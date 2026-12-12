@@ -186,6 +186,9 @@ class Repository private constructor(context: Context) {
             position = o["position"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0,
             duration = o["duration"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0,
             updatedAt = o["updatedAt"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0,
+            episodeName = o["episodeName"]?.jsonPrimitive?.content.orEmpty(),
+            episodeUrl = o["episodeUrl"]?.jsonPrimitive?.content.orEmpty(),
+            episodeFlag = o["episodeFlag"]?.jsonPrimitive?.content.orEmpty(),
         )
     }
 

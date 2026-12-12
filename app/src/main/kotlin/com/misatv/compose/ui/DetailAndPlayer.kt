@@ -400,6 +400,8 @@ fun PlayerPage(vm: AppViewModel) {
     var showEpisodes by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showLines by remember { mutableStateOf(false) }
+    // v122 自动换线：已尝试的「线路|集签名」集合，防循环；切集/重进时清空。
+    var autoTriedKeys by remember { mutableStateOf(setOf<String>()) }
     var showDetailsSettings by remember { mutableStateOf(false) }
     var showDanmakuSettings by remember { mutableStateOf(false) }
     var showSubtitlePanel by remember { mutableStateOf(false) }
@@ -636,12 +638,47 @@ fun PlayerPage(vm: AppViewModel) {
                 actions.go("driveLogin")
             }
         } else {
-            val isDemo = current.siteKey.isBlank() || current.id.startsWith("demo")
-            error = if (isDemo) "演示条目没有真实播放地址，导入订阅后即可播放。"
-                    else "未能解析「${current.name}」的播放地址（线路：${ep.flag.ifBlank { "默认" }}）。可点「换源」，或到设置→运行日志查看原因。"
+            // v122 自动换线（对齐上游 auto_line_switch）：解析失败且非「需登录」时，
+            // 按集名归一定位同一集，依次尝试其它线路；已尝试的「线路|集签名」不重复，
+            // 避免循环。全部失败才报错。needLogin 分支优先让用户登录，不在这里换线。
+            val tried = autoTriedKeys.toMutableSet()
+            tried.add("${current.id}|${ep.flag}|${com.misatv.compose.player.episodeSignature(ep.name)}")
+            val allFlags = current.episodes.map { it.flag.ifBlank { "默认" } }.distinct()
+            val currentFlag = ep.flag.ifBlank { "默认" }
+            val fallbackIdx = current.episodes.indexOf(ep)
+            var switched = false
+            for (nextFlag in com.misatv.compose.player.nextLineCandidates(allFlags, currentFlag)) {
+                val listForFlag = current.episodes.filter { it.flag.ifBlank { "默认" } == nextFlag }
+                val idx = com.misatv.compose.player.matchEpisodeIndex(listForFlag, ep.name, fallbackIdx)
+                if (idx < 0) continue
+                val nextEp = listForFlag[idx]
+                val key = "${current.id}|${nextEp.flag}|${com.misatv.compose.player.episodeSignature(nextEp.name)}"
+                if (!tried.add(key)) continue
+                val nextOutcome = withContext(kotlinx.coroutines.Dispatchers.IO) { vm.repo.playUrl(current, nextEp) }
+                if (nextOutcome.url.isNotBlank()) {
+                    episode = nextEp
+                    resolvedPlayUrl = nextOutcome.url
+                    resolvedPlayHeaders = nextOutcome.headers
+                    enterFullscreen(force = true)
+                    PlayerHub.play(context, nextOutcome.url, current.name, nextEp.name, headers = nextOutcome.headers)
+                    error = null
+                    switched = true
+                    com.misatv.compose.RuntimeLog.log("AutoLine", "自动换线成功：$currentFlag → $nextFlag ${nextEp.name}")
+                    android.widget.Toast.makeText(context, "线路「$currentFlag」不可用，已自动切换到「$nextFlag」", android.widget.Toast.LENGTH_SHORT).show()
+                    break
+                }
+            }
+            autoTriedKeys = tried
+            if (!switched) {
+                val isDemo = current.siteKey.isBlank() || current.id.startsWith("demo")
+                error = if (isDemo) "演示条目没有真实播放地址，导入订阅后即可播放。"
+                        else "未能解析「${current.name}」的播放地址（线路：${ep.flag.ifBlank { "默认" }}）${if (tried.size > 1) "，已自动尝试 ${tried.size} 条线路均失败" else ""}。可点「换源」手动选线路，或到设置→运行日志查看原因。"
+            }
         }
         buffering = false
     }
+    // 切集/重进时清空自动换线记录，允许新一轮换线。
+    LaunchedEffect(episode?.url) { autoTriedKeys = emptySet() }
 
     // v79：网盘登录返回的横屏恢复已统一收敛到 AppRoot 的全局 effect（监听 resumeFullscreenAfterLogin）。
     // 这里不再单独消费标志，避免与全局 effect 抢时序造成偶发不横屏。
@@ -798,7 +835,7 @@ fun PlayerPage(vm: AppViewModel) {
             // 导致返回主页后全局单例 player 仍在播放（用户反馈的「返回还有声音」）。
             runCatching {
                 val index = vod?.episodes?.indexOfFirst { it.url == episode?.url }?.coerceAtLeast(0) ?: 0
-                if (vod != null) vm.saveProgress(vod, index, player.currentPosition, player.duration.takeIf { it != C.TIME_UNSET } ?: 0)
+                if (vod != null) vm.saveProgress(vod, index, player.currentPosition, player.duration.takeIf { it != C.TIME_UNSET } ?: 0, ep = episode)
             }
             // 同直播页：PlayerHub 是全局单例，离开播放器（非画中画）必须 stop + 清空媒体项，
             // 否则返回主页后声音继续。画中画模式下页面不会 dispose，不受影响。
@@ -833,7 +870,7 @@ fun PlayerPage(vm: AppViewModel) {
     val isLive = false
     val episodeName = episode?.name.orEmpty()
     val siteName = vm.site?.displayName.orEmpty()
-    val flag = ""
+    val flag = episode?.flag.orEmpty()
     fun changeVolume(next: Float) {
         val v = next.coerceIn(0f, 1f)
         // 用户要求：滑动音量完全跟随系统媒体音量（音量键与手势统一）。
@@ -1282,10 +1319,62 @@ fun PlayerPage(vm: AppViewModel) {
 
         // ── 换源（线路） ──
         if (showLines) {
+            // v122：把空壳对话框做实——列出该片所有线路，选一条后按集名归一定位同一集切换。
+            val lineFlags = remember(vod.episodes) {
+                vod.episodes.map { it.flag.ifBlank { "默认线路" } }.distinct()
+            }
             AlertDialog(
                 onDismissRequest = { showLines = false },
                 title = { Text("线路") },
-                text = { Text("当前：${flag.ifBlank { "默认线路" }}。导入订阅后可选择不同解析线路。") },
+                text = {
+                    Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                        Text(
+                            "当前：${flag.ifBlank { "默认线路" }} · ${episode?.name.orEmpty()}",
+                            style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        if (lineFlags.isEmpty()) {
+                            Text("该片暂无可选线路，导入订阅后重试。", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                        }
+                        lineFlags.forEach { lineFlag ->
+                            val isCurrent = lineFlag == flag.ifBlank { "默认线路" }
+                            val lineEps = vod.episodes.filter { it.flag.ifBlank { "默认线路" } == lineFlag }
+                            TextButton(
+                                onClick = {
+                                    val idx = com.misatv.compose.player.matchEpisodeIndex(
+                                        lineEps, episode?.name.orEmpty(),
+                                        vod.episodes.indexOf(episode),
+                                    )
+                                    if (idx >= 0) {
+                                        val target = lineEps[idx]
+                                        episode = target
+                                        autoTriedKeys = emptySet()
+                                        vm.autoLoginJumpKey = ""
+                                        vm.playRetryTick++
+                                        android.widget.Toast.makeText(
+                                            context, "已切换到线路「$lineFlag」· ${target.name}",
+                                            android.widget.Toast.LENGTH_SHORT,
+                                        ).show()
+                                    } else {
+                                        android.widget.Toast.makeText(
+                                            context, "线路「$lineFlag」没有第 ${episode?.name.orEmpty()} 集",
+                                            android.widget.Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                    showLines = false
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    (if (isCurrent) "● " else "○ ") + lineFlag + "（${lineEps.size} 集）",
+                                    color = if (isCurrent)
+                                        androidx.compose.material3.MaterialTheme.colorScheme.primary
+                                    else androidx.compose.material3.MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+                },
                 confirmButton = { TextButton(onClick = { showLines = false }) { Text("关闭") } },
             )
         }
