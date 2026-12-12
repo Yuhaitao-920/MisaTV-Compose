@@ -288,6 +288,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         SubtitleService(
             assrtTokenProvider = { repo.prefs.assrtToken },
             customApisProvider = { repo.prefs.customSubtitleApis },
+            prefsProvider = { repo.prefs },
         )
     }
     var subtitleCues: List<SubtitleCue> by mutableStateOf(emptyList())
@@ -300,6 +301,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var subtitleHealthBadge: String by mutableStateOf("")
     /** 待用户从包内多条里选择的候选（选择时回填）。 */
     private var pendingSubtitleCandidate: SubtitleCandidate? = null
+    /** v130：当前字幕记忆的 resource/episode（下载时确定，选条目/关闭时复用）。 */
+    private var pendingSubtitleResource: String = ""
+    private var pendingSubtitleEpisode: String = ""
+
+    /** v130：按 resource|episode 从包缓存召回上次选的字幕（零网络）。 */
+    fun recallSubtitleFor(resource: String, episode: String): com.misatv.compose.subtitle.SubtitleFile? =
+        subtitleService.recallChoice(resource, episode)
+
+    /** v130：召回命中后挂载（按集隔离，覆盖冷启动恢复的全局字幕）。 */
+    fun applySubtitleForRecall(name: String, text: String) {
+        if (text.isBlank() || subtitleName == name) return
+        applySubtitleFile(name, text)
+        subtitleStatus = "已按上次选择挂载字幕：$name"
+    }
 
     /** 冷启动恢复上次字幕正文。 */
     fun restoreSubtitle() {
@@ -323,9 +338,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadSubtitle(c: SubtitleCandidate, videoName: String, ep: String) = viewModelScope.launch {
         subtitleLoading = true
         subtitleStatus = "正在下载字幕…"
+        pendingSubtitleResource = videoName
+        pendingSubtitleEpisode = ep
         try {
             val file = subtitleService.download(c, videoName, ep)
             applySubtitleFile(file.name, file.text)
+            // v130：记住本集选了哪条（provider/id/name），下次按集零网络召回。
+            subtitleService.rememberChoice(videoName, ep, c.providerId, c.id, file.name)
             subtitlePackageChoices = emptyList()
             subtitleStatus = "已挂载字幕：${file.name}"
         } catch (e: SubtitleChoicesException) {
@@ -341,6 +360,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 用户从包内多条里选中一条。 */
     fun pickSubtitleChoice(choice: com.misatv.compose.subtitle.SubtitleChoice) {
         applySubtitleFile(choice.name, choice.text)
+        // v130：记住包内选择的条目名（命中同一候选的缓存）。
+        pendingSubtitleCandidate?.let { c ->
+            subtitleService.rememberChoice(pendingSubtitleResource, pendingSubtitleEpisode, c.providerId, c.id, choice.name)
+        }
         subtitlePackageChoices = emptyList()
         pendingSubtitleCandidate = null
         subtitleStatus = "已挂载字幕：${choice.name}"
@@ -356,6 +379,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearSubtitle() {
+        // v130：用户主动关闭字幕 → 清掉本集记忆，避免下次又自动挂载回来。
+        if (pendingSubtitleResource.isNotBlank() || pendingSubtitleEpisode.isNotBlank()) {
+            subtitleService.forgetChoice(pendingSubtitleResource, pendingSubtitleEpisode)
+        }
         subtitleCues = emptyList()
         subtitleName = ""
         repo.prefs.subtitleName = ""

@@ -19,6 +19,7 @@ import java.util.zip.ZipInputStream
 class SubtitleService(
     private val assrtTokenProvider: () -> String,
     private val customApisProvider: () -> String = { "" },
+    private val prefsProvider: () -> com.misatv.compose.data.Prefs? = { null },
 ) {
     init {
         // v124：字幕包缓存落盘（对齐上游 configurePackageStore）。
@@ -379,6 +380,35 @@ class SubtitleService(
         return packageCache[key] ?: SubtitlePackageStore.read(key)?.also { packageCache[key] = it }
     }
 
+    /**
+     * v130 上游「记住上次选择的字幕」：按 resource|episode 找到上次选的 {p,i,n}，
+     * 从包缓存读回该条（命中即返回，零网络）。缓存丢失/条目不在时返回 null 走正常搜索。
+     */
+    fun recallChoice(resource: String, episode: String): SubtitleFile? {
+        val prefs = prefsProvider() ?: return null
+        val remembered = SubtitleChoiceMemory.get(prefs, resource, episode) ?: return null
+        if (remembered.providerId.isBlank() || remembered.id.isBlank()) return null
+        val key = "${remembered.providerId}|${remembered.id}"
+        val choices = packageCache[key] ?: SubtitlePackageStore.read(key)?.also { packageCache[key] = it }
+            ?: return null
+        val hit = if (remembered.name.isNotBlank()) {
+            choices.firstOrNull { it.name == remembered.name } ?: choices.firstOrNull()
+        } else choices.firstOrNull()
+        return hit?.toFile()
+    }
+
+    /** 记住本集选了哪条字幕。 */
+    fun rememberChoice(resource: String, episode: String, providerId: String, id: String, name: String) {
+        val prefs = prefsProvider() ?: return
+        SubtitleChoiceMemory.remember(prefs, resource, episode, RememberedSubtitle(providerId, id, name))
+    }
+
+    /** 关闭字幕时清掉本集记忆。 */
+    fun forgetChoice(resource: String, episode: String) {
+        val prefs = prefsProvider() ?: return
+        SubtitleChoiceMemory.forget(prefs, resource, episode)
+    }
+
     /** v124：体检指定字幕文本（SRT/ASS 时间轴），返回「疑似摘要」等徽标；判不出来返回空串。 */
     fun healthBadgeOf(key: String): String {
         val choices = packageCache[key] ?: SubtitlePackageStore.read(key) ?: return ""
@@ -413,15 +443,24 @@ class SubtitleService(
     }
 
     private fun detectArchive(bytes: ByteArray): String? {
-        if (bytes.size < 4) return null
+        if (bytes.size < 6) return null
         if (bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) return "zip"
-        if (bytes[0] == 0x52.toByte() && bytes[1] == 0x61.toByte() && bytes[2] == 0x72.toByte()) return "rar"
+        if (bytes[0] == 0x52.toByte() && bytes[1] == 0x61.toByte() && bytes[2] == 0x72.toByte() && bytes[3] == 0x21.toByte()) return "rar"
+        // 7z 魔数：37 7A BC AF 27 1C
+        if (bytes[0] == 0x37.toByte() && bytes[1] == 0x7A.toByte() && bytes[2] == 0xBC.toByte() &&
+            bytes[3] == 0xAF.toByte() && bytes[4] == 0x27.toByte() && bytes[5] == 0x1C.toByte()) return "7z"
         return null
     }
 
     /** zip 解压出所有字幕条目；非 zip 当作单个字幕文本。 */
     private fun unpack(bytes: ByteArray, fileName: String, videoName: String, ep: String): List<SubtitleChoice> {
-        if (detectArchive(bytes) != "zip") {
+        val kind = detectArchive(bytes)
+        // v130：RAR/7z 明确诊断，不再当成乱码文本误报「包内未找到字幕」。
+        // Android 侧不引入第三方解压库（体积/兼容风险），提示换 ZIP 源或手动解压。
+        if (kind == "rar" || kind == "7z") {
+            throw SubtitleException("字幕包是 ${kind.uppercase()} 格式，当前不支持直接解包；请换 ZIP 源或手动解压后本地导入")
+        }
+        if (kind != "zip") {
             val text = SubtitleParser.decode(bytes)
             if (!SubtitleParser.looksLikeSubtitle(text)) return emptyList()
             return listOf(SubtitleChoice(fileName.ifBlank { "字幕.srt" }, SubtitleParser.extOf(fileName), text))
@@ -446,17 +485,18 @@ class SubtitleService(
                 }
             }
         }
-        // 优先简中条目排序
+        // v130 上游 pick_entry.dart：扩展名+片名/集号匹配+语言优先+SDH降权+噪声剔除。
+        // 打分只用于排序（最优排第一并交给 UI 标"推荐"），不剥夺用户选择权。
         if (out.size > 1) {
-            out.sortWith(compareBy { c ->
-                val s = "${c.name} ${c.text.take(200)}"
-                when {
-                    Regex("简中|简体|zh-cn|chs|sc", RegexOption.IGNORE_CASE).containsMatchIn(s) -> 0
-                    Regex("繁中|繁体|zh-tw|cht|tc", RegexOption.IGNORE_CASE).containsMatchIn(s) -> 1
-                    Regex("中文|chinese", RegexOption.IGNORE_CASE).containsMatchIn(s) -> 2
-                    else -> 3
-                }
-            })
+            val ranked = rankSubtitleChoices(
+                out,
+                nameOf = { it.name },
+                sizeOf = { it.byteLength },
+                videoName = videoName,
+                ep = ep,
+            )
+            out.clear()
+            out.addAll(ranked)
         }
         return out
     }

@@ -543,6 +543,17 @@ fun PlayerPage(vm: AppViewModel) {
         }
     }
 
+    // v130 上游「记住上次选择的字幕」：切集时若本集有记忆且包缓存命中，零网络自动挂载。
+    LaunchedEffect(vod?.name, episode?.name) {
+        val resName = vod?.name.orEmpty()
+        val epName = episode?.name.orEmpty()
+        if (resName.isBlank()) return@LaunchedEffect
+        val recalled = vm.recallSubtitleFor(resName, epName)
+        if (recalled != null) {
+            vm.applySubtitleForRecall(recalled.name, recalled.text)
+        }
+    }
+
     // v119 按片片头片尾：切集时读取本集记录（本集 → 资源默认），回填到跳过对话框状态。
     LaunchedEffect(vod?.id, episode?.name) {
         val res = vm.repo.resolveSkip(vod?.id.orEmpty(), episode?.name.orEmpty())

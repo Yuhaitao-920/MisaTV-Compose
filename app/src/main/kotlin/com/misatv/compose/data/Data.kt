@@ -676,6 +676,14 @@ class Prefs(context: Context) {
         get() = sp.getString("subtitle_name", "").orEmpty()
         set(value) = sp.edit().putString("subtitle_name", value).apply()
 
+    /**
+     * v130：上次选过的在线字幕：`资源|集` → JSON 对象 {map}。
+     * 只记「选了哪一条」，正文仍在字幕包缓存里，重复播放读盘+挂载零网络。
+     */
+    var subtitleChoicesJson: String
+        get() = sp.getString("subtitle_choices_json", "{}").orEmpty()
+        set(value) = sp.edit().putString("subtitle_choices_json", value).apply()
+
     /** assrt（伪射手）API token，留空则跳过该源。 */
     var assrtToken: String
         get() = sp.getString("assrt_token", "").orEmpty()
