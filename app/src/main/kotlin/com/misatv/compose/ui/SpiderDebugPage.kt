@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
  * 展示原始返回、耗时与错误——替代"只能翻运行日志猜源站行为"。
  * 上游的 loopback HTTP 会话 TTL/generation 并发控制是桌面中继专用，Android 端简化为应用内单会话。
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun SpiderDebugPage(vm: AppViewModel) {
     val actions = LocalAppActions.current

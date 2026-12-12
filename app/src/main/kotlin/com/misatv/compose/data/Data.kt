@@ -569,7 +569,11 @@ class Prefs(context: Context) {
     /** v125：最近一次清空历史的版本号（全局墓碑）。 */
     var historyClearVersion: String
         get() = sp.getString("history_clear_version", "").orEmpty()
-        set(value) = sp.edit().putString("history_clear_version", value).ifBlank { remove("history_clear_version") }.apply()
+        set(value) {
+            val editor = sp.edit()
+            if (value.isBlank()) editor.remove("history_clear_version") else editor.putString("history_clear_version", value)
+            editor.apply()
+        }
 
     var downloadsJson: String
         get() = sp.getString("downloads_json", "[]").orEmpty()
