@@ -1568,24 +1568,6 @@ fun LivePlayerPage(vm: AppViewModel) {
     fun liveHeaders(url: String): Map<String, String> = com.misatv.compose.data.LiveUa.headers(
         url, vm.repo.prefs.liveUaGlobal, vm.repo.prefs.liveUaRulesJson
     )
-    // v118：拉取节目单（全局 EPG 地址优先，频道 epg 字段兜底）。
-    fun loadEpg() {
-        val ch = channel ?: return
-        val url = vm.repo.prefs.epgUrl
-        if (url.isBlank()) {
-            epgPrograms = emptyList()
-            return
-        }
-        showEpg = true
-        epgLoading = true
-        liveScope.launch {
-            val key = ch.tvgId.ifBlank { ch.epg.ifBlank { ch.name } }
-            com.misatv.compose.data.EpgCatchup.fetch(url, key)
-                .onSuccess { epgPrograms = it }
-                .onFailure { epgPrograms = emptyList() }
-            epgLoading = false
-        }
-    }
     var controls by remember { mutableStateOf(true) }
     // 音量完全跟随系统媒体音量。
     var volume by remember { mutableFloatStateOf(systemVolumeRatio(context)) }
@@ -1607,6 +1589,25 @@ fun LivePlayerPage(vm: AppViewModel) {
     // v51：直播页支持横屏/竖屏切换（默认横屏），与点播一致。
     var fullscreen by remember { mutableStateOf(true) }
     val liveScope = rememberCoroutineScope()
+
+    // v118：拉取节目单（全局 EPG 地址，频道 tvg-id/名称匹配）。
+    fun loadEpg() {
+        val ch = channel ?: return
+        val url = vm.repo.prefs.epgUrl
+        if (url.isBlank()) {
+            epgPrograms = emptyList()
+            return
+        }
+        showEpg = true
+        epgLoading = true
+        liveScope.launch {
+            val key = ch.tvgId.ifBlank { ch.epg.ifBlank { ch.name } }
+            com.misatv.compose.data.EpgCatchup.fetch(url, key)
+                .onSuccess { epgPrograms = it }
+                .onFailure { epgPrograms = emptyList() }
+            epgLoading = false
+        }
+    }
 
     // 上游友好错误提示：原生错误信息是英文且不可操作，转成能直接照做的中文提示。
     fun friendlyLiveError(error: androidx.media3.common.PlaybackException): String {
