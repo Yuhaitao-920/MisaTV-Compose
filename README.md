@@ -82,7 +82,15 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- **最新 v113（对照上游补齐 3 项缺失功能，commit `96ec620` / run `48906677804`）**：用户要求"查看上游新增/缺失功能补上"。上游最新两条（12-11 SurfaceView、游客直链）v112 已跟进；本次补的是上游更早提交里有、本地漏掉的 Android 适用项：
+- **最新 v114（系统对照上游补齐 6 类功能，最终 commit `1e1df2a` / run `48916278843` success）**：用户要求"看看上游还有啥遗漏的，全部补上"。上游最新提交仍是 12-11 两条（SurfaceView/游客直链），v112 已跟进、无新增；本次补的是**上游功能清单里有、本地缺或空实现**的项。APK `MisaTV-Compose-v114.apk` 23,978,110 bytes，MD5 `0d6de44cb15495c8cc7831ea4abea205`，dex 校验含 SyncplayClient/MISAPARTY1/AdViewFilter/PartyPage/用外部播放器打开/resolutionLabel。用户选了三组范围（低风险一组 + 一起看 + 外部播放器）：
+  - **① 顶栏分辨率（对齐上游 `a980120`）**：`DetailsOverlay.resolution` 原硬编码传 `""`，接上 `player.videoSize` → `"W×H"`，200ms 轮询仅尺寸变化时更新。
+  - **② 多音轨**：播放设置面板从 `player.currentTracks.groups` 过滤 AUDIO 轨，用 `TrackSelectionOverride` + `MediaTrackGroup.id` 切换（>1 条才显示）。
+  - **③ 长按临时倍速（对齐上游 `_startHoldRate`）**：播放器手势加 400ms 长按检测（协程计时器），临时提速到 `max(1.5x, 当前)`，拖动/抬手恢复并吞掉本次单击；复用原未用的 `holdFastForward`。
+  - **④ 广告 View 过滤**：移植上游 Android `AdViewFilter.kt` + `AdTextMatcher`（隐藏加固壳/猫源 JAR 经 `Init.getActivity()` 注入 `android.R.id.content` 的推广 View），本地额外排除 ComposeView 避免误伤；MainActivity.onCreate 安装。注：上游 Android「去广告」真身是这个 View 过滤，非 m3u8 分片清洗。
+  - **⑤ 一起看 Syncplay（对齐上游 party 服务栈）**：新增 `party/SyncplayClient.kt`（TCP + STARTTLS + JSON/CRLF + Hello/Set/State/Chat/List/1.5s 保活）、`PartyInvite.kt`（AES-256-CBC + HMAC-SHA256 邀请码 `MISAPARTY1.`）、`PartyState.kt`（全局会话 + 播放器进度桥接）、`ui/PartyPage.kt`（建房/加入/邀请码解析/成员/聊天）；FeaturesPage 一起看空 Toggle 改为跳 `party` 路由；播放器 DisposableEffect 桥接远端 seek + 每秒上报。**需真机 + 公共 Syncplay 服务器实测**（本地无工具链、无法联网验证）。
+  - **⑥ 外部播放器**：播放设置面板加「用外部播放器打开」，用 ACTION_VIEW Intent 把解析后直链 + headers 交给系统已安装播放器（Android 上对齐上游桌面外部播放器的等价做法）。
+  - **编译踩坑**：① `Tracks.Group` 方法是 `getTrackFormat` 非 `getFormat`；② 属性赋值 lambda 内不能用 `return@label`，改用 if 包裹；③ `listOf` 混 `String`/`String?` 导致 `filter{it.isNotBlank()}` 可空调用失败，用 `buildList<String>` 显式化；④ `overrides` 需显式转 `Map<Int, TrackSelectionOverride>`。三个 commit（8f25875→68967e7→1e1df2a）才编译通过。备份 `_backup_before_v114_20261212_094256`。
+- **v113（对照上游补齐 3 项缺失功能，commit `96ec620` / run `48906677804`）**：用户要求"查看上游新增/缺失功能补上"。上游最新两条（12-11 SurfaceView、游客直链）v112 已跟进；本次补的是上游更早提交里有、本地漏掉的 Android 适用项：
   - **① ZXing core（修嗷呜壳扫码登录崩溃，对齐上游 `909a1cd`）**：本地此前无此依赖，嗷呜系加固壳（*Amns）扫码登录自生成二维码、引用 `com.google.zxing` 的 BarcodeFormat/MultiFormatWriter/RGBLuminanceSource 等类，宿主不带即 `NoClassDefFoundError`。`app/build.gradle.kts` 加 `com.google.zxing:core:3.5.3`（不引 android-embedded），`proguard-rules.pro` 加 `-keep class com.google.zxing.**` + `-dontwarn`（只被动态 dex 引用，R8 看不到）。
   - **② 发送最新日志到系统分享（对齐上游 `a1e9228`）**：本地已有 FileProvider（`@xml/file_paths` 含 files/cache/external-files）但无分享入口。`RuntimeLog.shareLatestLog()`（当前在写/最新日志，先 flush，拷到 `cacheDir/share` 不暴露真实路径）；`MainActivity.shareLogFile()` 静态法走 FileProvider + ACTION_SEND + ClipData + createChooser；设置页「关于」区加「发送最新日志」入口。
   - **③ classes 复数键（对齐上游 `2fe9435`）**：`parseHome` 分类读取从 `root["class"]` 改为 `root["class"] ?: root["classes"]`，兼容嗷呜系蜘蛛的复数键。
