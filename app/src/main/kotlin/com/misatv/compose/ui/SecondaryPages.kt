@@ -80,6 +80,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -2402,6 +2403,8 @@ fun PlayerSettingsPage() {
     var danmaku by remember { mutableStateOf(vm.danmakuSettings.enabled) }
     var subtitle by remember { mutableStateOf(prefs.subtitleSize) }
     var assrtToken by remember { mutableStateOf(prefs.assrtToken) }
+    var customApis by remember { mutableStateOf(prefs.customSubtitleApis) }
+    var historyLimit by remember { mutableIntStateOf(prefs.historyLimit) }
     SubPage("播放器设置") {
         LazyColumn(Modifier.fillMaxSize()) {
             item { PageTitle("播放", "默认播放参数", showTitle = false) }
@@ -2448,6 +2451,36 @@ fun PlayerSettingsPage() {
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                     )
+                }
+            }
+            item {
+                Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    Text("自定义字幕 API", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(4.dp))
+                    Text("每行一个「名称@URL模板」，支持 {title}/{year}/{season}/{episode}/{rawName}；接口返回 JSON 候选（url/title/language/format）或直接返回 srt/ass/vtt/zip。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                    Spacer(Modifier.height(8.dp))
+                    androidx.compose.material3.OutlinedTextField(
+                        value = customApis,
+                        onValueChange = { customApis = it; prefs.customSubtitleApis = it },
+                        label = { Text("名称@https://...?title={title}&ep={episode}") },
+                        placeholder = { Text("我的字幕@https://example.com/sub?q={title}&ep={episode}") },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp),
+                        minLines = 3,
+                        maxLines = 8,
+                    )
+                }
+            }
+            item {
+                Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    Text("观看历史保留：$historyLimit 条", style = MaterialTheme.typography.titleSmall)
+                    Text("超出后自动清理最旧记录（30~500）", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                    androidx.compose.material3.Slider(value = historyLimit.toFloat(),
+                        onValueChange = { historyLimit = it.toInt() },
+                        onValueChangeFinished = { prefs.historyLimit = historyLimit },
+                        valueRange = 30f..500f, steps = 9)
                 }
             }
         }
@@ -3261,6 +3294,52 @@ fun EpgPage(vm: AppViewModel) {
                                 testing = false
                             }
                         }, enabled = !testing) { Text(if (testing) "测试中…" else "测试连接") }
+                    }
+                }
+            }
+            if (message.isNotBlank()) item { InfoLine(message) }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 片头片尾（v119，对齐上游 skipSegments / SkipRecord 导入导出）
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+fun SkipSegmentsPage(vm: AppViewModel) {
+    val ctx = LocalContext.current
+    val repo = vm.repo
+    var message by remember { mutableStateOf("") }
+    var recordCount by remember { mutableIntStateOf(repo.skipSegments().size) }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val text = runCatching {
+            ctx.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+        }.getOrNull()
+        if (text.isNullOrBlank()) { message = "导入失败：无法读取文件"; return@rememberLauncherForActivityResult }
+        val n = runCatching { repo.importSkipSegments(text) }
+            .getOrElse { message = "导入失败：${it.message}"; return@rememberLauncherForActivityResult }
+        recordCount = repo.skipSegments().size
+        message = "已导入 $n 部剧的片头片尾设置"
+    }
+
+    SubPage("片头片尾") {
+        LazyColumn(Modifier.fillMaxSize()) {
+            item { PageTitle("片头片尾", "按片记忆跳过秒数，可导出分享给其他设备", showTitle = false) }
+            item {
+                SectionCard("跳过记录", Icons.Filled.Movie) {
+                    InfoLine("当前已记录 $recordCount 部剧。在播放器点「跳过片头片尾」可为本集或整部剧设置秒数，下次播放自动跳过片头。")
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = {
+                            val path = com.misatv.compose.data.BackupManager.exportJsonToDownloads(
+                                ctx, repo.exportSkipSegments(), "MisaTV-片头片尾")
+                            message = if (path != null) "已导出到 $path" else "导出失败：无法写入下载目录"
+                        }) { Text("导出") }
+                        OutlinedButton(onClick = { importLauncher.launch("application/json") }) { Text("导入") }
+                        OutlinedButton(onClick = {
+                            repo.clearSkipSegments(); recordCount = 0; message = "已清空全部片头片尾记录"
+                        }) { Text("清空") }
                     }
                 }
             }

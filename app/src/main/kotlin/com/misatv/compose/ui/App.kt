@@ -170,6 +170,7 @@ fun AppRoot() {
                 composable("tvbus") { TvBusPage() }
                 composable("sniffer") { WebSnifferPage(vm) }
                 composable("epg") { EpgPage(vm) }
+                composable("skipSegments") { SkipSegmentsPage(vm) }
                 composable("profiles") { ProfilesPage(vm) }
                 composable("sharePush") { SharePushPage(vm) }
                 composable("party") { PartyPage() }

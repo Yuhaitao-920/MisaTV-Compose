@@ -232,7 +232,8 @@ fun SettingsPage(vm: AppViewModel) {
             item {
                 SettingsCard {
                     SectionHead(Icons.Default.PlayArrow, "播放行为")
-                    SettingItem(Icons.Default.Tune, "播放器设置", "倍速、画面比例、字幕、手势") { actions.go("playerSettings") }
+                    SettingItem(Icons.Default.Tune, "播放器设置", "倍速、画面比例、字幕、自定义字幕 API、历史保留") { actions.go("playerSettings") }
+                    SettingItem(Icons.Default.PlaylistAddCheck, "片头片尾", "按片记忆跳过秒数，导入/导出分享") { actions.go("skipSegments") }
                     SwitchItem("沉浸观影模式", "切换到 TV 大屏布局", vm.immersiveMode) { vm.updateImmersiveMode(it) }
                     SwitchItem("弹幕", "播放页显示弹幕层（详细样式在播放器 → 弹幕）", vm.danmakuSettings.enabled) {
                         vm.updateDanmakuSettings(vm.danmakuSettings.copy(enabled = it))

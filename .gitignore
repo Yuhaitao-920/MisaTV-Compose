@@ -10,3 +10,7 @@
 *.apk
 /release/
 _backup_*/
+
+# 临时下载/解压目录与构建产物
+*.apk.zip
+_dex_*/

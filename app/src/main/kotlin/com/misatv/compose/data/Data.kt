@@ -630,6 +630,21 @@ class Prefs(context: Context) {
         get() = sp.getString("assrt_token", "").orEmpty()
         set(value) = sp.edit().putString("assrt_token", value).apply()
 
+    /** v119 自定义字幕 API：每行「名称@URL模板」，占位符 {title}/{year}/{season}/{episode}/{rawName}。 */
+    var customSubtitleApis: String
+        get() = sp.getString("custom_subtitle_apis", "").orEmpty()
+        set(value) = sp.edit().putString("custom_subtitle_apis", value).apply()
+
+    /** v119 按片片头片尾记录 JSON（SkipSegments）。 */
+    var skipSegmentsJson: String
+        get() = sp.getString("skip_segments_json", "{}").orEmpty()
+        set(value) = sp.edit().putString("skip_segments_json", value).apply()
+
+    /** v119 观看历史保留条数（30~500，默认 200）。 */
+    var historyLimit: Int
+        get() = sp.getInt("history_limit", 200).coerceIn(30, 500)
+        set(value) = sp.edit().putInt("history_limit", value.coerceIn(30, 500)).apply()
+
     var liveSource: String
         get() = sp.getString("live_source", "").orEmpty()
         set(value) = sp.edit().putString("live_source", value).apply()

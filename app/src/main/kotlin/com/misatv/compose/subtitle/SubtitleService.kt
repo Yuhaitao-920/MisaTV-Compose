@@ -18,7 +18,36 @@ import java.util.zip.ZipInputStream
 /** 多字幕源聚合服务（对齐上游 SubtitleService）：assrt（需 token）+ SubtitleCat（免 token）。 */
 class SubtitleService(
     private val assrtTokenProvider: () -> String,
+    private val customApisProvider: () -> String = { "" },
 ) {
+    /** v119 一条自定义字幕接口：显示名 + URL 模板。 */
+    private data class CustomApi(val name: String, val template: String)
+
+    /** 解析「名称@URL」多行配置，跳过注释/空行/缺 @ 的行。 */
+    private fun parseCustomApis(text: String): List<CustomApi> = text.lines()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("#") }
+        .mapNotNull { line ->
+            val at = line.indexOf('@')
+            if (at <= 0 || at >= line.length - 1) return@mapNotNull null
+            val name = line.substring(0, at).trim()
+            val tpl = line.substring(at + 1).trim()
+            if (name.isEmpty() || !tpl.startsWith("http", true)) return@mapNotNull null
+            CustomApi(name, tpl)
+        }
+
+    /** 占位符替换：{title}/{year}/{season}/{episode}/{rawName}，值做 URL 编码。 */
+    private fun fillTemplate(tpl: String, q: SubtitleQuery): String {
+        val ep = q.episode?.toString()
+            ?: if (q.customKeyword.isNotBlank()) "" else SubtitleNormalizer.extractEp(q.rawName.ifBlank { q.title })
+        return tpl
+            .replace("{title}", enc(q.effectiveTitle()))
+            .replace("{year}", enc(q.year?.toString().orEmpty()))
+            .replace("{season}", enc(q.season?.toString().orEmpty()))
+            .replace("{episode}", enc(ep))
+            .replace("{rawName}", enc(q.rawName.ifBlank { q.title }))
+    }
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -78,6 +107,15 @@ class SubtitleService(
         jobs.add(async { runCatching { searchCat(effective, ep) }.getOrElse {
             RuntimeLog.warn("Subtitle", "SubtitleCat 检索失败: ${it.message.orEmpty()}"); emptyList()
         } })
+        // v119 自定义字幕接口：配置若干「名称@URL模板」，逐个检索，单条失败不影响其它。
+        val customApis = parseCustomApis(customApisProvider())
+        customApis.forEach { api ->
+            jobs.add(async {
+                runCatching { searchCustom(api, q) }.getOrElse {
+                    RuntimeLog.warn("Subtitle", "自定义字幕接口「${api.name}」检索失败: ${it.message.orEmpty()}"); emptyList()
+                }
+            })
+        }
 
         val all = jobs.awaitAll().flatten()
         val result = sortCandidates(all, effective)
@@ -219,6 +257,59 @@ class SubtitleService(
         .replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
         .replace("&quot;", "\"").replace("&#39;", "'").replace(Regex("\\s+"), " ").trim()
 
+    // ── v119 自定义字幕接口 ──
+    /** 请求模板 URL：JSON 候选列表（url/title/language/format）或直接字幕文本。 */
+    private fun searchCustom(api: CustomApi, q: SubtitleQuery): List<SubtitleCandidate> {
+        val url = fillTemplate(api.template, q)
+        RuntimeLog.log("Subtitle", "自定义接口「${api.name}」url=$url")
+        val body = httpGet(url) ?: return emptyList()
+        val trimmed = body.trim()
+        // 直接返回字幕文本：包成一个候选（downloadUrl 就是模板 URL 本身）。
+        if (SubtitleParser.looksLikeSubtitle(trimmed) || trimmed.startsWith("PK")) {
+            return listOf(SubtitleCandidate(
+                providerId = "custom:${api.name}", providerName = api.name,
+                id = url, title = q.title.ifBlank { q.rawName }, language = "自定义", format = "srt",
+                downloadUrl = url, subname = "${api.name}-${q.title}", detail = "",
+                videoName = q.rawName, episodeHint = q.episode?.toString().orEmpty(),
+            ))
+        }
+        // JSON 候选列表：支持根数组或 data/results/subtitles/list 字段。
+        val root = runCatching { AppJson.parseToJsonElement(trimmed) }.getOrNull() ?: return emptyList()
+        val arr: JsonArray? = when (root) {
+            is JsonArray -> root
+            is JsonObject -> {
+                var found: JsonArray? = null
+                for (key in listOf("data", "results", "subtitles", "list", "subs", "items")) {
+                    val a = root[key] as? JsonArray
+                    if (a != null) { found = a; break }
+                }
+                found
+            }
+            else -> null
+        }
+        if (arr == null) return emptyList()
+        val out = mutableListOf<SubtitleCandidate>()
+        for (el in arr) {
+            if (el !is JsonObject) continue
+            val dl = str(el["url"]).ifBlank { str(el["download"]) }.ifBlank { str(el["link"]) }
+            if (dl.isEmpty()) continue
+            val abs = if (dl.startsWith("http")) dl else
+                if (dl.startsWith("/")) url.substringBefore("/") + dl
+                else url.substringBeforeLast('/') + "/" + dl
+            val title = str(el["title"]).ifBlank { str(el["name"]) }.ifBlank { q.title }
+            val lang = str(el["language"]).ifBlank { str(el["lang"]) }
+            val fmt = str(el["format"]).ifBlank { str(el["ext"]) }.ifBlank { "srt" }
+            out.add(SubtitleCandidate(
+                providerId = "custom:${api.name}", providerName = api.name,
+                id = abs, title = title, language = lang, format = fmt.lowercase(),
+                downloadUrl = abs, subname = str(el["subname"]).ifBlank { title },
+                detail = str(el["detail"]), videoName = str(el["videoName"]).ifBlank { q.rawName },
+                episodeHint = str(el["episode"]).ifBlank { str(el["ep"]) },
+            ))
+        }
+        return out
+    }
+
     /** 下载并解出字幕。包内多条时：返回第一条；choices 回调里带回全部供 UI 选。 */
     suspend fun download(c: SubtitleCandidate, videoName: String = "", ep: String = ""): SubtitleFile = withContext(Dispatchers.IO) {
         val cacheKey = "${c.providerId}|${c.id}"
@@ -246,6 +337,12 @@ class SubtitleService(
             if (pkgUrl.isBlank()) throw SubtitleException("未取得字幕下载地址（assrt detail 为空）")
             bytes = httpBytes(pkgUrl) ?: throw SubtitleException("字幕包下载失败")
             fileName = detail.filename.ifBlank { c.subname }
+        } else if (c.providerId.startsWith("custom:")) {
+            // v119 自定义接口：downloadUrl 是字幕直链（srt/ass/vtt/zip），直接下载解压。
+            val direct = c.downloadUrl.ifBlank { c.id }
+            if (direct.isBlank()) throw SubtitleException("自定义字幕候选缺少地址")
+            bytes = httpBytes(direct) ?: throw SubtitleException("自定义字幕下载失败：$direct")
+            fileName = c.subname.ifBlank { direct.substringAfterLast('/').substringBefore('?') }
         } else {
             val detailUrl = c.downloadUrl.ifBlank { c.id }
             if (detailUrl.isBlank()) throw SubtitleException("SubtitleCat 候选缺少详情页地址")

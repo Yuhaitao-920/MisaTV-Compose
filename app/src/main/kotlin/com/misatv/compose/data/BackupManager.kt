@@ -43,6 +43,9 @@ object BackupManager {
         val overlayMetrics: String = "",
         val overlayFontSize: Float = 13f,
         val incognito: Boolean = false,
+        val customSubtitleApis: String = "",
+        val skipSegmentsJson: String = "{}",
+        val historyLimit: Int = 200,
     )
 
     /** 从当前 prefs 收集备份负载。注意 sites 用 activeProfile 的当前站点。 */
@@ -67,6 +70,9 @@ object BackupManager {
         overlayMetrics = prefs.overlayMetrics,
         overlayFontSize = prefs.overlayFontSize,
         incognito = prefs.incognito,
+        customSubtitleApis = prefs.customSubtitleApis,
+        skipSegmentsJson = prefs.skipSegmentsJson,
+        historyLimit = prefs.historyLimit,
     )
 
     fun toJson(payload: BackupPayload): String = AppJson.encodeToString(BackupPayload.serializer(), payload)
@@ -76,6 +82,33 @@ object BackupManager {
         val payload = AppJson.decodeFromString(BackupPayload.serializer(), json)
         require(payload.app == "MisaTV-Compose" || payload.version in 1..9) { "不是有效的 MisaTV 备份" }
         payload
+    }
+
+    /** 把任意 JSON 写进 Downloads（自定义文件名前缀），返回展示用路径。 */
+    fun exportJsonToDownloads(context: Context, json: String, prefix: String): String? {
+      return try {
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val fileName = "$prefix-$stamp.json"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, "application/json")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            }
+            val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+            context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) } ?: return null
+            "Download/$fileName"
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            if (!dir.exists()) dir.mkdirs()
+            val file = File(dir, fileName)
+            file.writeText(json, Charsets.UTF_8)
+            file.absolutePath
+        }
+      } catch (_: Throwable) {
+        null
+      }
     }
 
     /** 把备份写进 Downloads，返回展示用路径（失败返回 null）。 */

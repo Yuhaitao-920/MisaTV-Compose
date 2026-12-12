@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Help
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Forward10
@@ -109,7 +110,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -397,12 +404,14 @@ fun PlayerPage(vm: AppViewModel) {
     var showDanmakuSettings by remember { mutableStateOf(false) }
     var showSubtitlePanel by remember { mutableStateOf(false) }
     var showSkipDialog by remember { mutableStateOf(false) }
+    var showKeyHelp by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
     // 睡眠定时：全局单例状态，collect 到本页用于顶栏徽标与到点暂停。对齐上游 sleep_timer。
     val sleepState by com.misatv.compose.player.SleepTimer.state.collectAsState()
     var sleepBadge by remember { mutableStateOf(com.misatv.compose.player.SleepTimer.badge()) }
     var skipIntro by remember { mutableIntStateOf(vm.repo.prefs.skipIntroSec) }
     var skipOutro by remember { mutableIntStateOf(vm.repo.prefs.skipOutroSec) }
+    var skipScopeAll by remember { mutableStateOf(false) }
     var detailsVisible by remember { mutableStateOf(vm.repo.prefs.playerFit >= 0 && vm.repo.prefs.danmakuEnabled) }
     var error by remember { mutableStateOf<String?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
@@ -453,6 +462,36 @@ fun PlayerPage(vm: AppViewModel) {
             vm.loadDanmaku(vod.name, episode?.name.orEmpty())
         } else {
             vm.clearDanmaku()
+        }
+    }
+
+    // v119 按片片头片尾：切集时读取本集记录（本集 → 资源默认），回填到跳过对话框状态。
+    LaunchedEffect(vod?.id, episode?.name) {
+        val res = vm.repo.resolveSkip(vod?.id.orEmpty(), episode?.name.orEmpty())
+        if (res != null) {
+            skipIntro = res.intro
+            skipOutro = res.outro
+            skipScopeAll = !res.fromEpisode
+        } else {
+            skipIntro = vm.repo.prefs.skipIntroSec
+            skipOutro = vm.repo.prefs.skipOutroSec
+            skipScopeAll = false
+        }
+    }
+
+    // v119 起播自动跳片头：仅当本集有明确记录（含资源默认）且 intro>0 时执行一次。
+    var autoSkipDoneFor by remember { mutableStateOf("") }
+    LaunchedEffect(episode?.url, duration) {
+        val key = episode?.url.orEmpty()
+        if (key.isBlank() || key == autoSkipDoneFor || duration <= 0) return@LaunchedEffect
+        val res = vm.repo.resolveSkip(vod?.id.orEmpty(), episode?.name.orEmpty())
+        if (res != null && res.intro > 0) {
+            val target = (res.intro * 1000L).coerceAtMost(duration - 1000L).coerceAtLeast(0)
+            if (target > 0) {
+                player.seekTo(target)
+                android.widget.Toast.makeText(context, "已自动跳过片头（${res.intro} 秒）", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            autoSkipDoneFor = key
         }
     }
 
@@ -785,7 +824,14 @@ fun PlayerPage(vm: AppViewModel) {
                     else -> AspectRatioFrameLayout.RESIZE_MODE_FIT    // original
                 }
             },
-            modifier = Modifier.fillMaxSize().pointerInput(Unit) {
+            modifier = Modifier.fillMaxSize()
+                .onPreviewKeyEvent { e ->
+                    if (e.type == KeyEventType.KeyDown &&
+                        (e.key == Key.H || e.key == Key.F1)) {
+                        showKeyHelp = true; true
+                    } else false
+                }
+                .pointerInput(Unit) {
                 var lastTap = 0L
                 val halfWidthPx = context.resources.displayMetrics.widthPixels / 2f
                 awaitEachGesture {
@@ -1066,6 +1112,8 @@ fun PlayerPage(vm: AppViewModel) {
                             onClick = { detailsVisible = !detailsVisible })
                         BarAction(icon = Icons.Default.SkipNext, label = "跳过片头片尾", compact = barCompact,
                             onClick = { showSkipDialog = true })
+                        BarAction(icon = Icons.Filled.Help, label = "按键帮助", compact = barCompact,
+                            onClick = { showKeyHelp = true })
                         IconButton(onClick = { showSettings = true }, modifier = Modifier.size(if (barCompact) 32.dp else 48.dp)) {
                             Icon(Icons.Default.Tune, "播放设置", tint = Color.White)
                         }
@@ -1416,25 +1464,42 @@ fun PlayerPage(vm: AppViewModel) {
                         Text("片尾时长（秒）：跳到「总时长 - 该值」", style = MaterialTheme.typography.bodySmall)
                         Slider(value = skipOutro.toFloat(), valueRange = 0f..600f,
                             onValueChange = { skipOutro = it.toInt() },
-                            onValueChangeFinished = { vm.repo.prefs.skipOutroSec = skipOutro })
+                            onValueChangeFinished = { })
                         Text("${skipOutro} 秒", style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.Checkbox(checked = skipScopeAll, onCheckedChange = { skipScopeAll = it })
+                            Text("应用到整部剧（否则只记本集）", style = MaterialTheme.typography.bodySmall)
+                        }
                         Spacer(Modifier.height(8.dp))
-                        TextButton(onClick = { showSkipDialog = false }) { Text("取消") }
+                        Text("设置会记住，下次播放本集自动跳过片头。可在设置 → 片头片尾导入/导出分享给其他设备。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
                     }
                 },
                 confirmButton = {
                     TextButton(onClick = {
+                        vm.repo.saveSkip(vod?.id.orEmpty(), episode?.name.orEmpty(), skipIntro, skipOutro,
+                            vod?.name.orEmpty(), skipScopeAll)
+                        autoSkipDoneFor = ""
                         if (duration > 0) player.seekTo((skipIntro * 1000L).coerceAtMost(duration))
                         showSkipDialog = false
-                    }) { Text("跳过片头") }
+                    }) { Text("保存并跳片头") }
                 },
                 dismissButton = {
                     TextButton(onClick = {
+                        vm.repo.saveSkip(vod?.id.orEmpty(), episode?.name.orEmpty(), skipIntro, skipOutro,
+                            vod?.name.orEmpty(), skipScopeAll)
+                        autoSkipDoneFor = ""
                         if (duration > 0) player.seekTo((duration - skipOutro * 1000L).coerceAtLeast(0))
                         showSkipDialog = false
-                    }) { Text("跳过片尾") }
+                    }) { Text("保存并跳片尾") }
                 },
             )
+        }
+
+        if (showKeyHelp) {
+            PlayerKeyHelpDialog(live = false, onDismiss = { showKeyHelp = false })
         }
 
         if (showDanmakuSettings) {
@@ -1582,6 +1647,7 @@ fun LivePlayerPage(vm: AppViewModel) {
     var fit by remember { mutableIntStateOf(0) }
     var showInfo by remember { mutableStateOf(false) }
     var showEpg by remember { mutableStateOf(false) }
+    var showKeyHelp by remember { mutableStateOf(false) }
     var epgPrograms by remember { mutableStateOf<List<com.misatv.compose.data.EpgCatchup.Program>>(emptyList()) }
     var epgLoading by remember { mutableStateOf(false) }
     var playError by remember { mutableStateOf<String?>(null) }
@@ -1735,7 +1801,14 @@ fun LivePlayerPage(vm: AppViewModel) {
                     else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                 }
             },
-            modifier = Modifier.fillMaxSize().pointerInput(Unit) {
+            modifier = Modifier.fillMaxSize()
+                .onPreviewKeyEvent { e ->
+                    if (e.type == KeyEventType.KeyDown &&
+                        (e.key == Key.H || e.key == Key.F1)) {
+                        showKeyHelp = true; true
+                    } else false
+                }
+                .pointerInput(Unit) {
                 var lastTap = 0L
                 val halfWidthPx = context.resources.displayMetrics.widthPixels / 2f
                 awaitEachGesture {
@@ -1790,6 +1863,9 @@ fun LivePlayerPage(vm: AppViewModel) {
                     }
                     IconButton(onClick = { loadEpg() }) {
                         Icon(Icons.Filled.CalendarMonth, "节目单/回看", tint = Color.White)
+                    }
+                    IconButton(onClick = { showKeyHelp = true }) {
+                        Icon(Icons.Filled.Help, "按键帮助", tint = Color.White)
                     }
                     IconButton(onClick = { showInfo = true }) {
                         Icon(Icons.Default.Info, "频道信息", tint = Color.White)
@@ -1916,6 +1992,10 @@ fun LivePlayerPage(vm: AppViewModel) {
                 },
                 confirmButton = { TextButton(onClick = { showEpg = false }) { Text("关闭") } },
             )
+        }
+
+        if (showKeyHelp) {
+            PlayerKeyHelpDialog(live = true, onDismiss = { showKeyHelp = false })
         }
 
         if (showInfo) {
@@ -2136,5 +2216,51 @@ private fun SubtitlePanelDialog(
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+    )
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 播放器按键帮助（v119，对齐上游 player_key_help.dart：按 H/F1 或点帮助按钮打开）
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+private fun PlayerKeyHelpDialog(live: Boolean, onDismiss: () -> Unit) {
+    val entries: List<Pair<String, String>> = if (live) listOf(
+        "↑ / ↓" to "音量",
+        "M" to "静音",
+        "数字键" to "输入频道号换台",
+        "Enter" to "全屏切换",
+        "Esc" to "退出全屏 / 返回",
+        "← / →" to "快退 / 快进（触屏左右半屏手势）",
+        "H / F1" to "按键提示",
+    ) else listOf(
+        "空格" to "播放 / 暂停",
+        "← / →" to "快退 / 快进 10 秒",
+        "↑ / ↓" to "音量（跟随系统媒体音量）",
+        "M" to "静音",
+        "F / Enter" to "全屏切换",
+        "Esc" to "退出全屏 / 返回",
+        "H / F1" to "按键提示",
+        "触屏左半屏" to "上下滑动调亮度",
+        "触屏右半屏" to "上下滑动调音量",
+        "长按" to "临时快进",
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (live) "直播播放器按键" else "播放器按键") },
+        text = {
+            Column(Modifier.fillMaxWidth().heightIn(max = 420.dp)
+                .verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                entries.forEach { (key, desc) ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                        Text(key, modifier = Modifier.width(110.dp),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                        Text(desc, style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("知道了") } },
     )
 }

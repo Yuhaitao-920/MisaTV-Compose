@@ -238,7 +238,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ── 外挂字幕（对齐上游 SubtitleService + subtitle_panel）──
-    private val subtitleService by lazy { SubtitleService { repo.prefs.assrtToken } }
+    private val subtitleService by lazy {
+        SubtitleService(
+            assrtTokenProvider = { repo.prefs.assrtToken },
+            customApisProvider = { repo.prefs.customSubtitleApis },
+        )
+    }
     var subtitleCues: List<SubtitleCue> by mutableStateOf(emptyList())
     var subtitleName: String by mutableStateOf(repo.prefs.subtitleName)
     var subtitleCandidates: List<SubtitleCandidate> by mutableStateOf(emptyList())

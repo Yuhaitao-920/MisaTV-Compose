@@ -255,6 +255,9 @@ class Repository private constructor(context: Context) {
         prefs.overlayMetrics = b.overlayMetrics
         prefs.overlayFontSize = b.overlayFontSize
         prefs.incognito = b.incognito
+        prefs.customSubtitleApis = b.customSubtitleApis
+        prefs.skipSegmentsJson = b.skipSegmentsJson.ifBlank { "{}" }
+        prefs.historyLimit = b.historyLimit
         // 刷新内存态
         val sites = runCatching {
             AppJson.parseToJsonElement(b.sitesJson).jsonArray.map { parseSite(it.jsonObject) }
@@ -1317,10 +1320,45 @@ class Repository private constructor(context: Context) {
     fun isFavorite(id: String): Boolean = _favorites.value.any { it.id == id }
 
     fun addHistory(item: HistoryItem) {
-        val next = (listOf(item) + _history.value.filterNot { it.vod.id == item.vod.id }).take(200)
+        val next = (listOf(item) + _history.value.filterNot { it.vod.id == item.vod.id }).take(prefs.historyLimit)
         _history.value = next
         prefs.historyJson = AppJson.encodeToString(next)
     }
+
+    // ── v119 按片精确片头片尾 ──
+    /** 读取当前所有片头片尾记录。 */
+    fun skipSegments(): Map<String, SkipSegments.Record> =
+        runCatching { SkipSegments.fromJson(prefs.skipSegmentsJson) }.getOrDefault(emptyMap())
+
+    /** 本集应生效的跳过设置（本集记录 → 资源默认）。 */
+    fun resolveSkip(resource: String, episode: String): SkipSegments.Resolved? =
+        SkipSegments.resolve(skipSegments(), resource, episode)
+
+    /** 保存某集（或整资源）的片头片尾秒数。 */
+    fun saveSkip(resource: String, episode: String, intro: Int, outro: Int, label: String, scopeAll: Boolean) {
+        val next = SkipSegments.put(skipSegments(), resource, episode,
+            SkipSegments.Segment(intro, outro), label, scopeAll)
+        prefs.skipSegmentsJson = SkipSegments.toJson(next)
+    }
+
+    /** 清除某资源的全部跳过记录。 */
+    fun clearSkipResource(resource: String) {
+        val next = LinkedHashMap(skipSegments()); next.remove(resource)
+        prefs.skipSegmentsJson = SkipSegments.toJson(next)
+    }
+
+    /** 导入 JSON（同键覆盖，其余保留），返回导入条数。 */
+    fun importSkipSegments(text: String): Int {
+        val incoming = SkipSegments.fromJson(text)
+        if (incoming.isEmpty()) throw IllegalArgumentException("片头片尾文件格式不正确")
+        val merged = LinkedHashMap(skipSegments()); merged.putAll(incoming)
+        prefs.skipSegmentsJson = SkipSegments.toJson(merged)
+        return incoming.size
+    }
+
+    fun exportSkipSegments(): String = prefs.skipSegmentsJson.ifBlank { "{}" }
+
+    fun clearSkipSegments() { prefs.skipSegmentsJson = "{}" }
 
     fun clearHistory() {
         _history.value = emptyList()
