@@ -109,7 +109,7 @@ object EpgCatchup {
         val startSec = program.startMs / 1000
         val endSec = program.endMs / 1000
         val nowSec = System.currentTimeMillis() / 1000
-        val durationSec = (endSec - startSec).coerceIn(1, 24 * 3600)
+        val durationSec = (endSec - startSec).coerceIn(1L, 24L * 3600L).toInt()
         val cal = Calendar.getInstance().apply { timeInMillis = program.startMs }
         fun two(v: Int) = v.toString().padStart(2, '0')
         val Y = cal.get(Calendar.YEAR).toString()
