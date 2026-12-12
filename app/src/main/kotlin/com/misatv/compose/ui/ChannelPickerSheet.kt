@@ -93,7 +93,7 @@ fun ChannelPickerSheet(
             )
             Row(Modifier.fillMaxWidth().weight(1f)) {
                 LazyColumn(Modifier.width(96.dp).fillMaxHeight()) {
-                    listItems(groups.size) { idx ->
+                    listItems(groups.indices.toList()) { idx ->
                         val selected = idx == groupIndex
                         Surface(
                             color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
