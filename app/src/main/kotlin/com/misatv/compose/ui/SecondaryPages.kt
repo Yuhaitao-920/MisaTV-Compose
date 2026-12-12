@@ -572,7 +572,11 @@ fun DavBrowsePage(vm: AppViewModel) {
         scope.launch {
             com.misatv.compose.data.WebDav.list(url, href, user, password)
                 .onSuccess { list ->
-                    entries = list.sortedWith(compareBy({ !it.isDir }, { it.name }))
+                    entries = list.sortedWith(
+                        compareBy<com.misatv.compose.data.WebDav.Entry>(
+                            { !it.isDir }, { it.name }
+                        )
+                    )
                     dirHref = href
                     connected = true
                     message = "连接成功：${list.size} 项"
