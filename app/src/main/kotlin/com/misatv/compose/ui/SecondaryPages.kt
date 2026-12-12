@@ -184,29 +184,29 @@ fun MediaLibraryPage(vm: AppViewModel) {
     var servers by remember {
         mutableStateOf(
             runCatching {
-                com.misatv.compose.data.AppJson.decodeFromString<List<ML.Server>>(prefs.mediaServersJson)
+                com.misatv.compose.data.AppJson.decodeFromString<List<com.misatv.compose.data.MediaLibrary.Server>>(prefs.mediaServersJson)
             }.getOrDefault(emptyList()).toMutableList()
         )
     }
     var showEditor by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<ML.Server?>(null) }
-    var selected by remember { mutableStateOf<ML.Server?>(null) }
-    var libraries by remember { mutableStateOf<List<ML.Library>>(emptyList()) }
-    var mediaItems by remember { mutableStateOf<List<ML.Item>>(emptyList()) }
+    var editing by remember { mutableStateOf<com.misatv.compose.data.MediaLibrary.Server?>(null) }
+    var selected by remember { mutableStateOf<com.misatv.compose.data.MediaLibrary.Server?>(null) }
+    var libraries by remember { mutableStateOf<List<com.misatv.compose.data.MediaLibrary.Library>>(emptyList()) }
+    var mediaItems by remember { mutableStateOf<List<com.misatv.compose.data.MediaLibrary.Item>>(emptyList()) }
     var currentParent by remember { mutableStateOf("") }
     var searchText by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
-    var seriesSheet by remember { mutableStateOf<Pair<ML.Server, ML.Item>?>(null) }
-    var seriesEpisodes by remember { mutableStateOf<List<ML.Item>>(emptyList()) }
+    var seriesSheet by remember { mutableStateOf<Pair<com.misatv.compose.data.MediaLibrary.Server, com.misatv.compose.data.MediaLibrary.Item>?>(null) }
+    var seriesEpisodes by remember { mutableStateOf<List<com.misatv.compose.data.MediaLibrary.Item>>(emptyList()) }
 
-    var localFiles by remember { mutableStateOf<List<ML.LocalFile>>(emptyList()) }
+    var localFiles by remember { mutableStateOf<List<com.misatv.compose.data.MediaLibrary.LocalFile>>(emptyList()) }
     var scanning by remember { mutableStateOf(false) }
 
     fun persist() {
         prefs.mediaServersJson = com.misatv.compose.data.AppJson.encodeToString(servers)
     }
 
-    fun openServer(srv: ML.Server) {
+    fun openServer(srv: com.misatv.compose.data.MediaLibrary.Server) {
         selected = srv
         searchText = ""
         loading = true
@@ -242,7 +242,7 @@ fun MediaLibraryPage(vm: AppViewModel) {
         }
     }
 
-    fun playItem(srv: ML.Server, item: ML.Item, list: List<ML.Item>, title: String) {
+    fun playItem(srv: com.misatv.compose.data.MediaLibrary.Server, item: com.misatv.compose.data.MediaLibrary.Item, list: List<com.misatv.compose.data.MediaLibrary.Item>, title: String) {
         val playable = list.filter { it.isPlayable }
         val eps = playable.map { e ->
             val (url, hdrs) = ML.streamUrl(srv, e)
@@ -264,7 +264,7 @@ fun MediaLibraryPage(vm: AppViewModel) {
         actions.openPlayer(vod, eps[idx])
     }
 
-    fun openSeries(srv: ML.Server, series: ML.Item) {
+    fun openSeries(srv: com.misatv.compose.data.MediaLibrary.Server, series: com.misatv.compose.data.MediaLibrary.Item) {
         loading = true
         scope.launch {
             ML.episodes(srv, series.id)
@@ -277,7 +277,7 @@ fun MediaLibraryPage(vm: AppViewModel) {
         }
     }
 
-    fun clickItem(item: ML.Item) {
+    fun clickItem(item: com.misatv.compose.data.MediaLibrary.Item) {
         val srv = selected ?: return
         if (item.isSeries) openSeries(srv, item) else playItem(srv, item, mediaItems, item.name)
     }
@@ -543,7 +543,7 @@ fun MediaLibraryPage(vm: AppViewModel) {
             confirmButton = {
                 TextButton(onClick = {
                     if (url.isNotBlank()) {
-                        val news = ML.Server(
+                        val news = com.misatv.compose.data.MediaLibrary.Server(
                             id = s?.id ?: "ms-${System.currentTimeMillis()}",
                             kind = kind, name = name.ifBlank { kind.uppercase() },
                             baseUrl = url.trim(), apiKey = key.trim(), userId = uid.trim(),
