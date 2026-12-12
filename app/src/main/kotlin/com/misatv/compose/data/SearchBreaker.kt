@@ -73,4 +73,46 @@ object SearchBreaker {
         emptyStreaks.clear()
         emptySkips.clear()
     }
+
+    // ── v132：熔断状态跨启动持久化（对齐上游 exportJsonString/importJsonString）──────
+    // 上游注释：冷却状态若不落盘，每次重启都会重新把已知失效的源打一遍，
+    // 用户感受就是「启动后的第一次搜索特别慢」。
+
+    /** 导出到 SharedPreferences。零结果 streak 单独放 __empty 键，健康 key 含 \u0000 不撞名。 */
+    fun exportJson(): String = runCatching {
+        val root = org.json.JSONObject()
+        for ((key, r) in records) {
+            root.put(key, org.json.JSONObject()
+                .put("failureCount", r.failCount)
+                .put("cooldownUntil", r.cooldownUntil))
+        }
+        if (emptyStreaks.isNotEmpty()) {
+            val empty = org.json.JSONObject()
+            for ((key, n) in emptyStreaks) empty.put(key, n)
+            root.put("__empty", empty)
+        }
+        root.toString()
+    }.getOrDefault("")
+
+    /** 从偏好恢复；损坏档案按空处理、超 7 天的过期记录丢弃，绝不影响启动。 */
+    fun importJson(raw: String) {
+        if (raw.isBlank()) return
+        runCatching {
+            val root = org.json.JSONObject(raw)
+            val now = System.currentTimeMillis()
+            val empty = root.optJSONObject("__empty")
+            if (empty != null) {
+                for (k in empty.keys()) {
+                    (empty.opt(k) as? Number)?.toInt()?.let { emptyStreaks[k] = it }
+                }
+            }
+            for (k in root.keys()) {
+                if (k == "__empty") continue
+                val o = root.optJSONObject(k) ?: continue
+                val until = o.optLong("cooldownUntil", 0L)
+                if (until > 0L && until < now - 7L * 24 * 3600_000) continue
+                records[k] = Record(o.optInt("failureCount", 0), until)
+            }
+        }
+    }
 }

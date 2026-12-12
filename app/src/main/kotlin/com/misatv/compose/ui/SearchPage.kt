@@ -551,6 +551,15 @@ private fun ProgressPanel(
                     Text("${progress.hits} 个源命中", style = MaterialTheme.typography.labelSmall, color = accent)
                 }
             }
+            // v132：结构化搜索条件摘要（year:/type:/area:/-词），让玩家确认过滤已生效。
+            if (progress.filterSummary.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "筛选：${progress.filterSummary}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent,
+                )
+            }
             if (hitSources.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {

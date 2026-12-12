@@ -262,17 +262,20 @@ fun PosterCard(
     // 覆盖实时解析、持久缓存（旧原始 URL）、豆瓣推荐等所有来源；非豆瓣原样加载。
     val context = LocalContext.current
     var imageFailed by remember(vod.pic) { mutableStateOf(false) }
-    // v124 TMDB 兜底：站点无海报（pic 为空）且用户配置了 TMDB 凭据时，按片名补一张高清海报。
-    var tmdbPoster by remember(vod.pic, vod.name) { mutableStateOf("") }
+    // 站点无海报（pic 为空）时按片名补图：v132 豆瓣兜底（无需凭据）→ v124 TMDB（需用户配置凭据）。
+    var fallbackPoster by remember(vod.pic, vod.name) { mutableStateOf("") }
     LaunchedEffect(vod.pic, vod.name) {
         if (vod.pic.isNotBlank()) return@LaunchedEffect
+        val year = Regex("(19|20)\\d{2}").find(vod.name)?.value.orEmpty()
+        // v132：先试豆瓣（对齐上游 cover_images.dart，按片名补图、缓存 + 3 并发闸门防风控）。
+        val douban = com.misatv.compose.spider.CoverResolver.resolve(vod.name, year)
+        if (douban.isNotBlank()) { fallbackPoster = douban; imageFailed = false; return@LaunchedEffect }
         val prefs = Repository.get(context).prefs
         if (!TmdbArtwork.isConfigured(prefs.tmdbApiKey, prefs.tmdbReadToken)) return@LaunchedEffect
-        val year = Regex("(19|20)\\d{2}").find(vod.name)?.value.orEmpty()
         val url = TmdbArtwork.poster(vod.name, year, prefs.tmdbApiKey, prefs.tmdbReadToken)
-        if (url.isNotBlank()) { tmdbPoster = url; imageFailed = false }
+        if (url.isNotBlank()) { fallbackPoster = url; imageFailed = false }
     }
-    val effectivePic = if (vod.pic.isNotBlank()) vod.pic else tmdbPoster
+    val effectivePic = if (vod.pic.isNotBlank()) vod.pic else fallbackPoster
     val imageModel = remember(effectivePic) {
         val displayUrl = ImageRelay.wrap(effectivePic)
         if (displayUrl != effectivePic) {

@@ -40,7 +40,14 @@ object DoubanApi {
     private var blockedUntil = 0L
     private var blockStreak = 0
 
-    data class Subject(val id: String, val mediaType: String, val title: String, val year: String)
+    data class Subject(
+        val id: String,
+        val mediaType: String,
+        val title: String,
+        val year: String,
+        /** v132：rexxar 搜索返回的横版 cover_url（按片名补封面用），空串表示无。 */
+        val coverUrl: String = "",
+    )
     data class Rec(
         val id: String,
         val title: String,
@@ -150,7 +157,8 @@ object DoubanApi {
                                 .put("id", id)
                                 .put("type", type)
                                 .put("title", target.optString("title", ""))
-                                .put("year", target.optString("year", "")),
+                                .put("year", target.optString("year", ""))
+                                .put("cover_url", target.optString("cover_url", "")),
                         )
                     }
                 }
@@ -186,6 +194,23 @@ object DoubanApi {
         return null
     }
 
+    /**
+     * v132：按片名补封面（对齐上游 discover/cover_images.dart 的 doubanCoverUrl + CoverResolver）。
+     * 源里缺图/坏图的卡片，用 rexxar search 的 cover_url 兜底；竖版海报参数 + 本机图片中继补 Referer。
+     * 失败返回空串（不向 UI 抛错），与 findSubject 共用内存缓存/熔断，避免把豆瓣打成 403。
+     */
+    fun coverFor(name: String, year: String): String {
+        val subject = findSubject(name, year) ?: return ""
+        val raw = subject.coverUrl.trim()
+        if (raw.isEmpty()) return ""
+        // 横版图床参数换竖版海报（对齐上游 _posterCoverUrl），再走本机 /img 中继补 Referer。
+        val poster = raw.replaceFirst(
+            Regex("imageView2/0/q/\\d+/w/\\d+/h/\\d+/format/jpg"),
+            "imageView2/0/q/80/w/420/h/600/format/jpg",
+        )
+        return ImageRelay.wrap(poster)
+    }
+
     /** 从候选里挑当前片：先精确标题+同年，再精确标题，最后长度接近的包含项。 */
     private fun pickSubject(rows: JSONArray?, name: String, year: String): Subject? {
         if (rows == null) return null
@@ -206,7 +231,7 @@ object DoubanApi {
             mediaType = row.optString("type"),
             title = row.optString("title").trim(),
             year = row.optString("year").trim(),
-        )
+        ).let { it.copy(coverUrl = row.optString("cover_url", "").trim()) }
         fun titleKeys(row: JSONObject): List<String> {
             val raw = row.optString("title")
             return listOf(normalize(raw), normalize(doubanLeadCjk(raw))).filter { it.isNotEmpty() }.distinct()

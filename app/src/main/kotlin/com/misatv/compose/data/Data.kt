@@ -127,6 +127,8 @@ data class SearchProgress(
     val perSource: List<SearchSourceStat> = emptyList(),
     /** 每个源各自的原始命中（未按片名去重），供「只看某源」筛选展示。 */
     val sourceItems: Map<String, List<Vod>> = emptyMap(),
+    /** v132：结构化搜索条件摘要（year:/type:/area:/-词），空串表示普通关键词。 */
+    val filterSummary: String = "",
 )
 
 @Serializable
@@ -735,6 +737,11 @@ class Prefs(context: Context) {
     var searchHistoryJson: String
         get() = sp.getString("search_history_json", "[]").orEmpty()
         set(value) = sp.edit().putString("search_history_json", value).apply()
+
+    /** v132：源熔断器冷却状态（跨启动保留，避免重启后第一次搜索重打已知坏源）。 */
+    var searchBreakerJson: String
+        get() = sp.getString("search_breaker_json", "").orEmpty()
+        set(value) = sp.edit().putString("search_breaker_json", value).apply()
 
     // ── v117 新增：直播自定义 UA / WebDAV / 备份 / 站点墓碑 ──
 

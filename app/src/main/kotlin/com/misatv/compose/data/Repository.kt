@@ -61,6 +61,8 @@ class Repository private constructor(context: Context) {
     val profiles: StateFlow<List<SiteProfile>> = _profiles.asStateFlow()
 
     init {
+        // v132：恢复上一轮搜索学到的源冷却状态（对齐上游 breaker importJsonString）。
+        SearchBreaker.importJson(prefs.searchBreakerJson)
         _sites.value = runCatching {
             AppJson.parseToJsonElement(prefs.sitesJson).jsonArray.map { parseSite(it.jsonObject) }
         }.getOrDefault(emptyList())
@@ -1046,7 +1048,11 @@ class Repository private constructor(context: Context) {
         onBatch: ((List<Vod>) -> Unit)? = null,
         onProgress: ((com.misatv.compose.data.SearchProgress) -> Unit)? = null,
     ): List<Vod> = withContext(Dispatchers.IO) {
-        val query = keyword.trim()
+        // v132：结构化搜索语法（对齐上游 search_query.dart）——year:/type:/area:/-词。
+        // UI 输入框早已提示这些语法却未实现，本轮补上：先解析出干净关键词发给源站，
+        // 结果取回后就地按条件过滤（CMS/蜘蛛接口不接受附加条件，无法下推）。
+        val parsedQuery = SearchQuery.parse(keyword)
+        val query = parsedQuery.keyword
         if (query.isEmpty()) return@withContext emptyList()
         // v91 对齐上游 SearchService：按源健康度过滤 + 排序，坏源/长期空源不参与本轮。
         // 这是"搜索慢"的核心修复——旧实现让坏源每轮白等 10~40s 超时拖垮整轮。
@@ -1084,7 +1090,7 @@ class Repository private constructor(context: Context) {
         RuntimeLog.log("Search", "开始 gen=$gen keyword=$query sites=${targets.size}")
 
         // 关键词级聚合缓存命中：直接回放上一轮合并结果，不重打源站。
-        val queryKey = "$query\u0000${targets.joinToString(",") { it.key }}"
+        val queryKey = "$query\u0000${targets.joinToString(",") { it.key }}\u0000${parsedQuery.filterSummary}"
         val cachedRound = searchQueryCache[queryKey]
         if (cachedRound != null && System.currentTimeMillis() - cachedRound.at < SEARCH_QUERY_TTL_MS) {
             RuntimeLog.log("Search", "聚合缓存命中 keyword=$query count=${cachedRound.value.size}")
@@ -1098,6 +1104,7 @@ class Repository private constructor(context: Context) {
                         com.misatv.compose.data.SearchSourceStat(it.key, it.displayName, "ok", 0)
                     },
                     sourceItems = searchQueryItemsCache[queryKey].orEmpty(),
+                    filterSummary = parsedQuery.filterSummary,
                 )
             )
             activeSearchCancel = null
@@ -1170,6 +1177,7 @@ class Repository private constructor(context: Context) {
                     finished = finished,
                     perSource = sourceStats.sortedByDescending { it.count },
                     sourceItems = synchronized(sourceItems) { LinkedHashMap(sourceItems) },
+                    filterSummary = parsedQuery.filterSummary,
                 )
             )
         }
@@ -1205,7 +1213,12 @@ class Repository private constructor(context: Context) {
                                     fetched
                                 }
                                 if (items.isNotEmpty() && !stale()) {
-                                    val kept = applyBlocked(items)
+                                    // v132：结构化条件取回后就地过滤（year/type/area/-词）。
+                                    val kept = if (parsedQuery.hasFilters) {
+                                        applyBlocked(items).filter { v ->
+                                            parsedQuery.accepts(v.name, v.year, v.type, v.area)
+                                        }
+                                    } else applyBlocked(items)
                                     // v91 健康度：请求成功即自愈，按有无结果记账（对齐上游 breaker）。
                                     SearchBreaker.recordSuccess(s.key)
                                     if (kept.isEmpty()) SearchBreaker.recordEmpty(s.key) else SearchBreaker.recordHit(s.key)
@@ -1297,6 +1310,8 @@ class Repository private constructor(context: Context) {
                 searchQueryItemsCache.remove(oldest)
             }
         }
+        // v132：把本轮学到的源冷却状态落盘，重启后不再重打已知坏源。
+        runCatching { prefs.searchBreakerJson = SearchBreaker.exportJson() }
         RuntimeLog.log(
             "Search", "完成 gen=$gen keyword=$query sites=${targets.size} done=${done.get()}/${targets.size} " +
                 "results=${final.size} timeout=${cancelled.get()} cost=${System.currentTimeMillis() - t0}ms"
@@ -1386,21 +1401,11 @@ class Repository private constructor(context: Context) {
         val magnetInfo: MagnetInfo? = null,
     )
 
-    /** 线路名/错误文案 -> 网盘 provider（对齐上游 driveHintFromMessage）。 */
-    fun detectDriveProvider(hint: String): String {
-        val h = hint.lowercase()
-        return when {
-            h.contains("quark") || h.contains("夸克") -> "quark"
-            h.contains("uc") || h.contains("阿尔法") -> "uc"
-            h.contains("baidu") || h.contains("百度") -> "baidu"
-            h.contains("115") -> "115"
-            h.contains("bili") || h.contains("哔哩") -> "bili"
-            h.contains("thunder") || h.contains("迅雷") -> "thunder"
-            h.contains("guangya") || h.contains("光鸭") -> "guangya"
-            h.contains("ali") || h.contains("阿里") -> "aliyun"
-            else -> ""
-        }
-    }
+    /** 线路名/错误文案 -> 网盘 provider（v132 对齐上游 drive_line_hint.dart 全量规则）。 */
+    fun detectDriveProvider(hint: String): String = DriveLineHints.detect(hint)?.provider ?: ""
+
+    /** v132：线路是否「可选凭据」（B站：没登录也能播，只是画质受限），不能据此弹登录窗阻断播放。 */
+    fun driveHintOptional(hint: String): Boolean = DriveLineHints.fromFlag(hint)?.optional ?: false
 
     suspend fun playUrl(vod: Vod, episode: Episode): PlayOutcome = withContext(Dispatchers.IO) {
         if (episode.url.startsWith("http")) {
@@ -1536,7 +1541,9 @@ class Repository private constructor(context: Context) {
         val need = detectDriveProvider(hintText)
         val authRequired = hintText.lowercase().let { it.contains("cookie") || it.contains("auth") || it.contains("登录") || it.contains("未配置") }
         com.misatv.compose.RuntimeLog.warn("Play", "playerContent 未解析出地址，raw=${raw?.take(200)} needLogin=$need parse=${normalized.parse}")
-        if (need.isNotBlank() && authRequired) {
+        // v132：B站等「可选凭据」线路不弹登录窗阻断播放（对齐上游 DriveLineHint.optional）。
+        val optionalLine = driveHintOptional(flag)
+        if (need.isNotBlank() && authRequired && !optionalLine) {
             return@withContext PlayOutcome(needLogin = need, message = raw.orEmpty())
         }
         // v123：归一化的诊断文案优先（网页播放页/占位视频等），否则回落原始 raw。
