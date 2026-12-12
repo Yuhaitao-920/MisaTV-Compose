@@ -16,8 +16,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.items as listItems
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -92,7 +93,7 @@ fun ChannelPickerSheet(
             )
             Row(Modifier.fillMaxWidth().weight(1f)) {
                 LazyColumn(Modifier.width(96.dp).fillMaxHeight()) {
-                    items(groups.size) { idx ->
+                    listItems(groups.size) { idx ->
                         val selected = idx == groupIndex
                         Surface(
                             color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
@@ -133,9 +134,9 @@ fun ChannelPickerSheet(
                     }
                     LaunchedEffect(groupIndex, targetIndex, columns) {
                         if (targetIndex >= 0) {
-                            // 先粗定位到当前频道所在行，再让该卡落在可视区中间附近。
-                            val halfViewport = with(density) { 160.dp.toPx() }.toInt() / 2
-                            gridState.animateScrollToItem(targetIndex, itemOffset = -halfViewport)
+                            // Compose 的懒网格按目标项精确滚动；列数换算沿用上游 channelGridColumns，
+                            // 保证打开面板时当前频道所在行与上游一致。
+                            gridState.animateScrollToItem(targetIndex)
                         }
                     }
                     LazyVerticalGrid(
@@ -145,7 +146,7 @@ fun ChannelPickerSheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        androidx.compose.foundation.lazy.grid.items(
+                        gridItems(
                             list,
                             key = { it.name + "\u0000" + it.url },
                         ) { ch ->
