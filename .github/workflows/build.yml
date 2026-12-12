@@ -29,12 +29,12 @@ jobs:
           gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
 
       - name: Report compile errors
-        if: always()
+        if: failure()
         run: |
-          echo "### Kotlin/Gradle 编译错误" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          grep -E "^e: |error:|Unresolved reference|Compilation error|What went wrong|FAILURE: Build failed" build.log | head -100 >> "$GITHUB_STEP_SUMMARY" || true
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^e: |error:|Unresolved reference|Compilation error|What went wrong|FAILURE: Build failed" build.log | head -60 | while IFS= read -r line; do
+            echo "::error::${line//$'\r'/}"
+          done
+          true
 
       - name: Upload build log
         if: always()
