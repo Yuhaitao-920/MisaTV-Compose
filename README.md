@@ -82,7 +82,15 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
 ### 当前交付状态
-- **最新 v114（系统对照上游补齐 6 类功能，最终 commit `1e1df2a` / run `48916278843` success）**：用户要求"看看上游还有啥遗漏的，全部补上"。上游最新提交仍是 12-11 两条（SurfaceView/游客直链），v112 已跟进、无新增；本次补的是**上游功能清单里有、本地缺或空实现**的项。APK `MisaTV-Compose-v114.apk` 23,978,110 bytes，MD5 `0d6de44cb15495c8cc7831ea4abea205`，dex 校验含 SyncplayClient/MISAPARTY1/AdViewFilter/PartyPage/用外部播放器打开/resolutionLabel。用户选了三组范围（低风险一组 + 一起看 + 外部播放器）：
+- **最新 v115（再排查补齐 5 项，代码 commit `4b3ad31` / run `48920539187` success）**：用户「检查一下还有啥，一起加上」。先 `git fetch + merge --ff-only` 确认与远端对齐（`0 0`），再逐项对照上游功能清单与本地实现深度。上游最新提交仍是 12-11 两条（SurfaceView/游客直链），v112 已跟进、无新增；本次补的是**上游功能清单里有、本地缺或空实现**的 5 项：
+  - **① 睡眠定时（对齐上游 `sleep_timer_sheet.dart` / sleep_timer service）**：新增 `player/SleepTimer.kt`（全局单例 + StateFlow），预设 15/30/45/60/90/120 分钟到点自动暂停 + 「播完当前视频后暂停（不连播）」+ 关闭；播放设置面板加入口，顶栏剩余时间徽标（`剩余 29:30 / 本集播完`），200ms 轮询检测截止，到点 pause 并 Toast 提示。
+  - **② 无痕模式真正生效（此前是空壳开关）**：`Prefs.incognito` 持久化，FeaturesPage 开关写 prefs；`AppViewModel.saveProgress`（观看历史/断点）与 `addSearchHistory`（搜索历史）在无痕下跳过写入并记日志。
+  - **③ 推送网盘分享链接（对齐上游 12-08 `drive_share_push.dart`）**：新增 `SharePushPage`（功能页→网盘与同步入口），粘贴夸克/UC 分享链接或口令，复用 `DriveGuest.resolveGuest` 游客解析直链直接起播，无需转存。为透传游客 UA/Referer，`Episode` 加带默认值的 `headers` 字段（兼容旧序列化缓存），`Repository.playUrl` 直链分支把 `episode.headers` 透传进 `PlayOutcome`，播放器据此设请求头（否则 CDN 403）。
+  - **④ 封面标题跑马灯（对齐上游 PR #64 `hover_marquee_text.dart`）**：`PosterCard` 标题改单行 + `basicMarquee`（鼠标悬停且截断时滚动，移动端无悬停保持静态省略）。
+  - **⑤ 空壳开关持久化**：FeaturesPage 的「接收流转 / JS 蜘蛛并行 / 常驻 JVM 保温 / 老板键」此前只存内存、重启丢失，现写入 `Prefs.flowReceive/jsParallel/keepHosts/bossKey`。
+  - **排查结论（未做，均有依据）**：直播回看+EPG（需频道 catchup 数据源 + 节目单，真实 m3u 多数不带）、字体包（桌面字体资源，Android 用系统字体）、接收设备流转的**实际接收端**（桌面 FlowReceiver，Android 端仅保留开关持久化）、贡献者名单（纯展示、需联网拉 GitHub，无实用价值）、老板键**实际按键拦截**（Android 全局快捷键受系统限制，仅持久化选择）——均不强行照搬，避免改坏现有播放器。
+  - **已确认真实生效（无需改）**：内容过滤（`Repository` 已按 `blockedWords` 过滤结果）、投屏/画中画/外部播放器/多音轨/分辨率（此前版本已落地）。
+- **v114（系统对照上游补齐 6 类功能，最终 commit `1e1df2a` / run `48916278843` success）**：用户要求"看看上游还有啥遗漏的，全部补上"。上游最新提交仍是 12-11 两条（SurfaceView/游客直链），v112 已跟进、无新增；本次补的是**上游功能清单里有、本地缺或空实现**的项。APK `MisaTV-Compose-v114.apk` 23,978,110 bytes，MD5 `0d6de44cb15495c8cc7831ea4abea205`，dex 校验含 SyncplayClient/MISAPARTY1/AdViewFilter/PartyPage/用外部播放器打开/resolutionLabel。用户选了三组范围（低风险一组 + 一起看 + 外部播放器）：
   - **① 顶栏分辨率（对齐上游 `a980120`）**：`DetailsOverlay.resolution` 原硬编码传 `""`，接上 `player.videoSize` → `"W×H"`，200ms 轮询仅尺寸变化时更新。
   - **② 多音轨**：播放设置面板从 `player.currentTracks.groups` 过滤 AUDIO 轨，用 `TrackSelectionOverride` + `MediaTrackGroup.id` 切换（>1 条才显示）。
   - **③ 长按临时倍速（对齐上游 `_startHoldRate`）**：播放器手势加 400ms 长按检测（协程计时器），临时提速到 `max(1.5x, 当前)`，拖动/抬手恢复并吞掉本次单击；复用原未用的 `holdFastForward`。
