@@ -1176,6 +1176,22 @@ fun LogsPage() {
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun AboutPage() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    fun openUrl(url: String) {
+        runCatching {
+            context.startActivity(
+                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+    var contributors by remember {
+        mutableStateOf(com.misatv.compose.data.Contributors.merge(null))
+    }
+    LaunchedEffect(Unit) {
+        val online = com.misatv.compose.data.Contributors.fetch()
+        if (online != null) contributors = com.misatv.compose.data.Contributors.merge(online)
+    }
     SubPage("关于") {
         LazyColumn(Modifier.fillMaxSize()) {
             item { PageTitle("MisaTV Compose", "Kotlin + Jetpack Compose + Media3", showTitle = false) }
@@ -1188,6 +1204,54 @@ fun AboutPage() {
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(20.dp),
                 )
+            }
+            // v133：特别感谢（对齐上游 special_thanks.dart）——贡献者头像墙 + AI 协作者。
+            item {
+                Text(
+                    "特别感谢 · 贡献者",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 6.dp),
+                )
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    contributors.forEach { c ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.clickable { openUrl(c.profileUrl) },
+                        ) {
+                            AsyncImage(
+                                model = c.avatarUrl,
+                                contentDescription = c.login,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(52.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(c.login, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            item {
+                Text(
+                    "AI 协作者",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 6.dp),
+                )
+            }
+            items(com.misatv.compose.data.Contributors.aiPartners) { (name, url) ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { openUrl(url) }
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Text(url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(0.6f))
+                }
             }
         }
     }

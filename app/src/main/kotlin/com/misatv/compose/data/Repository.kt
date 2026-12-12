@@ -531,7 +531,16 @@ class Repository private constructor(context: Context) {
                     }
                     val text = Net.getFast(source.url.trim(), headers)
                         val label = source.name.ifBlank { "线路${index + 1}" }
-                        val parsed = parseLiveList(text, label)
+                        // v133：对齐上游 live_parser.dart。订阅地址本身是 HLS 媒体清单时按单条流处理，
+                        // 否则用增强解析器（支持 JSON 订阅 / #genre# / 多线路 / 内联头 / catchup-replace）。
+                        // 默认 UA/Referer 用订阅自带的 UA（若有）补到未声明的频道。
+                        val defaultUa = source.ua.trim()
+                        val parsed = if (LiveParser.isDirectPlaylist(text)) {
+                            LiveParser.directStream(label, source.url.trim(), label)
+                        } else {
+                            LiveParser.parse(text, label, defaultUa, "")
+                                .ifEmpty { parseLiveList(text, label) }
+                        }
                         RuntimeLog.log("Live", "直播源加载成功 name=$label count=${parsed.size}")
                         parsed
                     }.onFailure {

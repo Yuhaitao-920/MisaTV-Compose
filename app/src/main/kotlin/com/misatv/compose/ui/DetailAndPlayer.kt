@@ -1852,6 +1852,14 @@ fun LivePlayerPage(vm: AppViewModel) {
     fun liveHeaders(url: String): Map<String, String> = com.misatv.compose.data.LiveUa.headers(
         url, vm.repo.prefs.liveUaGlobal, vm.repo.prefs.liveUaRulesJson
     )
+    // v133：合并频道自带的 ua/referer/header（来自 JSON 订阅 / M3U 内联头），频道自身优先。
+    fun liveHeaders(ch: com.misatv.compose.data.LiveChannel): Map<String, String> {
+        val m = liveHeaders(ch.url).toMutableMap()
+        if (ch.ua.isNotBlank()) m["User-Agent"] = ch.ua
+        if (ch.referer.isNotBlank()) m["Referer"] = ch.referer
+        m.putAll(ch.header)
+        return m
+    }
     var controls by remember { mutableStateOf(true) }
     // 音量完全跟随系统媒体音量。
     var volume by remember { mutableFloatStateOf(systemVolumeRatio(context)) }
@@ -1979,7 +1987,7 @@ fun LivePlayerPage(vm: AppViewModel) {
         if (channel != null) {
             playError = null
             com.misatv.compose.RuntimeLog.log("Live", "播放频道 name=${channel.name} url=${channel.url.take(160)}")
-            PlayerHub.playLive(context, channel.url, channel.name, "直播", extraHeaders = liveHeaders(channel.url))
+            PlayerHub.playLive(context, channel.url, channel.name, "直播", extraHeaders = liveHeaders(channel))
         }
     }
     LaunchedEffect(controls) {
@@ -2136,7 +2144,7 @@ fun LivePlayerPage(vm: AppViewModel) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TextButton(onClick = {
                             playError = null
-                            channel?.let { ch -> liveScope.launch { PlayerHub.playLive(context, ch.url, ch.name, "直播", extraHeaders = liveHeaders(ch.url)) } }
+                            channel?.let { ch -> liveScope.launch { PlayerHub.playLive(context, ch.url, ch.name, "直播", extraHeaders = liveHeaders(ch)) } }
                         }) { Text("重试", color = Color.White) }
                         TextButton(onClick = { actions.back() }) { Text("返回", color = Color.White) }
                     }

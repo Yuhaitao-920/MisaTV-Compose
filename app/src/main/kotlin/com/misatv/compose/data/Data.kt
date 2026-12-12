@@ -145,6 +145,13 @@ data class LiveChannel(
     val catchupType: String = "",
     val catchupSource: String = "",
     val catchupDays: String = "",
+    /** v133 直播解析增强（对齐上游 live_parser.dart）：逐频道 UA/Referer/请求头、tvg 扩展、catchup-replace。 */
+    val ua: String = "",
+    val referer: String = "",
+    val header: Map<String, String> = emptyMap(),
+    val tvgName: String = "",
+    val tvgChno: String = "",
+    val catchupReplace: String = "",
 ) {
     /** 是否声明了回看能力（上游：catchup-type 或 catchup-source 非空）。 */
     val canCatchup: Boolean get() = catchupType.isNotBlank() || catchupSource.isNotBlank()
