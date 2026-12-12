@@ -1013,7 +1013,8 @@ class Repository private constructor(context: Context) {
     suspend fun playUrl(vod: Vod, episode: Episode): PlayOutcome = withContext(Dispatchers.IO) {
         if (episode.url.startsWith("http")) {
             com.misatv.compose.RuntimeLog.log("Play", "剧集为直链，跳过 Spider: ${episode.url.take(160)}")
-            return@withContext PlayOutcome(url = episode.url)
+            // 直链自带请求头（推送分享链接 / 游客直链）要透传给播放器，否则 CDN 403。
+            return@withContext PlayOutcome(url = episode.url, headers = episode.headers)
         }
         val site = _sites.value.firstOrNull { it.key == vod.siteKey } ?: run {
             com.misatv.compose.RuntimeLog.warn("Play", "播放失败：找不到站点 siteKey=${vod.siteKey}")

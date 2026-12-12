@@ -122,6 +122,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun addSearchHistory(keyword: String) {
         val k = keyword.trim()
         if (k.isEmpty()) return
+        // 无痕模式：不写入搜索历史。
+        if (repo.prefs.incognito) return
         searchHistory = (listOf(k) + searchHistory.filter { it != k }).distinct().take(12)
         repo.prefs.searchHistoryJson = kotlinx.serialization.json.Json.encodeToString(searchHistory)
     }
@@ -582,6 +584,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun saveProgress(vod: Vod, episode: Int, position: Long, duration: Long) {
+        // 无痕模式：不写入观看历史与断点进度（对齐上游 incognito）。
+        if (repo.prefs.incognito) {
+            com.misatv.compose.RuntimeLog.log("Incognito", "无痕模式：跳过写入观看历史 ${vod.name}")
+            return
+        }
         repo.addHistory(HistoryItem(vod, episode, position, duration))
     }
 

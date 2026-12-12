@@ -58,7 +58,13 @@ data class SiteConfig(
 }
 
 @Serializable
-data class Episode(val name: String, val url: String, val flag: String = "")
+data class Episode(
+    val name: String,
+    val url: String,
+    val flag: String = "",
+    /** 直链自带的请求头（推送分享链接 / 游客直链用），带默认值兼容旧缓存。 */
+    val headers: Map<String, String> = emptyMap(),
+)
 
 @Serializable
 data class Vod(
@@ -488,6 +494,31 @@ class Prefs(context: Context) {
     var blockedWords: String
         get() = sp.getString("blocked_words", "").orEmpty()
         set(value) = sp.edit().putString("blocked_words", value).apply()
+
+    /** 无痕模式：开启后播放不写入观看历史与断点进度（对齐上游 incognito）。 */
+    var incognito: Boolean
+        get() = sp.getBoolean("incognito", false)
+        set(value) = sp.edit().putBoolean("incognito", value).apply()
+
+    /** 老板键组合（对齐上游 boss key）：保存用户所选组合键文案。 */
+    var bossKey: String
+        get() = sp.getString("boss_key", "未设置").orEmpty().ifBlank { "未设置" }
+        set(value) = sp.edit().putString("boss_key", value).apply()
+
+    /** 接收设备流转开关（对齐上游 flow receiver）。 */
+    var flowReceive: Boolean
+        get() = sp.getBoolean("flow_receive", false)
+        set(value) = sp.edit().putBoolean("flow_receive", value).apply()
+
+    /** JS 蜘蛛并行开关（对齐上游功能页性能卡）。 */
+    var jsParallel: Boolean
+        get() = sp.getBoolean("js_parallel", true)
+        set(value) = sp.edit().putBoolean("js_parallel", value).apply()
+
+    /** 常驻宿主/保温开关（对齐上游功能页性能卡；Android 端加固壳解包后保持进程）。 */
+    var keepHosts: Boolean
+        get() = sp.getBoolean("keep_hosts", false)
+        set(value) = sp.edit().putBoolean("keep_hosts", value).apply()
 
     var playerSpeed: Float
         get() = sp.getFloat("player_speed", 1f)

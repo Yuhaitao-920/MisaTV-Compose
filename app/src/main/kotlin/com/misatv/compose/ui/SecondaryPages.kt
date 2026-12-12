@@ -2152,3 +2152,96 @@ fun FavoritesPage(vm: AppViewModel) {
     }
 }
 
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 推送网盘分享链接（对齐上游 12-08 drive_share_push.dart）：
+// 粘贴夸克 / UC 分享文本，用游客解析直链直接起播，无需先转存 / 刷新订阅。
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+fun SharePushPage(vm: AppViewModel) {
+    val actions = LocalAppActions.current
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+
+    fun submit() {
+        val raw = text.trim()
+        if (raw.isBlank()) {
+            message = "请先粘贴夸克 / UC 的分享链接或口令"
+            return
+        }
+        busy = true
+        message = "正在解析分享链接…"
+        scope.launch {
+            val link = com.misatv.compose.spider.DriveGuest.resolveGuest(
+                id = raw,
+                flag = "分享直链",
+                episodeName = "推送播放",
+                enabled = true, // 用户主动推送，始终尝试游客解析，忽略功能页默认开关
+            )
+            busy = false
+            if (link == null || !link.ok || link.url.isBlank()) {
+                message = "解析失败：${link?.reason ?: "未识别的分享链接"}。请确认链接是夸克 / UC 分享且未过期。"
+                return@launch
+            }
+            com.misatv.compose.RuntimeLog.log("SharePush", "解析成功 url=${link.url.take(120)} headers=${link.headers.keys}")
+            // 构造一个临时条目直接起播；url 为 http 直链，Repository.playUrl 会跳过 Spider；
+            // headers 透传（Episode.headers），避免游客 UA / Referer 丢失导致 403。
+            val title = "推送分享 · ${link.url.substringAfterLast('/', "视频").take(24)}"
+            val episode = com.misatv.compose.data.Episode(
+                name = "推送播放",
+                url = link.url,
+                flag = "分享直链",
+                headers = link.headers,
+            )
+            val vod = com.misatv.compose.data.Vod(
+                id = "sharepush-${System.currentTimeMillis()}",
+                name = title,
+                episodes = listOf(episode),
+                siteKey = "",
+            )
+            message = "解析成功，正在起播…"
+            actions.openPlayer(vod, episode)
+        }
+    }
+
+    SubPage("推送分享链接") {
+        LazyColumn(Modifier.fillMaxSize()) {
+            item { PageTitle("推送分享链接", "粘贴夸克 / UC 网盘分享，直接解析并播放", showTitle = false) }
+            item {
+                InfoLine("支持夸克 / UC 的分享链接与口令；全程游客态只读分享，不转存、不写入网盘。解析出的直链交给内置播放器播放。")
+            }
+            item {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("分享链接 / 口令") },
+                    placeholder = { Text("https://pan.quark.cn/s/xxxx  或  夸克口令") },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    minLines = 4,
+                    maxLines = 8,
+                    enabled = !busy,
+                )
+            }
+            item {
+                Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = { submit() }, enabled = !busy) {
+                        if (busy) {
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("解析中…")
+                        } else {
+                            Icon(Icons.Filled.Link, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("解析并播放")
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    TextButton(onClick = { text = ""; message = "" }, enabled = !busy) { Text("清空") }
+                }
+            }
+            if (message.isNotBlank()) item { InfoLine(message) }
+        }
+    }
+}

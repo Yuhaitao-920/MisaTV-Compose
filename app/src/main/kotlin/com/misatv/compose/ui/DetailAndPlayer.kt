@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -363,7 +365,10 @@ private fun SeekHud(visible: Boolean, timeMs: Long, deltaMs: Long) {
     }
 }
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
+)
 @Composable
 fun PlayerPage(vm: AppViewModel) {
     val actions = LocalAppActions.current
@@ -389,6 +394,10 @@ fun PlayerPage(vm: AppViewModel) {
     var showDanmakuSettings by remember { mutableStateOf(false) }
     var showSubtitlePanel by remember { mutableStateOf(false) }
     var showSkipDialog by remember { mutableStateOf(false) }
+    var showSleepDialog by remember { mutableStateOf(false) }
+    // 睡眠定时：全局单例状态，collect 到本页用于顶栏徽标与到点暂停。对齐上游 sleep_timer。
+    val sleepState by com.misatv.compose.player.SleepTimer.state.collectAsState()
+    var sleepBadge by remember { mutableStateOf(com.misatv.compose.player.SleepTimer.badge()) }
     var skipIntro by remember { mutableIntStateOf(vm.repo.prefs.skipIntroSec) }
     var skipOutro by remember { mutableIntStateOf(vm.repo.prefs.skipOutroSec) }
     var detailsVisible by remember { mutableStateOf(vm.repo.prefs.playerFit >= 0 && vm.repo.prefs.danmakuEnabled) }
@@ -536,6 +545,22 @@ fun PlayerPage(vm: AppViewModel) {
             duration = if (player.duration == C.TIME_UNSET) 0L else player.duration
             buffered = player.bufferedPosition.coerceAtLeast(0)
             buffering = player.playbackState == Player.STATE_BUFFERING
+            // 睡眠定时（对齐上游 sleep_timer）：固定时长到点自动暂停；播完本集在 ENDED 暂停并关闭定时。
+            val st = com.misatv.compose.player.SleepTimer.state.value
+            if (st.mode == com.misatv.compose.player.SleepTimer.Mode.DURATION &&
+                com.misatv.compose.player.SleepTimer.isDue()
+            ) {
+                player.pause()
+                com.misatv.compose.player.SleepTimer.cancel()
+                android.widget.Toast.makeText(context, "睡眠定时到点，已暂停播放", android.widget.Toast.LENGTH_SHORT).show()
+            } else if (st.mode == com.misatv.compose.player.SleepTimer.Mode.END_OF_VIDEO &&
+                player.playbackState == Player.STATE_ENDED
+            ) {
+                player.pause()
+                com.misatv.compose.player.SleepTimer.cancel()
+            }
+            val nb = com.misatv.compose.player.SleepTimer.badge()
+            if (nb != sleepBadge) sleepBadge = nb
             // 跟随系统音量：硬件音量键改动也同步到 HUD。
             volume = systemVolumeRatio(context)
             player.volume = 1f
@@ -874,6 +899,18 @@ fun PlayerPage(vm: AppViewModel) {
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    // 睡眠定时徽标（对齐上游 sleepTimerBadge）：点它打开定时面板。
+                    if (sleepBadge.isNotBlank()) {
+                        androidx.compose.material3.AssistChip(
+                            onClick = { showSleepDialog = true },
+                            label = { Text(sleepBadge, fontSize = 11.sp) },
+                            colors = androidx.compose.material3.AssistChipDefaults.assistChipColors(
+                                containerColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.16f),
+                                labelColor = androidx.compose.ui.graphics.Color.White,
+                            ),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
                     IconButton(onClick = { showEpisodes = true }) {
                         Icon(Icons.AutoMirrored.Filled.List, "播放列表", tint = Color.White)
                     }
@@ -1126,6 +1163,17 @@ fun PlayerPage(vm: AppViewModel) {
                         Spacer(Modifier.height(12.dp))
                         Text("音量 ${(volume * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
                         Slider(value = volume, onValueChange = { changeVolume(it) })
+                        // 睡眠定时（对齐上游 sleep_timer_sheet）：固定时长到点暂停，或播完本集暂停。
+                        Spacer(Modifier.height(12.dp))
+                        Text("睡眠定时", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if (sleepState.active) "当前：${com.misatv.compose.player.SleepTimer.badge()}" else "到点自动暂停播放，适合躺着看片时使用。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(0.7f),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        androidx.compose.material3.Button(onClick = { showSettings = false; showSleepDialog = true }) {
+                            Text(if (sleepState.active) "修改 / 关闭定时" else "设置定时")
+                        }
                         // 对齐上游外部播放器：把解析后的直链交给系统里已安装的播放器（VLC/mpv/MX 等）。
                         Spacer(Modifier.height(12.dp))
                         Text("外部播放器", style = MaterialTheme.typography.titleSmall)
@@ -1154,6 +1202,62 @@ fun PlayerPage(vm: AppViewModel) {
             )
         }
 
+        // ── 睡眠定时面板（对齐上游 sleep_timer_sheet.dart） ──
+        if (showSleepDialog) {
+            AlertDialog(
+                onDismissRequest = { showSleepDialog = false },
+                title = { Text("睡眠定时") },
+                text = {
+                    Column {
+                        Text(
+                            if (sleepState.active) "当前：${com.misatv.compose.player.SleepTimer.badge()}，到点自动暂停。"
+                            else "到点自动暂停播放，适合躺着看片时使用。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(0.76f),
+                        )
+                        if (sleepState.active) {
+                            TextButton(onClick = {
+                                com.misatv.compose.player.SleepTimer.cancel()
+                                showSleepDialog = false
+                            }) { Text("关闭定时") }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text("定时时长", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            com.misatv.compose.player.SleepTimer.presets.forEach { m ->
+                                FilterChip(
+                                    selected = sleepState.mode == com.misatv.compose.player.SleepTimer.Mode.DURATION && sleepState.minutes == m,
+                                    onClick = {
+                                        com.misatv.compose.player.SleepTimer.startDuration(m)
+                                        showSleepDialog = false
+                                    },
+                                    label = { Text(com.misatv.compose.player.SleepTimer.presetLabel(m)) },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(18.dp))
+                        Text("或者", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.height(8.dp))
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = {
+                                com.misatv.compose.player.SleepTimer.startEndOfVideo()
+                                showSleepDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Default.Movie, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("播完当前视频后暂停（不连播）")
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text("会跳过自动连播，等你自己决定看下一集。", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(0.55f))
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showSleepDialog = false }) { Text("完成") } },
+            )
+        }
 
         // ── 跳过片头片尾 ──
         if (showSkipDialog) {

@@ -2,6 +2,7 @@ package com.misatv.compose.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
@@ -243,6 +244,7 @@ private val posterGradients = listOf(
  * 圆角16 封面 + 顶部到底部透明→黑渐变(stops 0.55→1) + 左上年份徽标 +
  * 右上自定义徽标/来源 + 底部评分文字 + 卡片下方两行标题。
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun PosterCard(
     vod: Vod,
@@ -353,12 +355,17 @@ fun PosterCard(
             }
         }
         Spacer(Modifier.height(8.dp))
+        // 对齐上游 hover_marquee_text：单行标题，鼠标悬停且被截断时跑马灯滚动；移动端无悬停保持静态省略。
         Text(
             vod.name,
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = if (hover) Modifier.basicMarquee(
+                iterations = Int.MAX_VALUE,
+                velocity = 48.dp,
+            ) else Modifier,
         )
     }
 }

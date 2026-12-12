@@ -53,11 +53,12 @@ fun FeaturesPage() {
     val actions = LocalAppActions.current
     val vm = actions.vm
     val prefs = vm.repo.prefs
-    var incognito by remember { mutableStateOf(false) }
-    var flowReceive by remember { mutableStateOf(false) }
-    var jsWorker by remember { mutableStateOf(prefs.remoteSpider) }
-    var keepHosts by remember { mutableStateOf(prefs.danmakuEnabled) }
-    var bossKey by remember { mutableStateOf("未设置") }
+    // 对齐上游：这些开关持久化到 prefs，重启后保持（此前均为只存内存的空壳开关）。
+    var incognito by remember { mutableStateOf(prefs.incognito) }
+    var flowReceive by remember { mutableStateOf(prefs.flowReceive) }
+    var jsWorker by remember { mutableStateOf(prefs.jsParallel) }
+    var keepHosts by remember { mutableStateOf(prefs.keepHosts) }
+    var bossKey by remember { mutableStateOf(prefs.bossKey) }
     var showBossKeyDialog by remember { mutableStateOf(false) }
     var driveGuest by remember { mutableStateOf(prefs.driveGuestLinks) }
 
@@ -79,7 +80,9 @@ fun FeaturesPage() {
         item { Spacer(Modifier.height(16.dp)) }
         item {
             FeatureCard(title = "接收设备流转", icon = Icons.Default.CastConnected, trailing = if (flowReceive) "已开启" else "已关闭") {
-                FeatureToggleRow("接收流转", "接收其他设备推送过来的播放任务并直接播放", flowReceive) { flowReceive = it }
+                FeatureToggleRow("接收流转", "接收其他设备推送过来的播放任务并直接播放", flowReceive) {
+                    flowReceive = it; prefs.flowReceive = it
+                }
             }
         }
         item { Spacer(Modifier.height(16.dp)) }
@@ -93,7 +96,13 @@ fun FeaturesPage() {
         item { Spacer(Modifier.height(16.dp)) }
         item {
             FeatureCard(title = "无痕模式", icon = Icons.Default.VisibilityOff, trailing = if (incognito) "已开启" else "已关闭") {
-                FeatureSwitchRow("无痕模式", "所有播放都不写入观看历史、不保存断点进度", incognito) { incognito = it }
+                FeatureSwitchRow("无痕模式", "所有播放都不写入观看历史、不保存断点进度，也不记录搜索历史", incognito) {
+                    incognito = it; prefs.incognito = it
+                }
+                if (incognito) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("已开启：本次观看不会留下历史与断点", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                }
             }
         }
         item { Spacer(Modifier.height(16.dp)) }
@@ -105,9 +114,13 @@ fun FeaturesPage() {
         item { Spacer(Modifier.height(16.dp)) }
         item {
             FeatureCard(title = "性能", icon = Icons.Default.Speed, trailing = if (jsWorker || keepHosts) "已开启" else "默认") {
-                FeatureSwitchRow("JS 蜘蛛并行", "允许多个蜘蛛任务并发，加快多源搜索速度", jsWorker) { jsWorker = it }
+                FeatureSwitchRow("JS 蜘蛛并行", "允许多个蜘蛛任务并发，加快多源搜索速度", jsWorker) {
+                    jsWorker = it; prefs.jsParallel = it
+                }
                 Spacer(Modifier.height(10.dp))
-                FeatureSwitchRow("常驻 JVM 保温", "加固壳解包后保持宿主进程，减少重复加载", keepHosts) { keepHosts = it }
+                FeatureSwitchRow("常驻 JVM 保温", "加固壳解包后保持宿主进程，减少重复加载", keepHosts) {
+                    keepHosts = it; prefs.keepHosts = it
+                }
             }
         }
         item { Spacer(Modifier.height(16.dp)) }
@@ -126,6 +139,8 @@ fun FeaturesPage() {
         item { Spacer(Modifier.height(16.dp)) }
         item {
             FeatureCard(title = "网盘与同步", icon = Icons.Default.Cloud, trailing = "") {
+                FeatureClickRow("推送分享链接", "粘贴夸克 / UC 分享，游客解析直链直接播放，无需转存") { actions.go("sharePush") }
+                Spacer(Modifier.height(10.dp))
                 FeatureClickRow("网盘扫码登录", "支持主流网盘的扫码 / Cookie 登录") { actions.go("driveLogin") }
                 Spacer(Modifier.height(10.dp))
                 FeatureClickRow("数据同步", "在多台设备间同步订阅、收藏与历史") { actions.go("sync") }
@@ -152,7 +167,12 @@ fun FeaturesPage() {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showBossKeyDialog = false }) { Text("确定") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    prefs.bossKey = bossKey
+                    showBossKeyDialog = false
+                }) { Text("确定") }
+            },
         )
     }
 }
