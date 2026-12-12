@@ -1,6 +1,9 @@
 package com.misatv.compose
 
 import android.Manifest
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -8,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.misatv.compose.ui.AppRoot
 
 class MainActivity : ComponentActivity() {
@@ -23,5 +27,29 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
         }
         setContent { AppRoot() }
+    }
+
+    companion object {
+        /**
+         * 把当前最新日志文件经 FileProvider 拉起系统分享面板（对齐上游 MainActivity.shareLogFile）。
+         * 日志先拷到 cacheDir/share 再分享，不暴露真实存储路径；返回是否成功拉起。
+         */
+        fun shareLogFile(context: Context): Boolean {
+            val file = RuntimeLog.shareLatestLog(context) ?: return false
+            return try {
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "MisaTV 运行日志 ${file.name}")
+                    clipData = ClipData.newRawUri("log", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, "发送运行日志").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
     }
 }

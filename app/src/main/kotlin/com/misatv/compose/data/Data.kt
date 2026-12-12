@@ -214,7 +214,8 @@ object VodParser {
         // v101 对齐上游 movie_parser.parseClasses：class 既可能是数组，也可能是对象（map）。
         // 加固壳站点（如花卷 csp_AiNewHuaJuanGuard）实测返回对象形式 {"1":"电视剧","2":"电影"}，
         // 旧逻辑只认 jsonArray → 分类为空 → 首页只剩硬编码的"推荐"，没有分类条。
-        val cats = parseCategories(root["class"])
+        // v113（对齐上游 2fe9435）：嗷呜系蜘蛛用复数键 classes，标准键是 class，两者都认。
+        val cats = parseCategories(root["class"] ?: root["classes"])
         val filters = root["filters"]?.jsonObject?.entries?.mapNotNull { (key, value) ->
             val group = value as? JsonObject ?: return@mapNotNull null
             val name = group["key"].str(key)

@@ -88,4 +88,9 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    // 嗷呜系加固壳（*Amns）扫码登录自生成/解析二维码，引用 com.google.zxing 的
+    // BarcodeFormat / EncodeHintType / MultiFormatWriter / RGBLuminanceSource 等类。
+    // 宿主不带此库时点「扫码登录」直接 NoClassDefFoundError。只引 core（不需要
+    // android-embedded，自带的扫描界面壳不用）。对齐上游 909a1cd。
+    implementation("com.google.zxing:core:3.5.3")
 }

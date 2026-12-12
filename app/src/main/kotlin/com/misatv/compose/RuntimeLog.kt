@@ -176,6 +176,35 @@ object RuntimeLog {
         }
     }
 
+    /**
+     * 供系统分享的最新日志文件：优先当前在写的（今天），否则按修改时间取最新。
+     * 先 flush 一次确保落盘，再复制到 cacheDir/share/ 后返回——日志实际落点在不同
+     * 设备可能是 filesDir 或外部 files，走 cache 复制不暴露真实路径给接收方。
+     * 对齐上游 app_log_io._latestLogFile + 设置页「发送最新日志」。失败返回 null。
+     */
+    fun shareLatestLog(context: Context): File? = synchronized(lock) {
+        try {
+            val d = dir ?: return@synchronized null
+            // flush：确保当前日志缓冲区落盘（appendText 已即时写，这里再补一行标记）。
+            log("RuntimeLog", "===== 分享最新日志 =====")
+            val today = File(d, "log-${dayFormat.format(java.util.Date())}.txt")
+            val latest = if (today.exists() && today.length() > 0) {
+                today
+            } else {
+                d.listFiles()
+                    ?.filter { it.name.startsWith("log-") && it.name.endsWith(".txt") }
+                    ?.maxByOrNull { it.lastModified() }
+            } ?: return@synchronized null
+            val outDir = File(context.applicationContext.cacheDir, "share")
+            if (!outDir.exists()) outDir.mkdirs()
+            val out = File(outDir, "MisaTV-${latest.name}")
+            latest.copyTo(out, overwrite = true)
+            out
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     /** 不加 maxBytes 截断的完整日志文本（供导出/复制），调用方需持 lock。 */
     private fun readAllTextLocked(): String {
         val d = dir ?: return ""

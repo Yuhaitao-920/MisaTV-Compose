@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cloud
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAddCheck
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sync
@@ -67,6 +69,7 @@ import kotlinx.coroutines.launch
 /** 设置页：1:1 对应上游 settings_page.dart 三分页结构。 */
 @Composable
 fun SettingsPage(vm: AppViewModel) {
+    val context = LocalContext.current
     val actions = LocalAppActions.current
     val prefs = vm.repo.prefs
     val spider by vm.repo.spiderState.collectAsState()
@@ -258,6 +261,14 @@ fun SettingsPage(vm: AppViewModel) {
                     SectionHead(Icons.Default.Info, "关于")
                     SettingItem(Icons.Default.Info, "关于与免责声明", "版本信息与免责条款") { actions.go("about") }
                     SettingItem(Icons.Default.Settings, "运行日志", "查看应用运行日志") { actions.go("logs") }
+                    SettingItem(Icons.Default.Share, "发送最新日志", "拉起系统分享，把当天日志发给任意应用") {
+                        val ok = com.misatv.compose.MainActivity.shareLogFile(context)
+                        android.widget.Toast.makeText(
+                            context,
+                            if (ok) "已拉起分享面板" else "没有可分享的日志",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
                 }
             }
         }
