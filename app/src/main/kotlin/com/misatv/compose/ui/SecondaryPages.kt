@@ -2280,7 +2280,7 @@ fun ProfilesPage(vm: AppViewModel) {
                             Text(p.name, style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
                             val cnt = runCatching {
-                                com.misatv.compose.data.AppJson.parseToJsonElement(p.sitesJson).jsonArray.size
+                                org.json.JSONArray(p.sitesJson).length()
                             }.getOrDefault(0)
                             Text("${cnt} 个站点${if (active) " · 使用中" else ""}",
                                 style = MaterialTheme.typography.bodySmall,

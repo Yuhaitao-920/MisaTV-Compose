@@ -593,10 +593,11 @@ fun PlayerPage(vm: AppViewModel) {
             if (vf != null) {
                 val fps = if (vf.frameRate > 0) "${"%.0f".format(vf.frameRate)}fps" else ""
                 val codec = vf.codecs?.substringBefore(".")?.uppercase().orEmpty()
+                val mime = vf.sampleMimeType.orEmpty()
                 val fmt = when {
-                    vf.mimeType?.contains("mp4", true) == true -> "MP4"
-                    vf.mimeType?.contains("webm", true) == true -> "WebM"
-                    vf.mimeType?.contains("mpeg2ts", true) == true -> "TS"
+                    mime.contains("mp4", true) -> "MP4"
+                    mime.contains("webm", true) -> "WebM"
+                    mime.contains("mpeg2ts", true) || mime.contains("ts", true) -> "TS"
                     else -> ""
                 }
                 if (fps != statFps) statFps = fps
