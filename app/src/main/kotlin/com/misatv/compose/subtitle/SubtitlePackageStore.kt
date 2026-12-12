@@ -3,6 +3,8 @@ package com.misatv.compose.subtitle
 import android.content.Context
 import com.misatv.compose.RuntimeLog
 import com.misatv.compose.data.AppJson
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.Serializable
 import java.io.File
 
