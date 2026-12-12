@@ -637,6 +637,12 @@ fun PlayerPage(vm: AppViewModel) {
                 vm.autoLoginJumpKey = jumpKey
                 actions.go("driveLogin")
             }
+        } else if (outcome.externalLink.isNotBlank()) {
+            // v126②：磁力/电驴链接——解析出的 infoHash 已在 outcome.message，
+            // 保存为外链供「外部播放器」按钮接力，并给出明确提示。
+            error = outcome.message.ifBlank { "该线路是磁力链接，请用外部 BT 播放器打开" }
+            com.misatv.compose.RuntimeLog.log("Play", "外链线路: ${outcome.externalLink.take(120)}")
+            android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_LONG).show()
         } else {
             // v122 自动换线（对齐上游 auto_line_switch）：解析失败且非「需登录」时，
             // 按集名归一定位同一集，依次尝试其它线路；已尝试的「线路|集签名」不重复，

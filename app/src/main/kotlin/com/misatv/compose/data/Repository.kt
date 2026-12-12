@@ -299,6 +299,19 @@ class Repository private constructor(context: Context) {
         prefs.customSubtitleApis = b.customSubtitleApis
         prefs.skipSegmentsJson = b.skipSegmentsJson.ifBlank { "{}" }
         prefs.historyLimit = b.historyLimit
+        // v126④：订阅「链接→自定义名」LWW 合并（对齐上游 profile_name_sync.dart），
+        // 不导入订阅内容，只按时间戳大的赢，落回 prefs 保持两端收敛。
+        runCatching {
+            val localNames = ProfileNameSync.decode(prefs.profileNamesJson)
+            val incomingNames = ProfileNameSync.decode(b.profileNamesJson)
+            val (mergedNames, changed) = ProfileNameSync.mergeLocal(localNames, incomingNames)
+            if (changed > 0 || b.profileNamesJson.isNotBlank()) {
+                prefs.profileNamesJson = ProfileNameSync.encode(mergedNames)
+            }
+            if (changed > 0) {
+                RuntimeLog.log("Backup", "订阅名 LWW 合并：采纳 $changed 条")
+            }
+        }
         // 刷新内存态
         val sites = runCatching {
             AppJson.parseToJsonElement(b.sitesJson).jsonArray.map { parseSite(it.jsonObject) }
@@ -325,6 +338,27 @@ class Repository private constructor(context: Context) {
             }
         }.getOrDefault(emptyList())
         RuntimeLog.log("Backup", "备份已导入：站点 ${sites.size} / 收藏 ${_favorites.value.size} / 历史 ${_history.value.size}")
+    }
+
+    /** v126④：给订阅链接设置自定义名（LWW 写入时间戳），供跨端同步。 */
+    fun setSubscriptionName(url: String, name: String) {
+        val key = ProfileNameSync.normalizeProfileUrlKey(url)
+        if (key.isEmpty()) return
+        val records = ProfileNameSync.decode(prefs.profileNamesJson).toMutableMap()
+        val now = System.currentTimeMillis()
+        val cur = records[key]
+        // 名字没变则不刷新时间戳，避免无意义地压过远端。
+        if (cur?.name == name.trim()) return
+        records[key] = ProfileNameSync.NameRecord(key, name.trim(), maxOf(now, (cur?.updatedAt ?: 0L) + 1))
+        prefs.profileNamesJson = ProfileNameSync.encode(records)
+        RuntimeLog.log("Backup", "订阅名已设置: ${name.trim()} (${key.take(60)})")
+    }
+
+    /** v126④：读取订阅链接的自定义名（空表示未命名）。 */
+    fun subscriptionName(url: String): String {
+        val key = ProfileNameSync.normalizeProfileUrlKey(url)
+        if (key.isEmpty()) return ""
+        return ProfileNameSync.decode(prefs.profileNamesJson)[key]?.name.orEmpty()
     }
 
     /**
@@ -1311,6 +1345,8 @@ class Repository private constructor(context: Context) {
         val parse: Int = 0,
         /** 磁力/电驴链接，交给上层 BT 引擎。 */
         val externalLink: String = "",
+        // v126②：磁力解析结果（对齐上游 magnet.dart），供外部播放器接力/展示。
+        val magnetInfo: MagnetInfo? = null,
     )
 
     /** 线路名/错误文案 -> 网盘 provider（对齐上游 driveHintFromMessage）。 */
@@ -1378,20 +1414,38 @@ class Repository private constructor(context: Context) {
             )
             // 只有可直接播放（parse==0 且非外链）才送给播放器；parse!=0 交给下面的诊断分支提示换线路。
             if (normalized.canPlayDirectly) {
+                // v126①：云播 HTML 分享页解包 + 图片地址拦截（对齐上游 play_page_unwrap.dart）。
+                // 云播线路返回 /play/<id> 网页时提内嵌 m3u8；图片地址当播放地址时拦下提示换线路。
+                val unwrapped = PlayPageUnwrap.unwrap(normalized)
+                if (unwrapped.message.isNotBlank() && unwrapped.url == normalized.url) {
+                    // 被判定为图片等、需要直接给用户的诊断。
+                    return@withContext PlayOutcome(message = unwrapped.message)
+                }
                 // v123：m3u8 去广告——拉取清单净化，真删了广告段才换成本地清洗后清单。
                 val finalUrl = com.misatv.compose.player.M3u8PurifyBridge.purifyIfNeeded(
-                    appContext(), normalized.url, normalized.headers,
+                    appContext(), unwrapped.url, unwrapped.headers,
                 )
                 return@withContext PlayOutcome(
                     url = finalUrl,
-                    headers = normalized.headers,
-                    message = normalized.message,
+                    headers = unwrapped.headers,
+                    message = unwrapped.message,
                 )
             }
             if (normalized.externalLink.isNotBlank()) {
+                // v126②：磁力链接解析出 infoHash/显示名（对齐上游 magnet.dart），
+                // 供上层外部播放器接力；Android 无内置 BT 引擎，仍以外部接力为准。
+                val link = normalized.externalLink
+                val magnet = if (link.startsWith("magnet:", ignoreCase = true)) parseMagnet(link) else null
+                val msg = if (magnet != null) {
+                    "磁力链接（infoHash ${magnet.infoHash.take(12)}…）请用外部 BT 播放器打开"
+                } else {
+                    normalized.message.ifBlank { "磁力/电驴链接" }
+                }
+                RuntimeLog.log("Play", "磁力链接解析: ${magnet?.infoHash ?: "非 magnet"} name=${magnet?.displayName.orEmpty()}")
                 return@withContext PlayOutcome(
-                    externalLink = normalized.externalLink,
-                    message = normalized.message.ifBlank { "磁力/电驴链接" },
+                    externalLink = link,
+                    message = msg,
+                    magnetInfo = magnet,
                 )
             }
             // v125：parse!=0 网页播放页——调用站点配置的解析接口（parses[]）真正解析。

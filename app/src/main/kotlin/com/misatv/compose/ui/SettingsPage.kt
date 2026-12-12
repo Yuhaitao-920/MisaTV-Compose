@@ -81,6 +81,8 @@ fun SettingsPage(vm: AppViewModel) {
     val scope = rememberCoroutineScope()
     var importing by remember { mutableStateOf(false) }
     var importMessage by remember { mutableStateOf("") }
+    // v126④：订阅备注名（对齐上游 profile_name_sync，链接→名字 LWW 跨端同步）。
+    var subName by remember { mutableStateOf(vm.repo.subscriptionName(url)) }
     val keyboard = LocalSoftwareKeyboardController.current
     var showJarDialog by remember { mutableStateOf(false) }
     var jarInput by remember { mutableStateOf(prefs.spiderArtifact) }
@@ -169,6 +171,20 @@ fun SettingsPage(vm: AppViewModel) {
                             focusedContainerColor = Color.Transparent,
                         ))
                     Spacer(Modifier.height(8.dp))
+                    // v126④：订阅备注名——随备份 LWW 跨端同步（只同步名字，不同步订阅内容）。
+                    OutlinedTextField(value = subName, onValueChange = { subName = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("订阅备注名（跨设备同步）", fontSize = 12.sp) },
+                        placeholder = { Text("给这条订阅起个名字", fontSize = 13.sp) }, shape = RoundedCornerShape(18.dp),
+                        colors = androidx.compose.material3.TextFieldDefaults.colors(
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedContainerColor = Color.Transparent,
+                        ))
+                    TextButton(onClick = {
+                        if (url.isNotBlank()) {
+                            vm.repo.setSubscriptionName(url, subName)
+                            importMessage = "订阅备注名已保存，导出备份即可同步到其它设备"
+                        } else importMessage = "请先填写订阅地址"
+                    }) { Text("保存备注名") }
                     if (importMessage.isNotBlank()) {
                         Text(importMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.height(6.dp))

@@ -46,6 +46,8 @@ object BackupManager {
         val customSubtitleApis: String = "",
         val skipSegmentsJson: String = "{}",
         val historyLimit: Int = 200,
+        // v126④：订阅「链接→自定义名」LWW 映射（对齐上游 profile_name_sync.dart）。
+        val profileNamesJson: String = "[]",
     )
 
     /** 从当前 prefs 收集备份负载。注意 sites 用 activeProfile 的当前站点。 */
@@ -73,6 +75,7 @@ object BackupManager {
         customSubtitleApis = prefs.customSubtitleApis,
         skipSegmentsJson = prefs.skipSegmentsJson,
         historyLimit = prefs.historyLimit,
+        profileNamesJson = prefs.profileNamesJson,
     )
 
     fun toJson(payload: BackupPayload): String = AppJson.encodeToString(BackupPayload.serializer(), payload)

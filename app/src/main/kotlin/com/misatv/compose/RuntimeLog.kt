@@ -55,7 +55,9 @@ object RuntimeLog {
                 val sb = StringBuilder()
                 sb.append(timeFormat.format(java.util.Date(now)))
                     .append(" [").append(level).append("/").append(tag).append("] ")
-                    .append(message).append('\n')
+                    // v126③：日志脱敏（对齐上游 log_redact.dart）——URL query 值打码，
+                    // 防止网盘 token / API Key / Cookie 随导出的运行日志外泄。
+                    .append(LogRedact.redactQueryValues(message)).append('\n')
                 if (throwable != null) {
                     sb.append(errorChain(throwable)).append('\n')
                 }
@@ -72,8 +74,9 @@ object RuntimeLog {
         var cur: Throwable? = t
         var hops = 0
         while (cur != null && hops++ < 8) {
-            val msg = cur.message
-            parts.add(cur.javaClass.name + if (msg.isNullOrEmpty()) "" else ": $msg")
+            // v126③：异常 message 里的完整 URL（如 uri=https://x/?api_key=…）同样打码。
+            val msg = cur.message?.let { LogRedact.redactQueryValues(it.replace('\n', ' ').trim()) }
+            parts.add(cur.javaClass.name + if (msg.isNullOrEmpty()) "" else ": ${LogRedact.shorten(msg, 300)}")
             val stack = cur.stackTrace.firstOrNull()
             if (stack != null) parts.add("    at $stack")
             cur = cur.cause
