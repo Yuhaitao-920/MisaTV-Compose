@@ -26,6 +26,8 @@ class MainActivity : ComponentActivity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
         }
+        // 对齐上游 AdViewFilter：隐藏加固壳/猫源 JAR 注入到 content 的推广 View。
+        AdViewFilter.install(this)
         setContent { AppRoot() }
     }
 

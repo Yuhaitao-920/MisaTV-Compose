@@ -72,8 +72,8 @@ fun FeaturesPage() {
             Spacer(Modifier.height(18.dp))
         }
         item {
-            FeatureCard(title = "一起看", icon = Icons.Default.Groups, trailing = "未组队") {
-                FeatureToggleRow("一起看房间", "输入房间号加入，或创建房间邀请朋友同步观看", false) {}
+            FeatureCard(title = "一起看", icon = Icons.Default.Groups, trailing = if (com.misatv.compose.party.PartyState.active) "已组队" else "未组队") {
+                FeatureClickRow("一起看房间", "加入 Syncplay 房间，与朋友跨网同步播放进度；支持加密邀请码一键加入") { actions.go("party") }
             }
         }
         item { Spacer(Modifier.height(16.dp)) }

@@ -407,6 +407,18 @@ fun PlayerPage(vm: AppViewModel) {
     var seekPreview by remember { mutableLongStateOf(0L) }
     var clock by remember { mutableStateOf("") }
     var holdFastForward by remember { mutableStateOf(false) }
+    var rateBeforeHold by remember { mutableFloatStateOf(1f) }
+    // 对齐上游 a980120：顶栏详情浮层显示当前视频分辨率。优先 VideoPlayerValue.size，
+    // 这里等价用 Media3 的 player.videoSize；未给出有效尺寸时保持空串不显示。
+    // 只在尺寸变化时更新，避免逐帧 setState。
+    var resolutionLabel by remember { mutableStateOf("") }
+    // 对齐上游外部播放器：保存解析后的直链与请求头，供「用外部播放器打开」使用。
+    var resolvedPlayUrl by remember { mutableStateOf("") }
+    var resolvedPlayHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    // 对齐上游多音轨：Media3 暴露的音频轨列表（group id + 轨道名），可在播放设置里切换。
+    data class AudioTrackOption(val groupId: String, val trackIndex: Int, val label: String)
+    var audioTracks by remember { mutableStateOf<List<AudioTrackOption>>(emptyList()) }
+    var selectedAudioTrack by remember { mutableIntStateOf(-1) }
 
     val pip = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
 
@@ -468,6 +480,8 @@ fun PlayerPage(vm: AppViewModel) {
             // 横屏恢复的消费权统一交给 AppRoot 的全局 effect，避免多处抢消费导致登录返回偶发不横屏。
             enterFullscreen(force = true)
             // v112：游客免登录直链带专属请求头（UA / Referer），普通播放 headers 为空会恢复默认。
+            resolvedPlayUrl = outcome.url
+            resolvedPlayHeaders = outcome.headers
             PlayerHub.play(context, outcome.url, current.name, ep.name, headers = outcome.headers)
         } else if (outcome.needLogin.isNotBlank()) {
             val providerName = when (outcome.needLogin) {
@@ -493,8 +507,29 @@ fun PlayerPage(vm: AppViewModel) {
     // v79：网盘登录返回的横屏恢复已统一收敛到 AppRoot 的全局 effect（监听 resumeFullscreenAfterLogin）。
     // 这里不再单独消费标志，避免与全局 effect 抢时序造成偶发不横屏。
 
+    // 一起看（Syncplay）桥接：播放器 ←→ PartyState 进度同步（对齐上游 watch_party + player_page）。
+    DisposableEffect(Unit) {
+        com.misatv.compose.party.PartyState.onRemoteSeek = { ms, pausedRemote, doSeek ->
+            // 收到房主/成员进度：拉齐播放位置与暂停态；自己刚拖动时由 selfSeeking 短暂忽略。
+            if (player.isPlaying == pausedRemote) {
+                if (pausedRemote) player.pause() else player.play()
+            }
+            if (doSeek || kotlin.math.abs(player.currentPosition - ms) > 2000L) {
+                player.seekTo(ms)
+            }
+        }
+        com.misatv.compose.party.PartyState.currentPositionMs = { player.currentPosition }
+        com.misatv.compose.party.PartyState.currentPaused = { !player.isPlaying }
+        onDispose {
+            com.misatv.compose.party.PartyState.onRemoteSeek = null
+            com.misatv.compose.party.PartyState.currentPositionMs = null
+            com.misatv.compose.party.PartyState.currentPaused = null
+        }
+    }
+
     // 播放状态轮询
     LaunchedEffect(Unit) {
+        var lastPartyPublish = 0L
         while (true) {
             playing = player.isPlaying
             position = player.currentPosition.coerceAtLeast(0)
@@ -509,6 +544,43 @@ fun PlayerPage(vm: AppViewModel) {
             if (volumeHudVisible && nowRt - volumeHudAt > 1200) volumeHudVisible = false
             if (brightnessHudVisible && nowRt - brightnessHudAt > 1200) brightnessHudVisible = false
             if (seekHudVisible && nowRt - seekHudAt > 900) seekHudVisible = false
+            // 对齐上游 _syncResolutionLabel：VideoPlayerValue.size → "WxH"，仅尺寸变化时更新。
+            val vs = player.videoSize
+            if (vs.width > 0 && vs.height > 0) {
+                val next = "${vs.width}×${vs.height}"
+                if (next != resolutionLabel) resolutionLabel = next
+            }
+            // 一起看：每秒向房间上报本机的进度/暂停态（含保活），房主首次声明片名。
+            if (com.misatv.compose.party.PartyState.active && nowRt - lastPartyPublish >= 1000L) {
+                lastPartyPublish = nowRt
+                com.misatv.compose.party.PartyState.publish(position, !playing)
+                if (!com.misatv.compose.party.PartyState.fileAnnounced) {
+                    val name = vod?.name?.ifBlank { episode?.name } ?: episode?.name ?: ""
+                    if (name.isNotBlank()) com.misatv.compose.party.PartyState.announceFile(name, duration / 1000.0)
+                }
+            }
+            // 多音轨：从 Media3 的 currentTracks 汇总音频轨（对齐上游多音轨选择）。
+            // 用 group.mediaTrackGroup.id 作稳定标识，切换时构造 TrackSelectionOverride。
+            val tracks = mutableListOf<AudioTrackOption>()
+            for (g in player.currentTracks.groups) {
+                if (g.type != androidx.media3.common.C.TRACK_TYPE_AUDIO) continue
+                for (i in 0 until g.length) {
+                    val f = g.getFormat(i)
+                    val lang = f.language?.takeIf { it.isNotBlank() && it != "und" } ?: "音轨"
+                    val ch = when (f.channelCount) { 2 -> "立体声"; 6 -> "5.1"; 8 -> "7.1"; else -> "" }
+                    val label = listOf(lang, f.label?.takeIf { it.isNotBlank() }, ch, if (f.bitrate > 0) "${f.bitrate / 1000}kbps" else "")
+                        .filter { it.isNotBlank() }.joinToString(" · ")
+                    tracks += AudioTrackOption(g.mediaTrackGroup.id, i, label)
+                }
+            }
+            if (tracks.map { "${it.groupId}:${it.trackIndex}:${it.label}" } != audioTracks.map { "${it.groupId}:${it.trackIndex}:${it.label}" }) {
+                audioTracks = tracks
+                val ov = player.trackSelectionParameters.overrides[androidx.media3.common.C.TRACK_TYPE_AUDIO]
+                val selGid = ov?.mediaTrackGroup?.id
+                val selIdx = ov?.trackIndices?.firstOrNull() ?: 0
+                selectedAudioTrack = tracks.indexOfFirst { it.groupId == selGid && it.trackIndex == selIdx }
+                    .let { if (it < 0) tracks.indexOfFirst { t -> t.trackIndex == 0 } else it }
+            }
             delay(200)
         }
     }
@@ -655,13 +727,35 @@ fun PlayerPage(vm: AppViewModel) {
                     var mode = 0 // 0=未定 1=横向seek 2=纵向(左半屏亮度/右半屏音量)
                     var lastX = down.position.x
                     var lastY = down.position.y
+                    // 对齐上游 _startHoldRate：长按画面 400ms 临时提速到 max(1.5x, 当前倍速)，抬手恢复。
+                    // 用协程计时器，任何移动（mode!=0）或抬手都会取消；触发后本次抬手不再当单击处理。
+                    var holdFired = false
+                    val holdJob = scope.launch {
+                        kotlinx.coroutines.delay(400L)
+                        holdFired = true
+                        holdFastForward = true
+                        rateBeforeHold = speed
+                        val boost = kotlin.math.max(speed, 1.5f)
+                        speed = boost
+                        player.setPlaybackSpeed(boost)
+                    }
+                    fun endHold(): Boolean {
+                        holdJob.cancel()
+                        if (!holdFired) return false
+                        holdFastForward = false
+                        speed = rateBeforeHold
+                        player.setPlaybackSpeed(rateBeforeHold)
+                        return true
+                    }
                     // 实时跟踪手指：拖动过程中即时调音量/快进，并显示 HUD。
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
-                            // 抬手：未进入拖动模式则视为点击（单击显隐控制栏 / 双击全屏）
-                            if (mode == 0) {
+                            // 抬手：先收尾长按倍速；长按触发过则吞掉本次点击，避免又显隐控制栏。
+                            val wasHold = endHold()
+                            // 未进入拖动模式则视为点击（单击显隐控制栏 / 双击全屏）
+                            if (mode == 0 && !wasHold) {
                                 val now = android.os.SystemClock.elapsedRealtime()
                                 if (now - lastTap < 300L) { toggleFullscreen(); lastTap = 0L }
                                 else { lastTap = now; controls = !controls }
@@ -675,6 +769,8 @@ fun PlayerPage(vm: AppViewModel) {
                         if (mode == 0) {
                             if (kotlin.math.abs(totalDx) > 20f && kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy)) mode = 1
                             else if (kotlin.math.abs(totalDy) > 20f) mode = 2
+                            // 确认为拖动：取消长按倍速（长按要求手指基本静止）。
+                            if (mode != 0) endHold()
                         }
                         when (mode) {
                             1 -> {
@@ -926,7 +1022,7 @@ fun PlayerPage(vm: AppViewModel) {
                 episode = if (episodeName.isBlank()) "正片" else episodeName,
                 source = siteName,
                 line = flag,
-                resolution = "",
+                resolution = resolutionLabel,
                 clock = clock,
                 position = position,
                 duration = duration,
@@ -999,9 +1095,50 @@ fun PlayerPage(vm: AppViewModel) {
                                 }, label = { Text("${s}x") })
                             }
                         }
+                        // 对齐上游多音轨：多于一条音频轨时显示选择（Media3 TrackSelectionOverride）。
+                        if (audioTracks.size > 1) {
+                            Spacer(Modifier.height(12.dp))
+                            Text("音轨", style = MaterialTheme.typography.titleSmall)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(audioTracks.size) { idx ->
+                                    val opt = audioTracks[idx]
+                                    FilterChip(selected = selectedAudioTrack == idx, onClick = {
+                                        val grp = player.currentTracks.groups.firstOrNull { it.mediaTrackGroup.id == opt.groupId }
+                                        if (grp != null) {
+                                            val ov = androidx.media3.common.TrackSelectionOverride(grp.mediaTrackGroup, opt.trackIndex)
+                                            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                                .setOverrideForType(ov).build()
+                                            selectedAudioTrack = idx
+                                        }
+                                    }, label = { Text(opt.label) })
+                                }
+                            }
+                        }
                         Spacer(Modifier.height(12.dp))
                         Text("音量 ${(volume * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
                         Slider(value = volume, onValueChange = { changeVolume(it) })
+                        // 对齐上游外部播放器：把解析后的直链交给系统里已安装的播放器（VLC/mpv/MX 等）。
+                        Spacer(Modifier.height(12.dp))
+                        Text("外部播放器", style = MaterialTheme.typography.titleSmall)
+                        Text("把当前直链交给系统里已安装的播放器（VLC / mpv / MX Player 等）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(0.7f))
+                        Spacer(Modifier.height(6.dp))
+                        androidx.compose.material3.Button(onClick = {
+                            val url = resolvedPlayUrl
+                            if (url.isBlank()) {
+                                android.widget.Toast.makeText(context, "暂无已解析的播放地址", android.widget.Toast.LENGTH_SHORT).show()
+                            } else {
+                                try {
+                                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                                        setDataAndType(android.net.Uri.parse(url), "video/*")
+                                        putExtra("headers", java.util.HashMap(resolvedPlayHeaders))
+                                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(android.content.Intent.createChooser(intent, "选择外部播放器"))
+                                } catch (e: Throwable) {
+                                    android.widget.Toast.makeText(context, "没有可用的外部播放器：${e.message}", android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }) { Text("用外部播放器打开") }
                     }
                 },
                 confirmButton = { TextButton(onClick = { showSettings = false }) { Text("完成") } },

@@ -165,6 +165,7 @@ fun AppRoot() {
                 composable("dav") { DavBrowsePage() }
                 composable("subscription") { SubscriptionPage(vm) }
                 composable("contentFilter") { ContentFilterPage() }
+                composable("party") { PartyPage() }
                 composable("logs") { LogsPage() }
                 composable("about") { AboutPage() }
                 composable("driveLogin") { DriveLoginPage() }
