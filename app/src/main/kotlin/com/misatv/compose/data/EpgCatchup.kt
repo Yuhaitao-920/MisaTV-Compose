@@ -143,7 +143,7 @@ object EpgCatchup {
             .header("User-Agent", EPG_UA).header("Accept", "*/*").build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("EPG HTTP ${resp.code}")
-            var bytes = resp.body?.bytes().orEmpty()
+            var bytes = resp.body?.bytes() ?: ByteArray(0)
             if (bytes.size > 1 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) {
                 bytes = GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
             }
