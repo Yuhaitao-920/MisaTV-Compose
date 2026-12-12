@@ -1223,6 +1223,11 @@ class Repository private constructor(context: Context) {
         val needLogin: String = "",
         val message: String = "",
         val headers: Map<String, String> = emptyMap(),
+        // v123：上游 normalizeSpiderPlay 归一化结果（带默认值兼容既有调用）。
+        /** 非 0=需要外部解析/网页嗅探，不能直连播放器。 */
+        val parse: Int = 0,
+        /** 磁力/电驴链接，交给上层 BT 引擎。 */
+        val externalLink: String = "",
     )
 
     /** 线路名/错误文案 -> 网盘 provider（对齐上游 driveHintFromMessage）。 */
@@ -1275,10 +1280,37 @@ class Repository private constructor(context: Context) {
             com.misatv.compose.RuntimeLog.error("Play", "playerContent 调用失败: ${res.errorMessage}")
         }
         val raw = res.data
-        val url = raw?.let { VodParser.parsePlay(it)?.url }.orEmpty()
-        if (url.isNotBlank()) {
-            com.misatv.compose.RuntimeLog.log("Play", "播放地址: ${url.take(160)}")
-            return@withContext PlayOutcome(url = url)
+        // v123：对齐上游 normalizeSpiderPlay——拆内联头、读 header 字段、识别网页播放页/
+        // 磁力/电驴/video://。此前只用 VodParser.parsePlay 取裸 url，带鉴权头的站点会 403，
+        // 网页播放页会被塞给播放器假播。
+        val normalized = if (raw.isNullOrBlank()) {
+            PlayResult(flag = flag, message = "蜘蛛没有返回播放地址")
+        } else {
+            normalizeSpiderPlay(raw, flag)
+        }
+        if (normalized.url.isNotBlank()) {
+            com.misatv.compose.RuntimeLog.log(
+                "Play",
+                "播放地址: ${normalized.url.take(160)} headers=${normalized.headers.keys} parse=${normalized.parse}",
+            )
+            // 只有可直接播放（parse==0 且非外链）才送给播放器；parse!=0 交给下面的诊断分支提示换线路。
+            if (normalized.canPlayDirectly) {
+                // v123：m3u8 去广告——拉取清单净化，真删了广告段才换成本地清洗后清单。
+                val finalUrl = com.misatv.compose.player.M3u8PurifyBridge.purifyIfNeeded(
+                    appContext(), normalized.url, normalized.headers,
+                )
+                return@withContext PlayOutcome(
+                    url = finalUrl,
+                    headers = normalized.headers,
+                    message = normalized.message,
+                )
+            }
+            if (normalized.externalLink.isNotBlank()) {
+                return@withContext PlayOutcome(
+                    externalLink = normalized.externalLink,
+                    message = normalized.message.ifBlank { "磁力/电驴链接" },
+                )
+            }
         }
         // v112：网盘免登录直链（游客态）兜底——对齐上游 JarSpiderService.resolveGuestDrivePlay。
         // 只在功能页开关打开时生效；壳没取到直链（典型是没绑网盘账号）才试，且仅认夸克/UC 分享。
@@ -1298,11 +1330,13 @@ class Repository private constructor(context: Context) {
         val hintText = listOf(flag, raw.orEmpty(), res.errorMessage.orEmpty()).joinToString(" ")
         val need = detectDriveProvider(hintText)
         val authRequired = hintText.lowercase().let { it.contains("cookie") || it.contains("auth") || it.contains("登录") || it.contains("未配置") }
-        com.misatv.compose.RuntimeLog.warn("Play", "playerContent 未解析出地址，raw=${raw?.take(200)} needLogin=$need")
+        com.misatv.compose.RuntimeLog.warn("Play", "playerContent 未解析出地址，raw=${raw?.take(200)} needLogin=$need parse=${normalized.parse}")
         if (need.isNotBlank() && authRequired) {
             return@withContext PlayOutcome(needLogin = need, message = raw.orEmpty())
         }
-        PlayOutcome(message = raw.orEmpty())
+        // v123：归一化的诊断文案优先（网页播放页/占位视频等），否则回落原始 raw。
+        val diagnostic = normalized.message.ifBlank { raw.orEmpty() }
+        PlayOutcome(message = diagnostic, parse = normalized.parse)
     }
 
     private fun applyBlocked(list: List<Vod>): List<Vod> {

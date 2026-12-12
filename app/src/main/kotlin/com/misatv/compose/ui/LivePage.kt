@@ -40,6 +40,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import android.widget.Toast
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +60,8 @@ import com.misatv.compose.data.LiveChannel
 @Composable
 fun LivePage(vm: AppViewModel) {
     val actions = LocalAppActions.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { vm.loadLiveChannels() }
     val channels = vm.liveChannels
     // group 形如 "线路名 · 分组名"：拆出线路名做第一行「直播线路」，分组名做第二行。
@@ -68,6 +74,28 @@ fun LivePage(vm: AppViewModel) {
     val liveGroupEffective = if (groupNames.contains(vm.liveGroup)) vm.liveGroup else "全部"
     val shown = if (liveGroupEffective == "全部") afterSource else afterSource.filter { channelGroup(it.group) == liveGroupEffective }
 
+    // v123：导出当前筛选的直播频道（对齐上游 LiveExport），TXT / M3U 两种口径。
+    fun exportLive(ext: String) {
+        if (shown.isEmpty()) {
+            Toast.makeText(context, "没有可导出的频道", Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val text = if (ext == "m3u")
+                com.misatv.compose.data.LiveExport.renderM3u(shown)
+            else
+                com.misatv.compose.data.LiveExport.renderTxt(shown)
+            val fileName = com.misatv.compose.data.LiveExport.suggestedName("MisaTV直播", ext)
+            val mime = if (ext == "m3u") "application/vnd.apple.mpegurl" else "text/plain"
+            val path = runCatching {
+                com.misatv.compose.data.LiveExport.writeTextToDownloads(context, text, fileName, mime)
+            }.getOrNull()
+            launch(kotlinx.coroutines.Dispatchers.Main) {
+                Toast.makeText(context, if (path != null) "已导出 ${shown.size} 个频道到 $path" else "导出失败", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         // 标题区
         Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -76,6 +104,8 @@ fun LivePage(vm: AppViewModel) {
                 Spacer(Modifier.height(3.dp))
                 Text("${vm.repo.liveSources.value.size} 条线路 · ${channels.groupBy { channelGroup(it.group) }.size} 个分组", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
             }
+            androidx.compose.material3.TextButton(onClick = { exportLive("txt") }) { Text("TXT", fontSize = 12.sp) }
+            androidx.compose.material3.TextButton(onClick = { exportLive("m3u") }) { Text("M3U", fontSize = 12.sp) }
             IconButton(onClick = { vm.liveGroup = "全部"; selectedSource = "全部"; vm.loadLiveChannels(force = true) }) { Icon(Icons.Default.Refresh, "刷新") }
             IconButton(onClick = { actions.go("settings") }) { Icon(Icons.Default.Download, "直播源管理") }
         }

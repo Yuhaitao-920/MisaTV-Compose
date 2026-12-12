@@ -1,0 +1,240 @@
+package com.misatv.compose.data
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/**
+ * 蜘蛛取链结果归一化（逐函数移植上游 `services/play_result_parser.dart`
+ * + `core/utils/text_utils.dart` 的 URL/头拆分部分，对齐 TVBox 安卓契约）。
+ *
+ * 本地 `VodParser.parsePlay` 只提取 url，丢失了三类关键信息，导致"能创建播放器但
+ * 永远没画面 / CDN 403"：
+ *   · URL 内联头（`地址@Referer=..@User-Agent=..`）没拆给播放器；
+ *   · `{"header":{"Referer":..}}` 显式头没读；
+ *   · `parse=1` 的网页播放页（腾讯/爱奇艺/优酷…）被当直链塞给播放器。
+ *
+ * 本模块把 playerContent 的原始返回文本归一成 [PlayResult]：
+ *   - [url] 可直接交给播放器的干净直链（空表示不可直播）；
+ *   - [headers] 该地址自带的请求头；
+ *   - [parse] 非 0 表示需要外部解析/网页嗅探；
+ *   - [externalLink] 磁力/电驴链接交给上层 BT 引擎；
+ *   - [message] 诊断文案（UI 提示换线路用）。
+ */
+data class PlayResult(
+    val url: String = "",
+    val parse: Int = 0,
+    val flag: String = "",
+    val headers: Map<String, String> = emptyMap(),
+    val message: String = "",
+    val externalLink: String = "",
+) {
+    val canPlayDirectly: Boolean get() = url.isNotBlank() && parse == 0 && externalLink.isEmpty()
+}
+
+private val playJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+private fun tryDecode(text: String): JsonElement? {
+    val t = text.trim()
+    if (!(t.startsWith("{") || t.startsWith("["))) return null
+    return runCatching { playJson.parseToJsonElement(t) }.getOrNull()
+}
+
+private fun jsonStr(el: JsonElement?, key: String): String =
+    (el as? JsonObject)?.get(key)?.let { v ->
+        when (v) {
+            is JsonPrimitive -> v.content
+            else -> v.toString()
+        }
+    }?.trim().orEmpty()
+
+/** `地址@Referer=xxx@User-Agent=yyy` → 纯地址 + 头（对齐上游 splitUrlHeadersClean / splitUrlHeaders）。 */
+fun splitPlayUrlHeaders(raw: String): Pair<String, Map<String, String>> {
+    val s = raw.trim()
+    if (!s.contains('@')) return s to emptyMap()
+    val at = Regex("""@([A-Za-z0-9-]+)=""").find(s) ?: return s to emptyMap()
+    if (at.first().startsWith('@') && at.range.first == 0) return s to emptyMap()
+    val url = s.substring(0, at.range.first)
+    if (!Regex("(?i)^https?://").containsMatchIn(url)) return s to emptyMap()
+    val rest = s.substring(at.range.first + 1)
+    val headers = linkedMapOf<String, String>()
+    for (m in Regex("""([A-Za-z0-9-]+)=([^@]*)""").findAll(rest)) {
+        val key = m.groupValues[1].lowercase()
+        val value = m.groupValues[2].trim()
+        if (value.isEmpty()) continue
+        when (key) {
+            "referer", "referrer" -> headers.putIfAbsent("Referer", value)
+            "user-agent", "ua" -> headers.putIfAbsent("User-Agent", value)
+            "cookie" -> headers.putIfAbsent("Cookie", value)
+        }
+    }
+    return url to headers
+}
+
+private val reMagnet = Regex("(?i)^magnet:")
+private val reEd2k = Regex("(?i)^ed2k://")
+/** 可直播的媒体地址（含常见扩展名或 m3u8/mpd 特征）。 */
+fun isPlayableMediaUrl(url: String): Boolean {
+    val u = url.trim().lowercase()
+    if (u.isEmpty()) return false
+    if (u.startsWith("magnet:") || u.startsWith("ed2k://")) return false
+    if (listOf(
+            ".m3u8", ".m3u", ".mpd", ".ism", ".mp4", ".mkv", ".avi", ".mov",
+            ".flv", ".ts", ".webm", ".wmv", ".m4a", ".mp3", ".aac", ".ogg",
+            ".wav", ".ts?", ".mp4?", ".m3u8?",
+        ).any { u.contains(it) }) return true
+    // 无扩展名但带明显流媒体参数（TVBox 常见 tpl/play 之类）
+    return u.contains("m3u8") || u.contains("/live") || u.contains(".sdp")
+}
+
+/** 网页播放页（需要解析）：腾讯/爱奇艺/优酷/芒果/B站等域名，或明显非媒体的 HTML 页。 */
+fun isLikelyVideoPage(url: String): Boolean {
+    val u = url.trim().lowercase()
+    if (!u.startsWith("http")) return false
+    // 已知视频站播放页 —— 这些链接必须走解析接口，不能直接给播放器。
+    val pageHosts = listOf(
+        "v.qq.com", "iqiyi.com", "youku.com", "mgtv.com", "bilibili.com",
+        "sohu.com", "le.com", "letv.com", "pptv.com", "acfun.cn", "ixigua.com",
+        "douyin.com", "kuaishou.com", "toutiao.com", "weibo.com",
+    )
+    if (pageHosts.any { u.contains(it) }) return true
+    // 以 .html/.htm 结尾且不是已知媒体扩展 → 视为网页播放页
+    if ((u.endsWith(".html") || u.endsWith(".htm") || u.contains(".html?") || u.contains(".htm?")) &&
+        !isPlayableMediaUrl(u)
+    ) return true
+    return false
+}
+
+/** 归一化 playerContent 返回值（JSON 文本 / 裸地址 / 列表）。 */
+fun normalizeSpiderPlay(text: String, flag: String = ""): PlayResult {
+    val t = text.trim()
+    if (t.isEmpty()) return PlayResult(flag = flag, message = "蜘蛛没有返回播放地址")
+    val decoded = tryDecode(t)
+    if (decoded == null) {
+        if (isLikelyVideoPage(t)) {
+            val (clean, _) = splitPlayUrlHeaders(t)
+            return PlayResult(
+                url = clean, parse = 1, flag = flag,
+                message = "该线路是网页播放页，正在尝试解析",
+            )
+        }
+        if (isPlayableMediaUrl(t)) return directPlay(t, flag)
+        return PlayResult(flag = flag, message = "蜘蛛返回了无法识别的播放信息")
+    }
+    if (decoded is JsonObject && (decoded["__error"] as? JsonPrimitive)?.content?.isNotBlank() == true) {
+        return PlayResult(flag = flag, message = "蜘蛛返回错误：${jsonStr(decoded, "__error")}")
+    }
+    if (decoded is JsonArray) {
+        for (element in decoded) {
+            val candidate = (element as? JsonPrimitive)?.content?.trim().orEmpty()
+            if (candidate.isEmpty()) continue
+            if (isLikelyVideoPage(candidate)) {
+                val (clean, _) = splitPlayUrlHeaders(candidate)
+                return PlayResult(
+                    url = clean, parse = 1, flag = flag,
+                    message = "该线路是网页播放页，正在尝试解析",
+                )
+            }
+            if (isPlayableMediaUrl(candidate)) return directPlay(candidate, flag)
+        }
+        return PlayResult(flag = flag, message = "蜘蛛没有返回可播放地址")
+    }
+    if (decoded is JsonPrimitive) {
+        val v = decoded.content.trim()
+        if (isLikelyVideoPage(v)) {
+            val (clean, _) = splitPlayUrlHeaders(v)
+            return PlayResult(url = clean, parse = 1, flag = flag, message = "该线路是网页播放页，正在尝试解析")
+        }
+        if (isPlayableMediaUrl(v)) return directPlay(v, flag)
+        return PlayResult(flag = flag, message = "蜘蛛返回了无法识别的播放信息")
+    }
+    val obj = decoded as? JsonObject ?: return PlayResult(flag = flag, message = "蜘蛛返回了无法识别的播放信息")
+
+    val declaredParse = jsonStr(obj, "parse")
+    val parse = declaredParse.toIntOrNull() ?: 0
+    val msg = jsonStr(obj, "msg")
+
+    // url 可能是数组
+    val urlEl = obj["url"]
+    if (urlEl is JsonArray) {
+        for (element in urlEl) {
+            val candidate = (element as? JsonPrimitive)?.content?.trim().orEmpty()
+            if (isPlayableMediaUrl(candidate)) return directPlay(candidate, flag, extraMessage = msg)
+        }
+        return PlayResult(flag = flag, message = msg.ifBlank { "蜘蛛没有返回可播放地址" })
+    }
+
+    var url = jsonStr(obj, "url")
+    if (url.isEmpty()) url = jsonStr(obj, "playurl")
+    if (url.isEmpty()) url = jsonStr(obj, "link")
+    if (url.isEmpty()) {
+        return PlayResult(flag = flag, message = msg.ifBlank { "蜘蛛没有返回播放地址" })
+    }
+
+    val (plain, inlineHeaders) = splitPlayUrlHeaders(url)
+    // 显式头（header / headers）：对象或 JSON 字符串
+    val headers = LinkedHashMap<String, String>(inlineHeaders)
+    val explicit = obj["header"] ?: obj["headers"]
+    when (explicit) {
+        is JsonObject -> explicit.forEach { (k, v) ->
+            val value = (v as? JsonPrimitive)?.content?.trim().orEmpty()
+            if (value.isNotEmpty()) headers[k] = value
+        }
+        is JsonPrimitive -> {
+            val parsed = tryDecode(explicit.content)
+            if (parsed is JsonObject) parsed.forEach { (k, v) ->
+                val value = (v as? JsonPrimitive)?.content?.trim().orEmpty()
+                if (value.isNotEmpty()) headers[k] = value
+            }
+        }
+    }
+
+    if (reMagnet.containsMatchIn(plain) || reEd2k.containsMatchIn(plain)) {
+        // 磁力/电驴不是普通直链，交给上层内置 BT 引擎。
+        return PlayResult(
+            flag = flag, externalLink = plain,
+            message = msg.ifBlank { "磁力/电驴链接由内置 BT 引擎播放" },
+        )
+    }
+    if (plain.startsWith("video://", ignoreCase = true)) {
+        return PlayResult(
+            flag = flag, parse = 1, headers = headers,
+            message = msg.ifBlank { "该地址需要网页嗅探，内置播放器暂不支持" },
+        )
+    }
+    if (plain.startsWith("proxy://", ignoreCase = true)) {
+        return PlayResult(
+            flag = flag, headers = headers,
+            message = msg.ifBlank { "该源需要蜘蛛本地代理路由" },
+        )
+    }
+    if (parse != 0) {
+        return PlayResult(
+            url = plain, parse = parse, flag = flag, headers = headers,
+            message = msg.ifBlank { "该资源需要 VIP/第三方解析（$parse）" },
+        )
+    }
+    if (isLikelyVideoPage(plain)) {
+        return PlayResult(
+            url = plain, parse = 1, flag = flag, headers = headers,
+            message = if (msg.isNotBlank()) msg else "该线路是网页播放页，正在尝试解析",
+        )
+    }
+    if (!isPlayableMediaUrl(plain)) {
+        return PlayResult(
+            flag = flag, parse = 1, headers = headers,
+            message = if (msg.isNotBlank()) msg else "蜘蛛返回的地址不是可播放直链（可能是选集参数或占位视频）",
+        )
+    }
+    return PlayResult(url = plain, flag = flag, headers = headers, message = msg)
+}
+
+private fun directPlay(raw: String, flag: String, extraMessage: String = ""): PlayResult {
+    val (clean, headers) = splitPlayUrlHeaders(raw)
+    return PlayResult(
+        url = clean, flag = flag, headers = headers,
+        message = extraMessage,
+    )
+}
