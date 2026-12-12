@@ -206,6 +206,7 @@ fun SettingsPage(vm: AppViewModel) {
                     SectionHead(Icons.Default.LiveTv, "直播源")
                     SettingItem(Icons.Default.LiveTv, "直播线路", "管理与切换直播订阅") { actions.go("live") }
                     SettingItem(Icons.Default.Tune, "直播自定义 UA", "全局默认 UA + 按地址片段/正则匹配") { actions.go("liveUa") }
+                    SettingItem(Icons.Default.LiveTv, "EPG 节目单 / 回看", "填 XMLTV 地址，播放器日历图标看节目与回看") { actions.go("epg") }
                     SettingItem(Icons.Default.LiveTv, "TVBus P2P 直播", "下载 Go 引擎播放 tvbus:// 频道（需真机验证）") { actions.go("tvbus") }
                 }
             }

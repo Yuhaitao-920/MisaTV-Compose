@@ -122,7 +122,15 @@ data class LiveChannel(
     val group: String = "默认",
     val logo: String = "",
     val epg: String = "",
-)
+    /** v118 回看：tvg-id（匹配 EPG 频道）、catchup 类型 / 地址模板 / 天数。 */
+    val tvgId: String = "",
+    val catchupType: String = "",
+    val catchupSource: String = "",
+    val catchupDays: String = "",
+) {
+    /** 是否声明了回看能力（上游：catchup-type 或 catchup-source 非空）。 */
+    val canCatchup: Boolean get() = catchupType.isNotBlank() || catchupSource.isNotBlank()
+}
 
 /** 订阅顶层 lives/live 列表里的一个直播源（通常是 m3u 播放列表地址）。 */
 @Serializable
@@ -149,6 +157,10 @@ fun parseLiveList(text: String, sourceName: String = ""): List<LiveChannel> {
     var pendingGroup = ""
     var pendingLogo = ""
     var pendingEpg = ""
+    var pendingTvgId = ""
+    var pendingCatchupType = ""
+    var pendingCatchupSource = ""
+    var pendingCatchupDays = ""
     fun attribute(info: String, key: String): String {
         val regex = Regex("$key=\"([^\"]*)\"", RegexOption.IGNORE_CASE)
         return regex.find(info)?.groupValues?.getOrNull(1).orEmpty()
@@ -160,6 +172,12 @@ fun parseLiveList(text: String, sourceName: String = ""): List<LiveChannel> {
             pendingGroup = attribute(line, "group-title").ifBlank { "默认" }
             pendingLogo = attribute(line, "tvg-logo")
             pendingEpg = attribute(line, "tvg-name")
+            // v118 回看：m3u 标准 catchup 属性（coldwater / 各直播源通用写法）。
+            pendingTvgId = attribute(line, "tvg-id")
+            pendingCatchupType = attribute(line, "catchup")
+                .ifBlank { attribute(line, "catchup-type") }
+            pendingCatchupSource = attribute(line, "catchup-source")
+            pendingCatchupDays = attribute(line, "catchup-days")
             continue
         }
         if (line.startsWith("#")) continue
@@ -182,8 +200,13 @@ fun parseLiveList(text: String, sourceName: String = ""): List<LiveChannel> {
             group = if (sourceName.isNotBlank()) "$sourceName · $pendingGroup" else pendingGroup,
             logo = pendingLogo,
             epg = pendingEpg,
+            tvgId = pendingTvgId,
+            catchupType = pendingCatchupType,
+            catchupSource = pendingCatchupSource,
+            catchupDays = pendingCatchupDays,
         )
         pendingName = ""; pendingGroup = "默认"; pendingLogo = ""; pendingEpg = ""
+        pendingTvgId = ""; pendingCatchupType = ""; pendingCatchupSource = ""; pendingCatchupDays = ""
     }
     return out
 }
@@ -669,6 +692,21 @@ class Prefs(context: Context) {
     var deletedSiteKeysJson: String
         get() = sp.getString("deleted_site_keys_json", "[]").orEmpty()
         set(value) = sp.edit().putString("deleted_site_keys_json", value).apply()
+
+    /** v118 媒体服务器列表 JSON（Emby/Jellyfin）。 */
+    var mediaServersJson: String
+        get() = sp.getString("media_servers_json", "[]").orEmpty()
+        set(value) = sp.edit().putString("media_servers_json", value).apply()
+
+    /** v118 网页嗅探自定义 UA（空=用默认桌面 UA）。 */
+    var sniffUa: String
+        get() = sp.getString("sniff_ua", "").orEmpty()
+        set(value) = sp.edit().putString("sniff_ua", value).apply()
+
+    /** v118 EPG 节目单地址（留空用频道自带 epg 字段）。 */
+    var epgUrl: String
+        get() = sp.getString("epg_url", "").orEmpty()
+        set(value) = sp.edit().putString("epg_url", value).apply()
 }
 
 /** Small HTTP helper with cleartext support for user-provided subscriptions. */

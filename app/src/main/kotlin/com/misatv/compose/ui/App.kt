@@ -158,7 +158,7 @@ fun AppRoot() {
                 composable("detail") { DetailPage(vm) }
                 composable("player") { PlayerPage(vm) }
                 composable("livePlayer") { LivePlayerPage(vm) }
-                composable("mediaLibrary") { MediaLibraryPage() }
+                composable("mediaLibrary") { MediaLibraryPage(vm) }
                 composable("downloads") { DownloadsPage() }
                 composable("videoDownloads") { VideoDownloadsPage() }
                 composable("sync") { SyncPage(vm) }
@@ -168,6 +168,8 @@ fun AppRoot() {
                 composable("liveUa") { LiveUaPage(vm) }
                 composable("siteManage") { SiteManagePage(vm) }
                 composable("tvbus") { TvBusPage() }
+                composable("sniffer") { WebSnifferPage(vm) }
+                composable("epg") { EpgPage(vm) }
                 composable("profiles") { ProfilesPage(vm) }
                 composable("sharePush") { SharePushPage(vm) }
                 composable("party") { PartyPage() }

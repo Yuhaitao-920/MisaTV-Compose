@@ -145,7 +145,9 @@ fun FeaturesPage() {
                 Spacer(Modifier.height(10.dp))
                 FeatureClickRow("数据同步", "在多台设备间同步订阅、收藏与历史") { actions.go("sync") }
                 Spacer(Modifier.height(10.dp))
-                FeatureClickRow("本地媒体库", "扫描并播放设备里的本地视频") { actions.go("mediaLibrary") }
+                FeatureClickRow("本地媒体库", "扫描并播放设备里的本地视频，连接 Emby / Jellyfin") { actions.go("mediaLibrary") }
+                Spacer(Modifier.height(10.dp))
+                FeatureClickRow("网页嗅探", "加载网页自动抓取 m3u8 / mp4 播放地址") { actions.go("sniffer") }
                 Spacer(Modifier.height(10.dp))
                 FeatureClickRow("视频下载", "查看与管理下载任务") { actions.go("videoDownloads") }
             }

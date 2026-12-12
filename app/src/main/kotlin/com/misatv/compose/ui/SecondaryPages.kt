@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
@@ -49,7 +51,9 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
@@ -83,6 +87,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -161,161 +166,395 @@ private fun InfoLine(text: String, color: Color = MaterialTheme.colorScheme.onSu
     Text(text, style = MaterialTheme.typography.bodySmall, color = color, lineHeight = 19.sp)
 }
 
-private data class DemoMediaServer(val name: String, val kind: String, val url: String, val user: String)
-
 // ─────────────────────────────────────────────────────────────────────────────
-// 媒体库：媒体服务器 / 本地视频 分段（1:1 media_library_page.dart）
+// 媒体库：Emby / Jellyfin 服务器 + 本地视频（v118 做实，对齐 media_library_page.dart）
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
-fun MediaLibraryPage() {
+fun MediaLibraryPage(vm: AppViewModel) {
+    val ctx = LocalContext.current
+    val actions = LocalAppActions.current
+    val scope = rememberCoroutineScope()
+    val prefs = vm.repo.prefs
+    val ML = com.misatv.compose.data.MediaLibrary
+
     var localTab by remember { mutableStateOf(false) }
-    var mediaMessage by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
     var servers by remember {
-        mutableStateOf(listOf(DemoMediaServer("客厅 NAS", "Jellyfin", "http://192.168.1.20:8096", "admin")))
+        mutableStateOf(
+            runCatching {
+                kotlinx.serialization.decodeFromString<List<ML.Server>>(prefs.mediaServersJson)
+            }.getOrDefault(emptyList()).toMutableList()
+        )
     }
     var showEditor by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf<DemoMediaServer?>(null) }
-    var dirs by remember { mutableStateOf(listOf("/storage/emulated/0/Movies")) }
+    var editing by remember { mutableStateOf<ML.Server?>(null) }
+    var selected by remember { mutableStateOf<ML.Server?>(null) }
+    var libraries by remember { mutableStateOf<List<ML.Library>>(emptyList()) }
+    var mediaItems by remember { mutableStateOf<List<ML.Item>>(emptyList()) }
+    var currentParent by remember { mutableStateOf("") }
+    var searchText by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    var seriesSheet by remember { mutableStateOf<Pair<ML.Server, ML.Item>?>(null) }
+    var seriesEpisodes by remember { mutableStateOf<List<ML.Item>>(emptyList()) }
+
+    var localFiles by remember { mutableStateOf<List<ML.LocalFile>>(emptyList()) }
     var scanning by remember { mutableStateOf(false) }
-    val localFiles = listOf(
-        "星际漫游 S01E01.mkv" to ("MKV · 2.4 GB"),
-        "山海寻梦 1080P.mp4" to ("MP4 · 1.8 GB"),
-        "霓虹街区 全集.ts" to ("TS · 4.1 GB"),
-    )
+
+    fun persist() {
+        prefs.mediaServersJson = kotlinx.serialization.encodeToString(servers)
+    }
+
+    fun openServer(srv: ML.Server) {
+        selected = srv
+        searchText = ""
+        loading = true
+        message = ""
+        scope.launch {
+            ML.libraries(srv)
+                .onSuccess { libs ->
+                    libraries = libs
+                    if (libs.isNotEmpty()) {
+                        currentParent = libs.first().id
+                        ML.items(srv, currentParent).onSuccess { mediaItems = it }
+                            .onFailure { message = "读取媒体库失败：${it.message}" }
+                    } else {
+                        mediaItems = emptyList()
+                        message = "该服务器没有可见媒体库（检查 API Key / 用户）"
+                    }
+                }
+                .onFailure { message = "连接失败：${it.message}" }
+            loading = false
+        }
+    }
+
+    fun doSearch() {
+        val srv = selected ?: return
+        val q = searchText.trim()
+        if (q.isBlank()) { openServer(srv); return }
+        loading = true
+        scope.launch {
+            ML.items(srv, currentParent, q)
+                .onSuccess { mediaItems = it }
+                .onFailure { message = "搜索失败：${it.message}" }
+            loading = false
+        }
+    }
+
+    fun playItem(srv: ML.Server, item: ML.Item, list: List<ML.Item>, title: String) {
+        val playable = list.filter { it.isPlayable }
+        val eps = playable.map { e ->
+            val (url, hdrs) = ML.streamUrl(srv, e)
+            com.misatv.compose.data.Episode(
+                name = e.name.ifBlank { e.subtitle },
+                url = url,
+                flag = srv.kind.uppercase(),
+                headers = hdrs,
+            )
+        }
+        if (eps.isEmpty()) { message = "该条目没有可播放的媒体"; return }
+        val idx = playable.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+        val vod = com.misatv.compose.data.Vod(
+            id = "media-${srv.id}-${item.id}",
+            name = title,
+            episodes = eps,
+            siteKey = "",
+        )
+        actions.openPlayer(vod, eps[idx])
+    }
+
+    fun openSeries(srv: ML.Server, series: ML.Item) {
+        loading = true
+        scope.launch {
+            ML.episodes(srv, series.id)
+                .onSuccess { eps ->
+                    seriesEpisodes = eps
+                    seriesSheet = srv to series
+                }
+                .onFailure { message = "读取剧集失败：${it.message}" }
+            loading = false
+        }
+    }
+
+    fun clickItem(item: ML.Item) {
+        val srv = selected ?: return
+        if (item.isSeries) openSeries(srv, item) else playItem(srv, item, mediaItems, item.name)
+    }
+
+    fun scanLocal() {
+        scanning = true
+        message = "正在扫描本机视频…"
+        scope.launch {
+            ML.scanLocal(ctx)
+                .onSuccess { files -> localFiles = files; message = "扫描到 ${files.size} 个视频" }
+                .onFailure { message = "扫描失败：${it.message}" }
+            scanning = false
+        }
+    }
 
     SubPage(
         title = if (localTab) "本地视频" else (selected?.name ?: "媒体库"),
         actions = {
             if (!localTab && selected != null) {
-                IconButton(onClick = { selected = null }) { Icon(Icons.Filled.Dns, "服务器列表") }
+                IconButton(onClick = { selected = null; mediaItems = emptyList(); libraries = emptyList() }) {
+                    Icon(Icons.Filled.Dns, "服务器列表")
+                }
             }
             IconButton(onClick = {
-                if (localTab) {
-                    dirs = dirs + "/storage/emulated/0/Download/Video"
-                } else {
-                    showEditor = true
-                }
-            }) { Icon(if (localTab) Icons.Filled.Add else Icons.Filled.Add, if (localTab) "添加文件夹" else "添加服务器") }
+                if (localTab) scanLocal()
+                else { editing = null; showEditor = true }
+            }) {
+                Icon(if (localTab) Icons.Filled.Refresh else Icons.Filled.Add,
+                    if (localTab) "重新扫描" else "添加服务器")
+            }
         },
     ) {
-        // 分段按钮
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
-            FilterChip(selected = !localTab, onClick = { localTab = false }, label = { Text("媒体服务器") },
+            FilterChip(selected = !localTab, onClick = { localTab = false },
+                label = { Text("媒体服务器") },
                 leadingIcon = { Icon(Icons.Filled.Dns, null, modifier = Modifier.size(18.dp)) })
             Spacer(Modifier.width(8.dp))
-            FilterChip(selected = localTab, onClick = { localTab = true }, label = { Text("本地视频") },
+            FilterChip(selected = localTab, onClick = { localTab = true },
+                label = { Text("本地视频") },
                 leadingIcon = { Icon(Icons.Filled.Folder, null, modifier = Modifier.size(18.dp)) })
         }
 
         LazyColumn(Modifier.fillMaxSize()) {
             if (!localTab) {
                 if (selected == null) {
+                    item {
+                        PageTitle("媒体库", "连接你自己的 Emby / Jellyfin 服务器，原画直通播放", showTitle = false)
+                    }
                     if (servers.isEmpty()) {
                         item {
                             EmptyState(Icons.Filled.Dns, "还没有媒体服务器",
-                                "支持 Emby 与 Jellyfin：填写服务器地址与 API Key 后即可浏览、搜索并原画直通播放。")
+                                "点右上角 + 添加 Emby / Jellyfin：填写服务器地址与 API Key 即可浏览、搜索并播放。")
                         }
                     } else {
                         items(servers) { srv ->
-                            Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                                 shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 5.dp).clickable { selected = srv }) {
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 5.dp)
+                                    .clickable { openServer(srv) },
+                            ) {
                                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Filled.Dns, null, tint = MaterialTheme.colorScheme.primary)
                                     Spacer(Modifier.width(14.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text(srv.name, style = MaterialTheme.typography.titleSmall)
-                                        Text("${srv.kind} · ${srv.url}${if (srv.user.isNotBlank()) " · ${srv.user}" else ""}",
-                                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(srv.name.ifBlank { srv.kind.uppercase() }, style = MaterialTheme.typography.titleSmall)
+                                        Text("${srv.kind.uppercase()} · ${srv.baseUrl}",
+                                            style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis)
                                     }
-                                    IconButton(onClick = { servers = servers.filterNot { it == srv } }) {
-                                        Icon(Icons.Filled.Delete, "删除")
-                                    }
+                                    IconButton(onClick = {
+                                        editing = srv; showEditor = true
+                                    }) { Icon(Icons.Filled.Edit, "编辑", modifier = Modifier.size(18.dp)) }
+                                    IconButton(onClick = {
+                                        servers = servers.filterNot { it.id == srv.id }.toMutableList()
+                                        persist()
+                                    }) { Icon(Icons.Filled.Delete, "删除") }
                                 }
                             }
                         }
                     }
                 } else {
-                    item { PageTitle("媒体库", "服务器：${selected!!.url}", showTitle = false) }
-                    item { SectionHeader("最近添加") }
-                    item { EmptyState(Icons.Filled.VideoLibrary, "媒体库为空", "服务器连接配置已保存，浏览功能需服务端可访问。") }
-                }
-            } else {
-                item {
-                    InfoLine("扫描本机文件夹里的视频，用内置播放器或外部播放器打开。文件不会被移动或转码。")
-                }
-                item { SectionHeader("已添加的文件夹") }
-                items(dirs) { dir ->
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Folder, null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(12.dp))
-                            Text(dir, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { dirs = dirs.filterNot { it == dir } }) {
-                                Icon(Icons.Filled.Delete, "移除", modifier = Modifier.size(18.dp))
+                    val srv = selected!!
+                    item {
+                        OutlinedTextField(searchText, { searchText = it },
+                            label = { Text("搜索媒体库") },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                            singleLine = true,
+                            keyboardActions = KeyboardActions(onSearch = { doSearch() }),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            trailingIcon = { IconButton(onClick = { doSearch() }) { Icon(Icons.Filled.Search, "搜索") } },
+                        )
+                    }
+                    if (libraries.size > 1) {
+                        item {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 20.dp, vertical = 4.dp)) {
+                                libraries.forEach { lib ->
+                                    FilterChip(
+                                        selected = lib.id == currentParent,
+                                        onClick = {
+                                            currentParent = lib.id
+                                            loading = true
+                                            scope.launch {
+                                                ML.items(srv, lib.id).onSuccess { mediaItems = it }
+                                                    .onFailure { message = "读取失败：${it.message}" }
+                                                loading = false
+                                            }
+                                        },
+                                        label = { Text(lib.name) },
+                                        modifier = Modifier.padding(end = 8.dp),
+                                    )
+                                }
                             }
                         }
                     }
+                    if (loading) {
+                        item { Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                        } }
+                    }
+                    item { SectionHeader("媒体条目", "${mediaItems.size} 项") }
+                    items(mediaItems) { m ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
+                                .clickable { clickItem(m) },
+                        ) {
+                            Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val img = ML.imageUrl(srv, m)
+                                if (img.isNotBlank()) {
+                                    AsyncImage(model = img, contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.size(46.dp, 64.dp)
+                                            .clip(RoundedCornerShape(6.dp)))
+                                    Spacer(Modifier.width(12.dp))
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(m.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis)
+                                    Text(buildString {
+                                        if (m.subtitle.isNotBlank()) append(m.subtitle)
+                                        if (m.isSeries) { if (isNotBlank()) append(" · "); append("剧集") }
+                                        if (m.played) { if (isNotBlank()) append(" · "); append("已看") }
+                                    }.ifBlank { m.kind }, style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                                }
+                                Icon(Icons.Filled.PlayArrow, null, tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                    if (mediaItems.isEmpty() && !loading) {
+                        item { EmptyState(Icons.Filled.VideoLibrary, "这里还没有内容",
+                            "换一个媒体库标签，或在上方搜索片名。") }
+                    }
+                }
+            } else {
+                item {
+                    PageTitle("本地视频", "扫描设备里的视频文件，点按直接用内置播放器播放", showTitle = false)
                 }
                 item {
-                    Row(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Button(onClick = { scanning = !scanning }) {
-                            if (scanning) CircularProgressIndicator(color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
-                            else Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (scanning) "扫描中…" else "扫描文件夹")
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Text("${localFiles.size} 个视频", style = MaterialTheme.typography.labelSmall)
+                    Button(onClick = { scanLocal() }, modifier = Modifier.padding(horizontal = 20.dp)) {
+                        if (scanning) CircularProgressIndicator(color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(16.dp))
+                        else Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (scanning) "扫描中…" else "扫描本机视频")
                     }
                 }
-                item { SectionHeader("视频") }
-                items(localFiles) { (name, meta) ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp).clickable {
-                        mediaMessage = "「$name」为演示条目，导入本地目录后可播放真实文件"
-                    },
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Movie, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                item { SectionHeader("视频", "${localFiles.size} 个") }
+                items(localFiles) { f ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
+                        .clickable {
+                            val ep = com.misatv.compose.data.Episode(name = f.name, url = f.uri, flag = "本地")
+                            val vod = com.misatv.compose.data.Vod(
+                                id = "local-${f.uri.hashCode()}", name = "本地视频",
+                                episodes = listOf(ep), siteKey = "")
+                            actions.openPlayer(vod, ep)
+                        }, verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Movie, null, tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
+                            Text(f.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            Text("${f.size / 1024 / 1024} MB${if (f.folder.isNotBlank()) " · ${f.folder}" else ""}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
-                if (mediaMessage.isNotBlank()) item { InfoLine(mediaMessage) }
+                if (localFiles.isEmpty() && !scanning) {
+                    item { EmptyState(Icons.Filled.Folder, "还没有扫描结果",
+                        "点「扫描本机视频」读取设备里的影片（不会移动或转码文件）。") }
+                }
             }
+            if (message.isNotBlank()) item { InfoLine(message) }
         }
     }
 
+    // 剧集选择弹层
+    seriesSheet?.let { (srv, series) ->
+        AlertDialog(
+            onDismissRequest = { seriesSheet = null },
+            title = { Text(series.name) },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    items(seriesEpisodes) { ep ->
+                        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                            .clickable {
+                                seriesSheet = null
+                                playItem(srv, ep, seriesEpisodes, series.name)
+                            }) {
+                            Text(ep.name.ifBlank { ep.subtitle }, style = MaterialTheme.typography.bodyMedium)
+                            if (ep.subtitle.isNotBlank()) Text(ep.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { seriesSheet = null }) { Text("关闭") } },
+        )
+    }
+
     if (showEditor) {
-        var name by remember { mutableStateOf("") }
-        var url by remember { mutableStateOf("") }
-        var key by remember { mutableStateOf("") }
-        var kind by remember { mutableStateOf("Jellyfin") }
+        val s = editing
+        var name by remember(editing) { mutableStateOf(s?.name ?: "") }
+        var url by remember(editing) { mutableStateOf(s?.baseUrl ?: "") }
+        var key by remember(editing) { mutableStateOf(s?.apiKey ?: "") }
+        var uid by remember(editing) { mutableStateOf(s?.userId ?: "") }
+        var kind by remember(editing) { mutableStateOf(s?.kind ?: "jellyfin") }
+        var checking by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showEditor = false },
-            title = { Text("添加媒体服务器") },
+            title = { Text(if (s == null) "添加媒体服务器" else "编辑媒体服务器") },
             text = {
                 Column {
-                    Row { listOf("Jellyfin", "Emby").forEach { k ->
-                        FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k) })
+                    Row { listOf("jellyfin", "emby").forEach { k ->
+                        FilterChip(selected = kind == k, onClick = { kind = k },
+                            label = { Text(k.uppercase()) })
                         Spacer(Modifier.width(8.dp))
                     } }
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(name, { name = it }, label = { Text("名称（可留空）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedTextField(url, { url = it }, label = { Text("服务器地址") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedTextField(key, { key = it }, label = { Text("API Key") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(name, { name = it }, label = { Text("名称（可留空）") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(url, { url = it }, label = { Text("服务器地址") },
+                        placeholder = { Text("http://192.168.1.10:8096") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(key, { key = it }, label = { Text("API Key") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(uid, { uid = it }, label = { Text("用户 ID（可留空自动获取）") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    if (checking) {
+                        Spacer(Modifier.height(6.dp))
+                        InfoLine("正在连接…")
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (url.isNotBlank()) servers = servers + DemoMediaServer(name.ifBlank { kind }, kind, url, "")
-                    showEditor = false
-                }) { Text("保存") }
+                    if (url.isNotBlank()) {
+                        val news = ML.Server(
+                            id = s?.id ?: "ms-${System.currentTimeMillis()}",
+                            kind = kind, name = name.ifBlank { kind.uppercase() },
+                            baseUrl = url.trim(), apiKey = key.trim(), userId = uid.trim(),
+                        )
+                        val list = if (s == null) servers + news
+                        else servers.map { if (it.id == s.id) news else it }
+                        servers = list.toMutableList()
+                        persist()
+                        showEditor = false
+                        checking = false
+                        openServer(news)
+                    }
+                }) { Text("保存并连接") }
             },
             dismissButton = { TextButton(onClick = { showEditor = false }) { Text("取消") } },
         )
@@ -2820,6 +3059,210 @@ fun TvBusPage() {
                     }
                 }
             }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 网页嗅探（v118 新增，对齐上游 web_sniffer.dart）
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+fun WebSnifferPage(vm: AppViewModel) {
+    val ctx = LocalContext.current
+    val actions = LocalAppActions.current
+    val scope = rememberCoroutineScope()
+    val prefs = vm.repo.prefs
+    val WS = com.misatv.compose.data.WebSniffer
+
+    var target by remember { mutableStateOf("") }
+    var ua by remember { mutableStateOf(prefs.sniffUa.ifBlank { WS.DEFAULT_UA }) }
+    var status by remember { mutableStateOf("输入网页地址，点「开始嗅探」加载页面") }
+    var sniffing by remember { mutableStateOf(false) }
+    var candidates by remember { mutableStateOf<List<String>>(emptyList()) }
+    var webView by remember { mutableStateOf<android.webkit.WebView?>(null) }
+    val collected = remember { java.util.Collections.synchronizedList(mutableListOf<String>()) }
+    val pageUrl = remember { java.util.concurrent.atomic.AtomicReference("") }
+
+    fun scanNow(view: android.webkit.WebView) {
+        view.evaluateJavascript(WS.SCAN_SCRIPT) { raw ->
+            if (raw.isNullOrBlank() || raw == "null") return@evaluateJavascript
+            val res = WS.parseResult(raw.trim().trim('"').replace("\\\"", "\""))
+            val all = mutableListOf<String>().apply {
+                addAll(collected)
+                addAll(res.media)
+            }.distinct()
+            candidates = all.sortedByDescending { WS.rank(it) }
+            val best = WS.best(all)
+            status = best?.let { "找到候选：${it.url.take(90)}" } ?: "尚未发现媒体地址，等待页面加载或点「重新扫描」"
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { webView?.destroy(); webView = null }
+    }
+
+    SubPage("网页嗅探", actions = {
+        IconButton(onClick = {
+            prefs.sniffUa = ua
+            webView?.let { scanNow(it) }
+        }) { Icon(Icons.Filled.Refresh, "重新扫描") }
+    }) {
+        Column(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.weight(1f)) {
+                item {
+                    PageTitle("网页嗅探", "加载网页并自动抓取 m3u8 / mp4 播放地址", showTitle = false)
+                }
+                item {
+                    GlassPanel(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                            OutlinedTextField(target, { target = it }, label = { Text("网页地址") },
+                                placeholder = { Text("https://... 播放页") },
+                                modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(ua, { ua = it }, label = { Text("User-Agent（可留空用默认）") },
+                                modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            Spacer(Modifier.height(12.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(onClick = {
+                                    val url = target.trim()
+                                    if (url.isBlank()) { status = "请输入网页地址"; return@Button }
+                                    collected.clear(); candidates = emptyList()
+                                    prefs.sniffUa = ua
+                                    status = "正在加载页面并嗅探…"
+                                    sniffing = true
+                                    pageUrl.set(url)
+                                    webView?.loadUrl(url)
+                                }, enabled = !sniffing) { Text(if (sniffing) "嗅探中…" else "开始嗅探") }
+                                OutlinedButton(onClick = {
+                                    webView?.stopLoading(); sniffing = false; status = "已停止"
+                                }) { Text("停止") }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            InfoLine(status)
+                        }
+                    }
+                }
+                item { SectionHeader("候选地址", "${candidates.size} 个") }
+                items(candidates) { url ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
+                            .clickable {
+                                val (pure, inline) = com.misatv.compose.player.PlayerHub.splitUrlHeaders(url)
+                                val ep = com.misatv.compose.data.Episode(
+                                    name = "嗅探播放", url = pure, flag = "嗅探", headers = inline)
+                                val vod = com.misatv.compose.data.Vod(
+                                    id = "sniff-${url.hashCode()}", name = "嗅探播放",
+                                    episodes = listOf(ep), siteKey = "")
+                                actions.openPlayer(vod, ep)
+                            },
+                    ) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Link, null, tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(url, style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis)
+                                Text("清晰度 ${WS.rank(url)} · ${url.substringBefore('?').substringAfterLast('.').take(6)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                            }
+                        }
+                    }
+                }
+                if (candidates.isEmpty()) {
+                    item { EmptyState(Icons.Filled.Link, "还没有候选地址",
+                        "嗅探会自动抓取 video / 网络请求里的媒体地址；部分站点需多等几秒或点一下页面的播放按钮。") }
+                }
+            }
+
+            // 隐藏的嗅探 WebView：0 高度但仍执行脚本 / 发网络请求。
+            AndroidView(
+                modifier = Modifier.height(1.dp).fillMaxWidth(),
+                factory = { c ->
+                    android.webkit.WebView(c).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.userAgentString = ua.ifBlank { WS.DEFAULT_UA }
+                        settings.mediaPlaybackRequiresUserGesture = false
+                        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        webViewClient = object : android.webkit.WebViewClient() {
+                            override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                view?.evaluateJavascript(WS.HOOK_SCRIPT, null)
+                                view?.let { scanNow(it) }
+                            }
+                            override fun shouldInterceptRequest(
+                                view: android.webkit.WebView?,
+                                request: android.webkit.WebResourceRequest?,
+                            ): android.webkit.WebResourceResponse? {
+                                val u = request?.url?.toString().orEmpty()
+                                if (WS.rank(u) > 0 && !WS.isJunk(u)) {
+                                    if (collected.size < 80 && u !in collected) collected.add(u)
+                                }
+                                return null
+                            }
+                        }
+                        webView = this
+                    }
+                },
+            )
+        }
+    }
+
+    // 定时轮询：页面加载期间每隔 1.2 秒扫一次，收集异步加载的媒体地址。
+    LaunchedEffect(sniffing) {
+        while (sniffing) {
+            kotlinx.coroutines.delay(1200)
+            webView?.let { scanNow(it) }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// EPG 节目单设置（v118，对齐上游 live_catchup_sheet.dart）
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+fun EpgPage(vm: AppViewModel) {
+    val prefs = vm.repo.prefs
+    val scope = rememberCoroutineScope()
+    var epgUrl by remember { mutableStateOf(prefs.epgUrl) }
+    var message by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+
+    SubPage("EPG 节目单") {
+        LazyColumn(Modifier.fillMaxSize()) {
+            item { PageTitle("EPG 节目单", "填写 XMLTV 节目单地址，直播播放器点日历图标查看节目与回看", showTitle = false) }
+            item {
+                SectionCard("节目单地址", Icons.Filled.CalendarMonth) {
+                    OutlinedTextField(epgUrl, { epgUrl = it },
+                        label = { Text("XMLTV 地址（.xml / .xml.gz）") },
+                        placeholder = { Text("http://.../epg.xml") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Spacer(Modifier.height(8.dp))
+                    InfoLine("用 tvg-id / 频道名匹配节目。频道需在订阅 m3u 里声明 catchup / catchup-source 才能回看。")
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = {
+                            prefs.epgUrl = epgUrl.trim()
+                            message = "已保存"
+                        }) { Text("保存") }
+                        OutlinedButton(onClick = {
+                            if (epgUrl.isBlank()) { message = "请先填写地址"; return@OutlinedButton }
+                            testing = true; message = "正在测试…"
+                            scope.launch {
+                                com.misatv.compose.data.EpgCatchup.fetch(epgUrl.trim(), "")
+                                    .onSuccess { message = "连接成功，解析到 ${it.size} 档节目（未筛选频道）" }
+                                    .onFailure { message = "连接失败：${it.message}" }
+                                testing = false
+                            }
+                        }, enabled = !testing) { Text(if (testing) "测试中…" else "测试连接") }
+                    }
+                }
+            }
+            if (message.isNotBlank()) item { InfoLine(message) }
         }
     }
 }

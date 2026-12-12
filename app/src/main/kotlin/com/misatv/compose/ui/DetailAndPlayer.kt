@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -69,6 +70,7 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Brightness4
 import androidx.compose.material.icons.filled.Brightness7
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.VolumeDown
 import androidx.compose.material.icons.filled.VolumeMute
 import androidx.compose.material.icons.filled.VolumeUp
@@ -1566,6 +1568,24 @@ fun LivePlayerPage(vm: AppViewModel) {
     fun liveHeaders(url: String): Map<String, String> = com.misatv.compose.data.LiveUa.headers(
         url, vm.repo.prefs.liveUaGlobal, vm.repo.prefs.liveUaRulesJson
     )
+    // v118：拉取节目单（全局 EPG 地址优先，频道 epg 字段兜底）。
+    fun loadEpg() {
+        val ch = channel ?: return
+        val url = vm.repo.prefs.epgUrl
+        if (url.isBlank()) {
+            epgPrograms = emptyList()
+            return
+        }
+        showEpg = true
+        epgLoading = true
+        liveScope.launch {
+            val key = ch.tvgId.ifBlank { ch.epg.ifBlank { ch.name } }
+            com.misatv.compose.data.EpgCatchup.fetch(url, key)
+                .onSuccess { epgPrograms = it }
+                .onFailure { epgPrograms = emptyList() }
+            epgLoading = false
+        }
+    }
     var controls by remember { mutableStateOf(true) }
     // 音量完全跟随系统媒体音量。
     var volume by remember { mutableFloatStateOf(systemVolumeRatio(context)) }
@@ -1579,6 +1599,9 @@ fun LivePlayerPage(vm: AppViewModel) {
     // 用户明确要求「竖屏居中、横屏不溢出」，故回到 FIT；想要无黑边可点比例按钮切 ZOOM。
     var fit by remember { mutableIntStateOf(0) }
     var showInfo by remember { mutableStateOf(false) }
+    var showEpg by remember { mutableStateOf(false) }
+    var epgPrograms by remember { mutableStateOf<List<com.misatv.compose.data.EpgCatchup.Program>>(emptyList()) }
+    var epgLoading by remember { mutableStateOf(false) }
     var playError by remember { mutableStateOf<String?>(null) }
     var autoSwitchTried by remember { mutableStateOf(false) }
     // v51：直播页支持横屏/竖屏切换（默认横屏），与点播一致。
@@ -1764,6 +1787,9 @@ fun LivePlayerPage(vm: AppViewModel) {
                         Text("${channel?.group ?: "直播"} · ${vm.site?.displayName.orEmpty()}",
                             color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
                     }
+                    IconButton(onClick = { loadEpg() }) {
+                        Icon(Icons.Filled.CalendarMonth, "节目单/回看", tint = Color.White)
+                    }
                     IconButton(onClick = { showInfo = true }) {
                         Icon(Icons.Default.Info, "频道信息", tint = Color.White)
                     }
@@ -1827,6 +1853,68 @@ fun LivePlayerPage(vm: AppViewModel) {
         }
         Box(Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 100.dp)) {
             VolumeHud(volume, volumeHudVisible)
+        }
+
+        if (showEpg) {
+            AlertDialog(
+                onDismissRequest = { showEpg = false },
+                title = { Text("${channel?.name ?: "直播"} · 节目单") },
+                text = {
+                    Column {
+                        if (vm.repo.prefs.epgUrl.isBlank()) {
+                            Text("未配置 EPG 地址。请在「设置 → 直播源」填写 XMLTV 节目单地址后使用。",
+                                style = MaterialTheme.typography.bodySmall)
+                        } else if (epgLoading) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text("正在加载节目单…", style = MaterialTheme.typography.bodySmall)
+                            }
+                        } else if (epgPrograms.isEmpty()) {
+                            Text("没有节目单数据（频道可能未列入该 EPG 源）。", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            val canCatchup = channel?.canCatchup == true
+                            if (!canCatchup) {
+                                Text("该频道未声明回看能力，仅显示节目单。",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                                androidx.compose.foundation.lazy.items(epgPrograms) { p ->
+                                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(p.title, style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = if (p.isLive) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (p.isLive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            val catchupUrl = channel?.let { com.misatv.compose.data.EpgCatchup.buildCatchupUrl(it, p) }
+                                            if (canCatchup && (p.isPast || p.isLive) && catchupUrl != null) {
+                                                TextButton(onClick = {
+                                                    showEpg = false
+                                                    val (pure, inline) = com.misatv.compose.player.PlayerHub.splitUrlHeaders(catchupUrl)
+                                                    val h = liveHeaders(pure).toMutableMap().apply { putAll(inline) }
+                                                    liveScope.launch {
+                                                        PlayerHub.playLive(context, pure, channel?.name ?: "回看",
+                                                            "回看 · ${p.rangeFmt()}", extraHeaders = h)
+                                                    }
+                                                }) { Text(if (p.isLive) "从头看" else "回看") }
+                                            } else {
+                                                Text(if (p.isLive) "直播中" else if (p.isPast) "已结束" else "未开始",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                                            }
+                                        }
+                                        Text("${p.rangeFmt()}", style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showEpg = false }) { Text("关闭") } },
+            )
         }
 
         if (showInfo) {
