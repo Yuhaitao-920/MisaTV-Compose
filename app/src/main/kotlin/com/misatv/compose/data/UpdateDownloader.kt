@@ -57,56 +57,46 @@ object UpdateDownloader {
         cancel: CancelFlag,
         onProgress: (received: Long, total: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
-        try {
-            if (url.isBlank()) error("没有 APK 下载地址")
+        if (url.isBlank()) return@withContext Result.failure(IllegalArgumentException("没有 APK 下载地址"))
+        // v128 上游 github_proxy：GitHub 下载先走 gh-proxy 加速，失败直连兜底。
+        // 每个候选独立尝试；换线路时删掉残留从头下（不同线路的 Range 语义可能不同）。
+        val candidates = NetReliability.ghProxyCandidates(url)
+        var lastError: Throwable = IllegalStateException("下载失败")
+        for (candidate in candidates) {
+            if (cancel.cancelled) return@withContext Result.failure(DownloadAborted())
             val file = apkFile(context)
-            // 校验已下载部分：若与期望大小不符，从 0 开始
-            var already = if (file.exists()) file.length() else 0L
-            if (expectedSize > 0 && already > expectedSize) {
-                file.delete(); already = 0
-            }
-
-            val builder = Request.Builder().url(url).header("User-Agent", "MisaTV-Compose").get()
-            if (already > 0) builder.header("Range", "bytes=$already-")
-            val req = builder.build()
-
-            var restarted = false
-            client.newCall(req).execute().use { res ->
+            try {
+                if (file.exists()) file.delete()
+                val req = Request.Builder().url(candidate).header("User-Agent", "MisaTV-Compose").get().build()
+                com.misatv.compose.RuntimeLog.log("UpdateDownloader", "下载线路 ${candidate.substringBefore("?")}")
+                client.newCall(req).execute().use { res ->
+                    if (cancel.cancelled) throw DownloadAborted()
+                    if (!res.isSuccessful) error("下载失败：HTTP ${res.code}")
+                    stream(res, file, 0, expectedSize, cancel, onProgress)
+                }
                 if (cancel.cancelled) throw DownloadAborted()
-                if (res.code == 416 && already > 0) {
-                    // 服务端不接受该 Range：删掉残留，稍后从头重下
-                    file.delete(); restarted = true
-                    return@use
+                // SHA256 校验；不匹配视为该线路拿到了错误内容，换下一条。
+                if (digest.startsWith("sha256:", ignoreCase = true)) {
+                    val want = digest.substringAfter("sha256:").trim().lowercase()
+                    val got = sha256(file)
+                    if (want.isNotBlank() && want != got) {
+                        file.delete()
+                        throw IllegalStateException("APK 校验失败（SHA256 不匹配）")
+                    }
                 }
-                if (!res.isSuccessful && res.code != 206) error("下载失败：HTTP ${res.code}")
-                stream(res, file, already, expectedSize, cancel, onProgress)
-            }
-            if (cancel.cancelled) throw DownloadAborted()
-            if (restarted) {
-                val req2 = Request.Builder().url(url).header("User-Agent", "MisaTV-Compose").get().build()
-                client.newCall(req2).execute().use { res2 ->
-                    if (!res2.isSuccessful) error("下载失败：HTTP ${res2.code}")
-                    stream(res2, file, 0, expectedSize, cancel, onProgress)
+                com.misatv.compose.RuntimeLog.log("UpdateDownloader", "下载完成 ${file.length()} bytes ${file.absolutePath}")
+                return@withContext Result.success(file)
+            } catch (e: Throwable) {
+                if (e is DownloadAborted || cancel.cancelled) {
+                    com.misatv.compose.RuntimeLog.log("UpdateDownloader", "下载已取消")
+                    return@withContext Result.failure(e)
                 }
+                lastError = e
+                file.delete()
+                com.misatv.compose.RuntimeLog.log("UpdateDownloader", "线路失败，换下一个：${e.message ?: ""}")
             }
-
-            // SHA256 校验
-            if (digest.startsWith("sha256:", ignoreCase = true)) {
-                val want = digest.substringAfter("sha256:").trim().lowercase()
-                val got = sha256(file)
-                if (want.isNotBlank() && want != got) {
-                    file.delete()
-                    error("APK 校验失败（SHA256 不匹配），已删除损坏文件")
-                }
-            }
-            com.misatv.compose.RuntimeLog.log("UpdateDownloader", "下载完成 ${file.length()} bytes ${file.absolutePath}")
-            Result.success(file)
-        } catch (e: Throwable) {
-            if (e is DownloadAborted || cancel.cancelled) {
-                com.misatv.compose.RuntimeLog.log("UpdateDownloader", "下载已取消")
-            }
-            Result.failure(e)
         }
+        Result.failure(lastError)
     }
 
     private fun stream(

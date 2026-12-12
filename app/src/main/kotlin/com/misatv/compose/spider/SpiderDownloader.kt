@@ -41,17 +41,29 @@ class SpiderDownloader {
     }
 
     private fun downloadOnCurrentThread(url: String, destDir: File): File {
-        val request = Request.Builder().url(url).get().build()
-        val dest = File(destDir, "download_${System.currentTimeMillis()}.tmp")
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw SpiderLoadException("下载失败: HTTP ${response.code}")
-            }
-            val body = response.body ?: throw SpiderLoadException("下载失败: 空响应")
-            body.byteStream().use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
+        // v128 上游 github_proxy：GitHub 蜘蛛/资源先走 gh-proxy 加速，失败直连兜底。
+        val candidates = com.misatv.compose.data.NetReliability.ghProxyCandidates(url)
+        var lastError: Throwable = IllegalStateException("下载失败: 无候选地址")
+        for (candidate in candidates) {
+            val dest = File(destDir, "download_${System.currentTimeMillis()}.tmp")
+            try {
+                val request = Request.Builder().url(candidate).get().build()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw SpiderLoadException("下载失败: HTTP ${response.code}")
+                    }
+                    val body = response.body ?: throw SpiderLoadException("下载失败: 空响应")
+                    body.byteStream().use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    }
+                }
+                return dest
+            } catch (t: Throwable) {
+                lastError = t
+                dest.delete()
+                com.misatv.compose.RuntimeLog.log("SpiderDownloader", "线路失败换下一个: ${candidate.substringBefore("?")} ${t.message ?: ""}")
             }
         }
-        return dest
+        throw SpiderLoadException("下载失败: ${lastError.message ?: lastError}")
     }
 }

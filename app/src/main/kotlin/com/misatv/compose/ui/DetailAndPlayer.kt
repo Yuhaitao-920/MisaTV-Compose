@@ -702,10 +702,32 @@ fun PlayerPage(vm: AppViewModel) {
         }
         com.misatv.compose.party.PartyState.currentPositionMs = { player.currentPosition }
         com.misatv.compose.party.PartyState.currentPaused = { !player.isPlaying }
+        // v128 上游 party_media：房主提供当前可播直链（headers 去登录态后分发），
+        // 没有订阅的观众收到后直接起播并对齐片名/进度。
+        com.misatv.compose.party.PartyState.currentMedia = {
+            val raw = resolvedPlayUrl
+            if (raw.isNullOrBlank()) null else com.misatv.compose.party.PartyMedia(
+                url = raw,
+                headers = com.misatv.compose.party.PartyMedia.sanitizeHeaders(resolvedPlayHeaders),
+                title = vod?.name.orEmpty(),
+                episodeName = episode?.name.orEmpty(),
+                flag = episode?.flag.orEmpty(),
+                positionMs = player.currentPosition.coerceAtLeast(0),
+            )
+        }
+        com.misatv.compose.party.PartyState.onRemoteMedia = { media ->
+            if (media.url.isNotBlank()) {
+                PlayerHub.play(context, media.url, media.title.ifBlank { "一起看" }, media.episodeName, headers = media.headers)
+                if (media.positionMs > 0) player.seekTo(media.positionMs)
+                android.widget.Toast.makeText(context, "已同步房主片源，正在起播", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
         onDispose {
             com.misatv.compose.party.PartyState.onRemoteSeek = null
             com.misatv.compose.party.PartyState.currentPositionMs = null
             com.misatv.compose.party.PartyState.currentPaused = null
+            com.misatv.compose.party.PartyState.currentMedia = null
+            com.misatv.compose.party.PartyState.onRemoteMedia = null
         }
     }
 
