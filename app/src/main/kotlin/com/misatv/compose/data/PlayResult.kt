@@ -55,7 +55,7 @@ fun splitPlayUrlHeaders(raw: String): Pair<String, Map<String, String>> {
     val s = raw.trim()
     if (!s.contains('@')) return s to emptyMap()
     val at = Regex("""@([A-Za-z0-9-]+)=""").find(s) ?: return s to emptyMap()
-    if (at.first().startsWith('@') && at.range.first == 0) return s to emptyMap()
+    if (at.range.first == 0) return s to emptyMap()
     val url = s.substring(0, at.range.first)
     if (!Regex("(?i)^https?://").containsMatchIn(url)) return s to emptyMap()
     val rest = s.substring(at.range.first + 1)
@@ -189,6 +189,7 @@ fun normalizeSpiderPlay(text: String, flag: String = ""): PlayResult {
                 if (value.isNotEmpty()) headers[k] = value
             }
         }
+        else -> {} // null / JsonArray：无显式头
     }
 
     if (reMagnet.containsMatchIn(plain) || reEd2k.containsMatchIn(plain)) {
