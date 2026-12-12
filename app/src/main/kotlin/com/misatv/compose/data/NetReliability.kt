@@ -213,7 +213,7 @@ object NetReliability {
                     }
                 } catch (e: Throwable) {
                     lastError = e
-                    RuntimeLog.log(tag, "取文本失败（${safeUrl(url)} 第${attempt + 1}次）：${e.message ?: ""}")
+                    com.misatv.compose.RuntimeLog.log(tag, "取文本失败（${safeUrl(url)} 第${attempt + 1}次）：${e.message ?: ""}")
                 }
             }
         }
@@ -267,7 +267,7 @@ object NetReliability {
                 } catch (e: Throwable) {
                     lastError = e
                     part.delete()
-                    RuntimeLog.log(tag, "下载失败（${safeUrl(url)} 第${attempt + 1}次）：${e.message ?: ""}")
+                    com.misatv.compose.RuntimeLog.log(tag, "下载失败（${safeUrl(url)} 第${attempt + 1}次）：${e.message ?: ""}")
                 }
             }
         }
