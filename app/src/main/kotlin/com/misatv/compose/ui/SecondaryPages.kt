@@ -2586,7 +2586,7 @@ fun LiveUaPage(vm: AppViewModel) {
                 SectionCard("按地址匹配规则", Icons.Filled.FilterList) {
                     InfoLine("命中第一条启用规则即使用其 UA：普通匹配=地址包含片段；正则=按正则表达式匹配。")
                     Spacer(Modifier.height(10.dp))
-                    itemsIndexed(rules) { idx, rule ->
+                    rules.forEachIndexed { idx, rule ->
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                             shape = RoundedCornerShape(12.dp),

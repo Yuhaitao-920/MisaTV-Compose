@@ -79,7 +79,8 @@ object BackupManager {
     }
 
     /** 把备份写进 Downloads，返回展示用路径（失败返回 null）。 */
-    fun exportToDownloads(context: Context, json: String): String? = try {
+    fun exportToDownloads(context: Context, json: String): String? {
+      return try {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val fileName = "MisaTV-备份-$stamp.json"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -99,12 +100,14 @@ object BackupManager {
             file.writeText(json, Charsets.UTF_8)
             file.absolutePath
         }
-    } catch (_: Throwable) {
+      } catch (_: Throwable) {
         null
+      }
     }
 
     /** 从 Downloads 读取最新一份备份 JSON（供导入预览，展示用）。 */
-    fun latestBackupText(context: Context): String? = try {
+    fun latestBackupText(context: Context): String? {
+      return try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val projection = arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME)
             val cursor = context.contentResolver.query(
@@ -128,7 +131,8 @@ object BackupManager {
             dir.listFiles { f -> f.name.startsWith("MisaTV-备份-") && f.name.endsWith(".json") }
                 ?.maxByOrNull { it.lastModified() }?.readText(Charsets.UTF_8)
         }
-    } catch (_: Throwable) {
+      } catch (_: Throwable) {
         null
+      }
     }
 }

@@ -174,7 +174,7 @@ object WebDav {
         return out.filter { it.name.isNotBlank() }
     }
 
-    private const val PROPFIND_BODY = """
+    private val PROPFIND_BODY = """
         <?xml version="1.0" encoding="utf-8"?>
         <d:propfind xmlns:d="DAV:">
           <d:prop>
