@@ -103,6 +103,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
 import com.misatv.compose.spider.DriveAuth
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -182,7 +184,7 @@ fun MediaLibraryPage(vm: AppViewModel) {
     var servers by remember {
         mutableStateOf(
             runCatching {
-                kotlinx.serialization.decodeFromString<List<ML.Server>>(prefs.mediaServersJson)
+                com.misatv.compose.data.AppJson.decodeFromString<List<ML.Server>>(prefs.mediaServersJson)
             }.getOrDefault(emptyList()).toMutableList()
         )
     }
@@ -201,7 +203,7 @@ fun MediaLibraryPage(vm: AppViewModel) {
     var scanning by remember { mutableStateOf(false) }
 
     fun persist() {
-        prefs.mediaServersJson = kotlinx.serialization.encodeToString(servers)
+        prefs.mediaServersJson = com.misatv.compose.data.AppJson.encodeToString(servers)
     }
 
     fun openServer(srv: ML.Server) {

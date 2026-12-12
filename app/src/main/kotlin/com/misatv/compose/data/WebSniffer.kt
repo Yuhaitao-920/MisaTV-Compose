@@ -1,6 +1,7 @@
 package com.misatv.compose.data
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 
 /**
