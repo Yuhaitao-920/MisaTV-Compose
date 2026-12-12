@@ -1458,14 +1458,25 @@ class Repository private constructor(context: Context) {
                     // 被判定为图片等、需要直接给用户的诊断。
                     return@withContext PlayOutcome(message = unwrapped.message)
                 }
+                // v131 上游 bili_dash_fallback.dart：壳下发 DASH(type=mpd) 时 Media3 无法解码，
+                // 改用 B 站官方 fnval=1 接口取带音轨的单文件 mp4 直链；失败保留原路径。
+                val playable = if (BiliDashFallback.looksLikeShellDash(unwrapped.url)) {
+                    val fallback = try {
+                        BiliDashFallback.resolve(unwrapped.url, flag = flag)
+                    } catch (e: Throwable) {
+                        RuntimeLog.warn("Play", "B站 DASH 回退异常: ${e.message}")
+                        null
+                    }
+                    if (fallback != null && fallback.url.isNotBlank()) fallback else unwrapped
+                } else unwrapped
                 // v123：m3u8 去广告——拉取清单净化，真删了广告段才换成本地清洗后清单。
                 val finalUrl = com.misatv.compose.player.M3u8PurifyBridge.purifyIfNeeded(
-                    appContext(), unwrapped.url, unwrapped.headers,
+                    appContext(), playable.url, playable.headers,
                 )
                 return@withContext PlayOutcome(
                     url = finalUrl,
-                    headers = unwrapped.headers,
-                    message = unwrapped.message,
+                    headers = playable.headers,
+                    message = if (playable !== unwrapped) "B站 DASH 已回退为 MP4 直链" else unwrapped.message,
                 )
             }
             if (normalized.externalLink.isNotBlank()) {

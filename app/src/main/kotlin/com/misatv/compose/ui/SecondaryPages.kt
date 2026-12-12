@@ -2987,6 +2987,10 @@ fun SiteManagePage(vm: AppViewModel) {
                     OutlinedTextField(editApi, { editApi = it }, label = { Text("接口 / api") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(editExt, { editExt = it }, label = { Text("扩展 / ext") }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    Text("参与搜索：在站点列表点搜索图标切换，改完立即生效",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                 }
             },
             confirmButton = {
@@ -3063,9 +3067,24 @@ fun SiteManagePage(vm: AppViewModel) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(s.displayName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(s.api.ifBlank { s.spiderToken }, style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${if (s.searchable != 0) "" else "不参与搜索 · "}${s.api.ifBlank { s.spiderToken }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (s.searchable != 0) 0.65f else 0.45f),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        // v131 上游 ac44715d2：站点列表行直接切换「参与搜索」，只改这一个字段、即时生效。
+                        IconButton(onClick = {
+                            val next = s.searchable == 0
+                            val ok = repo.updateSite(s.key, s.copy(searchable = if (next) 1 else 0))
+                            message = if (ok) "「${s.displayName}」${if (next) "已参与搜索" else "已退出搜索"}"
+                                      else "未找到该站点"
+                        }) {
+                            Icon(Icons.Filled.Search, if (s.searchable != 0) "参与搜索：已开启（点击关闭）" else "参与搜索：已关闭（点击开启）",
+                                tint = if (s.searchable != 0) MaterialTheme.colorScheme.primary
+                                       else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                                modifier = Modifier.size(18.dp))
                         }
                         IconButton(onClick = { openEdit(s) }) { Icon(Icons.Filled.Edit, "编辑", modifier = Modifier.size(18.dp)) }
                         IconButton(onClick = { confirmDelete = s }) { Icon(Icons.Filled.Delete, "删除", modifier = Modifier.size(18.dp)) }
