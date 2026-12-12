@@ -54,10 +54,11 @@ object PartyState {
         }
         c.onChat = { u, m -> if (m.isNotBlank()) messages.add(u.ifBlank { "成员" } to m) }
         c.onRemoteState = { pos, pausedRemote, doSeek, _ ->
-            if (!active || selfSeeking) return@onRemoteState
-            paused = pausedRemote
-            val ms = (pos * 1000).toLong().coerceAtLeast(0)
-            onRemoteSeek?.invoke(ms, pausedRemote, doSeek)
+            if (active && !selfSeeking) {
+                paused = pausedRemote
+                val ms = (pos * 1000).toLong().coerceAtLeast(0)
+                onRemoteSeek?.invoke(ms, pausedRemote, doSeek)
+            }
         }
         c.onError = { msg -> lastError = msg; appendSystem("错误：$msg") }
         c.onDisconnected = { msg ->

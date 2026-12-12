@@ -568,18 +568,27 @@ fun PlayerPage(vm: AppViewModel) {
                     val f = g.getTrackFormat(i)
                     val lang = f.language?.takeIf { it.isNotBlank() && it != "und" } ?: "音轨"
                     val ch = when (f.channelCount) { 2 -> "立体声"; 6 -> "5.1"; 8 -> "7.1"; else -> "" }
-                    val label = listOf(lang, f.label?.takeIf { it.isNotBlank() }, ch, if (f.bitrate > 0) "${f.bitrate / 1000}kbps" else "")
-                        .filter { it.isNotBlank() }.joinToString(" · ")
+                    val bits = if (f.bitrate > 0) "${f.bitrate / 1000}kbps" else ""
+                    val trackLabel: String? = f.label
+                    val parts: List<String> = buildList {
+                        add(lang)
+                        if (!trackLabel.isNullOrBlank()) add(trackLabel)
+                        if (ch.isNotBlank()) add(ch)
+                        if (bits.isNotBlank()) add(bits)
+                    }
+                    val label = parts.joinToString(" · ")
                     tracks += AudioTrackOption(g.mediaTrackGroup.id, i, label)
                 }
             }
-            if (tracks.map { "${it.groupId}:${it.trackIndex}:${it.label}" } != audioTracks.map { "${it.groupId}:${it.trackIndex}:${it.label}" }) {
+            val signature: (AudioTrackOption) -> String = { "${it.groupId}:${it.trackIndex}:${it.label}" }
+            if (tracks.map(signature) != audioTracks.map(signature)) {
                 audioTracks = tracks
-                val ov = player.trackSelectionParameters.overrides[androidx.media3.common.C.TRACK_TYPE_AUDIO]
+                @Suppress("UNCHECKED_CAST")
+                val overrides = player.trackSelectionParameters.overrides as Map<Int, androidx.media3.common.TrackSelectionOverride>
+                val ov = overrides[androidx.media3.common.C.TRACK_TYPE_AUDIO]
                 val selGid = ov?.mediaTrackGroup?.id
                 val selIdx = ov?.trackIndices?.firstOrNull() ?: 0
                 selectedAudioTrack = tracks.indexOfFirst { it.groupId == selGid && it.trackIndex == selIdx }
-                    .let { if (it < 0) tracks.indexOfFirst { t -> t.trackIndex == 0 } else it }
             }
             delay(200)
         }
