@@ -3317,10 +3317,13 @@ fun SkipSegmentsPage(vm: AppViewModel) {
             ctx.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
         }.getOrNull()
         if (text.isNullOrBlank()) { message = "导入失败：无法读取文件"; return@rememberLauncherForActivityResult }
-        val n = runCatching { repo.importSkipSegments(text) }
-            .getOrElse { message = "导入失败：${it.message}"; return@rememberLauncherForActivityResult }
+        val result = runCatching { repo.importSkipSegments(text) }
+        if (result.isFailure) {
+            message = "导入失败：${result.exceptionOrNull()?.message}"
+            return@rememberLauncherForActivityResult
+        }
         recordCount = repo.skipSegments().size
-        message = "已导入 $n 部剧的片头片尾设置"
+        message = "已导入 ${result.getOrNull() ?: 0} 部剧的片头片尾设置"
     }
 
     SubPage("片头片尾") {
