@@ -636,6 +636,15 @@ class Prefs(context: Context) {
         get() = sp.getString("assrt_token", "").orEmpty()
         set(value) = sp.edit().putString("assrt_token", value).apply()
 
+    /** v124 TMDB 封面刮削凭据：v3 API Key 或 v4 Read Access Token（任一即可，留空跳过）。 */
+    var tmdbApiKey: String
+        get() = sp.getString("tmdb_api_key", "").orEmpty()
+        set(value) = sp.edit().putString("tmdb_api_key", value).apply()
+
+    var tmdbReadToken: String
+        get() = sp.getString("tmdb_read_token", "").orEmpty()
+        set(value) = sp.edit().putString("tmdb_read_token", value).apply()
+
     /** v119 自定义字幕 API：每行「名称@URL模板」，占位符 {title}/{year}/{season}/{episode}/{rawName}。 */
     var customSubtitleApis: String
         get() = sp.getString("custom_subtitle_apis", "").orEmpty()

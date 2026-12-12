@@ -1694,7 +1694,13 @@ fun PlayerPage(vm: AppViewModel) {
                 candidates = vm.subtitleCandidates,
                 choices = vm.subtitlePackageChoices,
                 currentName = vm.subtitleName,
-                status = vm.subtitleStatus,
+                status = buildString {
+                    append(vm.subtitleStatus)
+                    if (vm.subtitleHealthBadge.isNotBlank()) {
+                        if (isNotBlank()) append("\n")
+                        append("⚠ ").append(vm.subtitleHealthBadge).append("（内容为剧情梗概，非逐句对白）")
+                    }
+                },
                 loading = vm.subtitleLoading,
                 currentToken = vm.repo.prefs.assrtToken,
                 onSearch = { q, refresh -> vm.searchSubtitles(q, refresh) },

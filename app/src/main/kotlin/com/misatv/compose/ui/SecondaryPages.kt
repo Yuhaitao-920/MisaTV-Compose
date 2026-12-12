@@ -2404,6 +2404,8 @@ fun PlayerSettingsPage() {
     var subtitle by remember { mutableStateOf(prefs.subtitleSize) }
     var assrtToken by remember { mutableStateOf(prefs.assrtToken) }
     var customApis by remember { mutableStateOf(prefs.customSubtitleApis) }
+    var tmdbApiKey by remember { mutableStateOf(prefs.tmdbApiKey) }
+    var tmdbReadToken by remember { mutableStateOf(prefs.tmdbReadToken) }
     var historyLimit by remember { mutableIntStateOf(prefs.historyLimit) }
     SubPage("播放器设置") {
         LazyColumn(Modifier.fillMaxSize()) {
@@ -2469,6 +2471,28 @@ fun PlayerSettingsPage() {
                         modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp),
                         minLines = 3,
                         maxLines = 8,
+                    )
+                }
+            }
+            item {
+                Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    Text("TMDB 封面刮削（可选）", style = MaterialTheme.typography.titleSmall)
+                    Text("站点海报缺失时按片名从 TMDB 补高清封面。填 v3 API Key 或 v4 Read Token 任一即可；留空则不启用。国内直连 api.themoviedb.org 常被 DNS 污染，需先开系统代理。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                    Spacer(Modifier.height(8.dp))
+                    androidx.compose.material3.OutlinedTextField(
+                        value = tmdbApiKey,
+                        onValueChange = { tmdbApiKey = it; prefs.tmdbApiKey = it.trim(); com.misatv.compose.spider.TmdbArtwork.clearCache() },
+                        label = { Text("v3 API Key（32 位）") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    androidx.compose.material3.OutlinedTextField(
+                        value = tmdbReadToken,
+                        onValueChange = { tmdbReadToken = it; prefs.tmdbReadToken = it.trim(); com.misatv.compose.spider.TmdbArtwork.clearCache() },
+                        label = { Text("v4 Read Access Token（eyJ… 开头）") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
                     )
                 }
             }

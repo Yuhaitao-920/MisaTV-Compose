@@ -20,6 +20,10 @@ class SubtitleService(
     private val assrtTokenProvider: () -> String,
     private val customApisProvider: () -> String = { "" },
 ) {
+    init {
+        // v124：字幕包缓存落盘（对齐上游 configurePackageStore）。
+        runCatching { SubtitlePackageStore.configure(com.misatv.compose.data.Repository.appContext()) }
+    }
     /** v119 一条自定义字幕接口：显示名 + URL 模板。 */
     private data class CustomApi(val name: String, val template: String)
 
@@ -314,6 +318,13 @@ class SubtitleService(
     suspend fun download(c: SubtitleCandidate, videoName: String = "", ep: String = ""): SubtitleFile = withContext(Dispatchers.IO) {
         val cacheKey = "${c.providerId}|${c.id}"
         packageCache[cacheKey]?.let { if (it.isNotEmpty()) return@withContext it.first().toFile() }
+        // v124：内存未命中再读落盘缓存（重启后复用，避免重复下载/解压）。
+        SubtitlePackageStore.read(cacheKey)?.let { disk ->
+            if (disk.isNotEmpty()) {
+                packageCache[cacheKey] = disk
+                return@withContext disk.first().toFile()
+            }
+        }
 
         val bytes: ByteArray
         val fileName: String
@@ -329,6 +340,7 @@ class SubtitleService(
                         val name = detail.directName.ifBlank { c.subname }
                         val choice = SubtitleChoice(name, SubtitleParser.extOf(name), text)
                         packageCache[cacheKey] = listOf(choice)
+                        SubtitlePackageStore.write(cacheKey, listOf(choice)) // v124 落盘
                         return@withContext choice.toFile()
                     }
                 }
@@ -356,12 +368,29 @@ class SubtitleService(
         val choices = unpack(bytes, fileName, videoName.ifBlank { c.videoName.ifBlank { c.subname } }, ep.ifBlank { c.episodeHint })
         if (choices.isEmpty()) throw SubtitleException("字幕包内未找到可识别的字幕")
         packageCache[cacheKey] = choices
+        SubtitlePackageStore.write(cacheKey, choices) // v124 落盘
         // 多条时抛异常让 UI 弹出选择；单条直接返回。
         if (choices.size > 1) throw SubtitleChoicesException(choices)
         choices.first().toFile()
     }
 
-    fun cachedChoices(c: SubtitleCandidate): List<SubtitleChoice>? = packageCache["${c.providerId}|${c.id}"]
+    fun cachedChoices(c: SubtitleCandidate): List<SubtitleChoice>? {
+        val key = "${c.providerId}|${c.id}"
+        return packageCache[key] ?: SubtitlePackageStore.read(key)?.also { packageCache[key] = it }
+    }
+
+    /** v124：体检指定字幕文本（SRT/ASS 时间轴），返回「疑似摘要」等徽标；判不出来返回空串。 */
+    fun healthBadgeOf(key: String): String {
+        val choices = packageCache[key] ?: SubtitlePackageStore.read(key) ?: return ""
+        val text = choices.firstOrNull()?.text ?: return ""
+        return inspectSubtitleHealth(text).badge
+    }
+
+    /** 清除落盘字幕缓存（设置页入口调用）。 */
+    fun clearPackageCache() {
+        packageCache.clear()
+        SubtitlePackageStore.clear()
+    }
 
     private fun pickCatSrt(html: String): String? {
         val anchor = Regex("""<a[^>]*?href\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>[\s\S]*?</a>""", RegexOption.IGNORE_CASE)

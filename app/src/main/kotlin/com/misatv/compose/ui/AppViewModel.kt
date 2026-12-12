@@ -290,6 +290,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var subtitlePackageChoices: List<com.misatv.compose.subtitle.SubtitleChoice> by mutableStateOf(emptyList())
     var subtitleLoading: Boolean by mutableStateOf(false)
     var subtitleStatus: String by mutableStateOf("")
+    /** v124：当前字幕的体检徽标（如「疑似摘要（36s/条）」），空串表示正常/未检出。 */
+    var subtitleHealthBadge: String by mutableStateOf("")
     /** 待用户从包内多条里选择的候选（选择时回填）。 */
     private var pendingSubtitleCandidate: SubtitleCandidate? = null
 
@@ -298,6 +300,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val content = repo.prefs.subtitleContent
         if (content.isNotBlank() && subtitleCues.isEmpty()) {
             subtitleCues = SubtitleParser.parse(repo.prefs.subtitleName, content)
+            subtitleHealthBadge = com.misatv.compose.subtitle.inspectSubtitleHealth(content).badge
         }
     }
 
@@ -342,6 +345,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         subtitleName = name
         repo.prefs.subtitleName = name
         repo.prefs.subtitleContent = text
+        // v124：字幕健康体检——识别「AI 摘要/36 秒一条」假字幕，避免用户以为字幕对不上。
+        subtitleHealthBadge = com.misatv.compose.subtitle.inspectSubtitleHealth(text).badge
     }
 
     fun clearSubtitle() {
@@ -350,6 +355,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         repo.prefs.subtitleName = ""
         repo.prefs.subtitleContent = ""
         subtitleStatus = ""
+        subtitleHealthBadge = ""
     }
 
     init {

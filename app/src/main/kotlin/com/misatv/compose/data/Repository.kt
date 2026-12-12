@@ -494,8 +494,13 @@ class Repository private constructor(context: Context) {
             val cleanUrl = url.trim()
             com.misatv.compose.RuntimeLog.log("Import", "导入订阅 url=$cleanUrl")
             val t0 = System.currentTimeMillis()
-            val text = Net.getFast(cleanUrl)
-            RuntimeLog.log("Import", "订阅拉取完成 cost=${System.currentTimeMillis() - t0}ms size=${text.length}")
+            val rawText = Net.getFast(cleanUrl)
+            // v124 对齐上游 config_parser：先解码 base64/CBC-hex/图片尾部内嵌订阅，
+            // 再剥掉前后垃圾字符取最外层 JSON 对象，修复「非裸 JSON 订阅导入失败」。
+            val decoded = ConfigParser.decodePayload(rawText)
+            val text = ConfigParser.trimJsonObject(decoded).ifBlank { decoded }
+            RuntimeLog.log("Import", "订阅拉取完成 cost=${System.currentTimeMillis() - t0}ms size=${text.length}" +
+                if (text !== rawText || text != rawText) "（已解码订阅载体）" else "")
             val root = AppJson.parseToJsonElement(text).jsonObject
             val arr: JsonArray = root["sites"]?.jsonArray
                 ?: root["list"]?.jsonArray
@@ -505,6 +510,18 @@ class Repository private constructor(context: Context) {
                 runCatching { parseSite(el.jsonObject) }.getOrNull()
                     ?.takeIf { it.key.isNotBlank() && it.key !in tombs }
             }
+            // v124 导入报告（对齐上游 ImportReport）：总数/成功/跳过/降级一条日志说清。
+            val report = ConfigParser.buildReport(
+                total = arr.size,
+                ok = parsed.size,
+                skipped = arr.size - parsed.size,
+                warnings = buildList {
+                    if (root.containsKey("storeHouse") && !root.containsKey("sites")) add("storeHouse 仓库格式，已忽略")
+                    if (!decoded.contains("\"sites\"") && !decoded.contains("\"live\"")) add("订阅缺少 sites/live 字段")
+                },
+            )
+            RuntimeLog.log("Import", "导入报告：总 ${report.total} / 成功 ${report.ok} / 跳过 ${report.skipped} / 降级 ${report.degraded}" +
+                if (report.warnings.isNotEmpty()) "；警告：${report.warnings.joinToString("、")}" else "")
             if (tombs.isNotEmpty()) {
                 RuntimeLog.log("Import", "墓碑过滤：跳过 ${tombs.size} 个已删站点")
             }

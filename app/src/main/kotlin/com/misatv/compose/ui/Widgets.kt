@@ -36,10 +36,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,8 +60,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.misatv.compose.data.Repository
 import com.misatv.compose.data.Vod
 import com.misatv.compose.spider.ImageRelay
+import com.misatv.compose.spider.TmdbArtwork
 
 /**
  * 全窗口共享对角渐变背景，1:1 对应上游 AppBackdropPainter。
@@ -258,16 +262,27 @@ fun PosterCard(
     // 覆盖实时解析、持久缓存（旧原始 URL）、豆瓣推荐等所有来源；非豆瓣原样加载。
     val context = LocalContext.current
     var imageFailed by remember(vod.pic) { mutableStateOf(false) }
-    val imageModel = remember(vod.pic) {
-        val displayUrl = ImageRelay.wrap(vod.pic)
-        if (displayUrl != vod.pic) {
+    // v124 TMDB 兜底：站点无海报（pic 为空）且用户配置了 TMDB 凭据时，按片名补一张高清海报。
+    var tmdbPoster by remember(vod.pic, vod.name) { mutableStateOf("") }
+    LaunchedEffect(vod.pic, vod.name) {
+        if (vod.pic.isNotBlank()) return@LaunchedEffect
+        val prefs = Repository.get(context).prefs
+        if (!TmdbArtwork.isConfigured(prefs.tmdbApiKey, prefs.tmdbReadToken)) return@LaunchedEffect
+        val year = Regex("(19|20)\\d{2}").find(vod.name)?.value.orEmpty()
+        val url = TmdbArtwork.poster(vod.name, year, prefs.tmdbApiKey, prefs.tmdbReadToken)
+        if (url.isNotBlank()) { tmdbPoster = url; imageFailed = false }
+    }
+    val effectivePic = if (vod.pic.isNotBlank()) vod.pic else tmdbPoster
+    val imageModel = remember(effectivePic) {
+        val displayUrl = ImageRelay.wrap(effectivePic)
+        if (displayUrl != effectivePic) {
             // 已被改写到中继：中继负责 Referer；这里再补一份 header 作双保险。
             ImageRequest.Builder(context)
                 .data(displayUrl)
                 .addHeader("Referer", "https://www.douban.com/")
                 .build()
         } else {
-            vod.pic
+            effectivePic
         }
     }
     val interactionSource = remember { MutableInteractionSource() }
@@ -289,7 +304,7 @@ fun PosterCard(
                 .aspectRatio(0.68f)
                 .clip(RoundedCornerShape(16.dp))
         ) {
-            if (vod.pic.isNotBlank() && !imageFailed) {
+            if (effectivePic.isNotBlank() && !imageFailed) {
                 AsyncImage(
                     model = imageModel,
                     contentDescription = vod.name,
