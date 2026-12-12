@@ -1881,8 +1881,8 @@ fun LivePlayerPage(vm: AppViewModel) {
                                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
                                 Spacer(Modifier.height(6.dp))
                             }
-                            androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 400.dp)) {
-                                androidx.compose.foundation.lazy.items(epgPrograms) { p ->
+                            LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                                items(epgPrograms) { p ->
                                     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(p.title, style = MaterialTheme.typography.bodyMedium,
