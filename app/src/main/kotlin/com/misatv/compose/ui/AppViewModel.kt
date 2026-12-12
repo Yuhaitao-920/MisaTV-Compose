@@ -173,6 +173,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 本次进入网盘登录是否由播放流程触发；登录成功后需要回到播放页并恢复横屏。 */
     var loginForPlay: Boolean by mutableStateOf(false)
+
+    /** v120 设备流转：本集为接收方临时直链，不写观看历史与断点（对齐上游 ephemeral）。 */
+    var flowEphemeral: Boolean by mutableStateOf(false)
+
+    /** v120 设备流转：服务开关状态（Compose 可见），FeaturesPage 切换时同步。 */
+    var flowReceiveOn: Boolean by mutableStateOf(repo.prefs.flowReceive)
+
+    /** 打开/关闭设备流转接收服务。 */
+    fun setFlowReceive(on: Boolean) {
+        repo.prefs.flowReceive = on
+        flowReceiveOn = on
+        if (on) {
+            val r = com.misatv.compose.data.FlowReceiver.start(getApplication())
+            com.misatv.compose.RuntimeLog.log("FlowReceiver", "用户开启：$r")
+        } else {
+            com.misatv.compose.data.FlowReceiver.stop()
+        }
+    }
+
+    /** v120 设备流转：从载荷合成临时 Vod + 直链 Episode 并用直链起播（不查本地订阅）。 */
+    fun playIncomingFlow(payload: com.misatv.compose.data.FlowReceiver.FlowPayload) {
+        val ep = Episode(
+            name = payload.episodeName.ifBlank { "流转播放" },
+            url = payload.url,
+            flag = payload.flag.ifBlank { "流转" },
+            headers = payload.headers,
+        )
+        val vod = Vod(
+            id = payload.vodId.ifBlank { payload.vodName },
+            name = payload.vodName.ifBlank { "设备流转" },
+            pic = payload.pic,
+            episodes = listOf(ep),
+            siteKey = "__flow__",
+            sourceName = payload.sourceName.ifBlank { payload.fromDevice },
+        )
+        detail = vod
+        currentEpisode = ep
+        flowEphemeral = true
+        com.misatv.compose.RuntimeLog.log("FlowReceiver", "流转起播：${vod.name} ${payload.positionMs}ms")
+    }
     /**
      * 订阅地址输入框内容提升到 VM：无论从主页站点胶囊/设置页哪个入口进入，
      * 导航重建或输入法弹出都不会丢失已输入内容（修复"要输两遍"）。
@@ -589,9 +629,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun saveProgress(vod: Vod, episode: Int, position: Long, duration: Long) {
-        // 无痕模式：不写入观看历史与断点进度（对齐上游 incognito）。
+        // 无痕模式 / 设备流转临时集：不写入观看历史与断点进度（对齐上游 incognito / ephemeral）。
         if (repo.prefs.incognito) {
             com.misatv.compose.RuntimeLog.log("Incognito", "无痕模式：跳过写入观看历史 ${vod.name}")
+            return
+        }
+        if (flowEphemeral) {
+            com.misatv.compose.RuntimeLog.log("FlowReceiver", "流转临时集：跳过写入观看历史 ${vod.name}")
             return
         }
         repo.addHistory(HistoryItem(vod, episode, position, duration))

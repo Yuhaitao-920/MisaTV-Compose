@@ -81,7 +81,8 @@ fun FeaturesPage() {
         item {
             FeatureCard(title = "接收设备流转", icon = Icons.Default.CastConnected, trailing = if (flowReceive) "已开启" else "已关闭") {
                 FeatureToggleRow("接收流转", "接收其他设备推送过来的播放任务并直接播放", flowReceive) {
-                    flowReceive = it; prefs.flowReceive = it
+                    flowReceive = it
+                    vm.setFlowReceive(it)
                 }
             }
         }
@@ -108,7 +109,7 @@ fun FeaturesPage() {
         item { Spacer(Modifier.height(16.dp)) }
         item {
             FeatureCard(title = "老板键", icon = Icons.Default.Block, trailing = bossKey) {
-                FeatureClickRow("老板键", "$bossKey · 点此选择组合键") { showBossKeyDialog = true }
+                FeatureClickRow("老板键", "$bossKey · 点此选择（Android 端：双击返回键快速隐藏应用）") { showBossKeyDialog = true }
             }
         }
         item { Spacer(Modifier.height(16.dp)) }
@@ -160,7 +161,7 @@ fun FeaturesPage() {
             title = { Text("设置老板键") },
             text = {
                 Column {
-                    Text("选择一个组合键，快速隐藏播放界面：", style = MaterialTheme.typography.bodySmall)
+                    Text("选择后生效。Android 端统一映射为「双击返回键」快速隐藏应用并暂停播放：", style = MaterialTheme.typography.bodySmall)
                     listOf("Alt + Q", "Ctrl + H", "双击返回键", "未设置").forEach { key ->
                         Row(Modifier.clickable { bossKey = key }, verticalAlignment = Alignment.CenterVertically) {
                             androidx.compose.material3.RadioButton(selected = bossKey == key, onClick = { bossKey = key })

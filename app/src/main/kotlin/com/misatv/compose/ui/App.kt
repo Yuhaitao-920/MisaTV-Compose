@@ -5,8 +5,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.flow.collect
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -95,6 +99,63 @@ fun AppRoot() {
     val nav = rememberNavController()
     val vm: AppViewModel = viewModel(factory = viewModelFactory { AppViewModel(context.applicationContext as android.app.Application) })
     val actions = remember(nav, vm) { AppActions(nav, vm) }
+
+    // v120 设备流转：冷启动若开关已开则拉起 LAN 接收服务；收到 /flow 载荷弹确认框。
+    var flowIncoming by remember { mutableStateOf<com.misatv.compose.data.FlowReceiver.FlowPayload?>(null) }
+    DisposableEffect(vm.flowReceiveOn) {
+        if (vm.flowReceiveOn) com.misatv.compose.data.FlowReceiver.start(context)
+        // key 变化时 Compose 先 dispose 旧 effect 再执行新 effect，故这里无条件 stop，
+        // 新的 start 随后执行；关闭开关时（新 effect 不 start）服务保持停止。
+        onDispose { com.misatv.compose.data.FlowReceiver.stop() }
+    }
+    LaunchedEffect(Unit) {
+        com.misatv.compose.data.FlowReceiver.incoming.collect { payload ->
+            if (payload != null) flowIncoming = payload
+        }
+    }
+    // 收到流转：确认后在合成临时源上起播（ephemeral 不写历史），播放页据此直接取直链。
+    flowIncoming?.let { payload ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { com.misatv.compose.data.FlowReceiver.consume(); flowIncoming = null },
+            title = { androidx.compose.material3.Text("收到设备流转") },
+            text = {
+                androidx.compose.material3.Text(
+                    "来自「${payload.fromDevice}」的流转：\n《${payload.vodName}》" +
+                        (if (payload.episodeName.isNotBlank()) " · ${payload.episodeName}" else "") +
+                        "\n\n是否在本机播放？本机不会记录该片观看历史。",
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    vm.playIncomingFlow(payload)
+                    vm.repo.cancelActiveSearch()
+                    com.misatv.compose.data.FlowReceiver.consume()
+                    flowIncoming = null
+                    if (nav.currentDestination?.route != "player") nav.navigate("player")
+                }) { androidx.compose.material3.Text("开始播放") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    com.misatv.compose.data.FlowReceiver.consume(); flowIncoming = null
+                }) { androidx.compose.material3.Text("拒绝") }
+            },
+        )
+    }
+
+    // v120 老板键：实时同步当前路由，供 Activity 层判断「根页面首次返回只提示、双击才隐藏」。
+    DisposableEffect(nav) {
+        val listener = object : androidx.navigation.NavController.OnDestinationChangedListener {
+            override fun onDestinationChanged(
+                controller: NavHostController,
+                destination: androidx.navigation.NavDestination,
+                arguments: android.os.Bundle?,
+            ) {
+                com.misatv.compose.BossKey.currentRoute = destination.route ?: "shell"
+            }
+        }
+        nav.addOnDestinationChangedListener(listener)
+        onDispose { nav.removeOnDestinationChangedListener(listener) }
+    }
 
     // 回主屏/切后台立即停音：按 Home 键只触发 Activity ON_STOP，播放器页面不会 dispose，
     // 全局单例 PlayerHub 会继续出声。这里在生命周期层统一暂停（画中画模式 Activity 不 STOP，天然例外）。
@@ -190,6 +251,8 @@ fun AppRoot() {
                 composable("search") { SearchPage(vm) }
             }
         }
+        // v120：启动自动检查更新（对齐上游 update_gate.dart，延迟 3s、每 tag 只提示一次）。
+        UpdateGate()
     }
 }
 

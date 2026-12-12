@@ -1270,22 +1270,15 @@ fun PlayerPage(vm: AppViewModel) {
                         Text("把当前直链交给系统里已安装的播放器（VLC / mpv / MX Player 等）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(0.7f))
                         Spacer(Modifier.height(6.dp))
                         androidx.compose.material3.Button(onClick = {
-                            val url = resolvedPlayUrl
-                            if (url.isBlank()) {
-                                android.widget.Toast.makeText(context, "暂无已解析的播放地址", android.widget.Toast.LENGTH_SHORT).show()
-                            } else {
-                                try {
-                                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-                                        setDataAndType(android.net.Uri.parse(url), "video/*")
-                                        putExtra("headers", java.util.HashMap(resolvedPlayHeaders))
-                                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    context.startActivity(android.content.Intent.createChooser(intent, "选择外部播放器"))
-                                } catch (e: Throwable) {
-                                    android.widget.Toast.makeText(context, "没有可用的外部播放器：${e.message}", android.widget.Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        }) { Text("用外部播放器打开") }
+                            // v120：多集生成 m3u8 选集列表，整部剧交给外部播放器（对齐上游 cast_part.dart）。
+                            com.misatv.compose.player.ExternalPlaylist.open(
+                                context = context,
+                                title = vod?.name.orEmpty(),
+                                episodes = vod?.episodes.orEmpty(),
+                                currentUrl = resolvedPlayUrl.ifBlank { episode?.url.orEmpty() },
+                                headers = resolvedPlayHeaders,
+                            )
+                        }) { Text("用外部播放器打开（多集生成选集列表）") }
 
                         // 下载当前视频（对齐上游 playback_part.dart「下载视频」条目 / download_part.dart）。
                         // 用已解析直链 + 请求头下载到 Downloads/MisaTV，进度回填下载管理页。

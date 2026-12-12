@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -29,6 +30,12 @@ class MainActivity : ComponentActivity() {
         // 对齐上游 AdViewFilter：隐藏加固壳/猫源 JAR 注入到 content 的推广 View。
         AdViewFilter.install(this)
         setContent { AppRoot() }
+    }
+
+    /** v120 老板键：双击返回键快速隐藏应用（对齐上游 boss_key_service）。 */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && BossKey.handleBack(this)) return true
+        return super.onKeyDown(keyCode, event)
     }
 
     companion object {
