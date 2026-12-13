@@ -83,7 +83,7 @@ object HymsCaptchaDialog {
             setTitle("海绵源需要验证")
             setContentView(web)
             setCancelable(false)
-            setOnDismissListener { deferred.tryComplete(null) }
+            setOnDismissListener { deferred.complete(null) }
         }
         dialog.show()
         web.loadUrl(url)
@@ -121,7 +121,7 @@ object HymsCaptchaDialog {
                 "nc_token" to ncToken,
             )
             if (cookies.isNotEmpty()) session["cookie"] = cookies.joinToString("; ")
-            deferred.tryComplete(session)
+            deferred.complete(session)
         }
     }
 }

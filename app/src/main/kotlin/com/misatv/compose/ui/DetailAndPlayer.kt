@@ -115,7 +115,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.nativeKeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
@@ -391,13 +390,13 @@ fun PlayerPage(vm: AppViewModel) {
     val vod = vm.detail
     var episode by remember { mutableStateOf(vm.currentEpisode) }
     var controls by remember { mutableStateOf(true) }
+    var playing by remember { mutableStateOf(false) }
     var controlsFocusHolding by remember { mutableStateOf(false) }
     // v137：对齐上游 chrome_auto_hide.dart——遥控器焦点落在控制栏里时不自动收起。
     val chromeAutoHide = remember {
         com.misatv.compose.player.PlayerChromeAutoHide(onHide = { controls = false }, isPlaying = { playing })
     }
     DisposableEffect(Unit) { onDispose { chromeAutoHide.dispose() } }
-    var playing by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var buffered by remember { mutableLongStateOf(0L) }
@@ -1912,10 +1911,10 @@ fun LivePlayerPage(vm: AppViewModel) {
         val target = list.getOrNull(index)
         channelInput = ""
         if (target == null) {
-            RuntimeLog.warn("Live", "数字键换台越界：$number / ${list.size}")
+            com.misatv.compose.RuntimeLog.warn("Live", "数字键换台越界：$number / ${list.size}")
             return
         }
-        RuntimeLog.log("Live", "数字键换台 -> ${target.name}")
+        com.misatv.compose.RuntimeLog.log("Live", "数字键换台 -> ${target.name}")
         vm.liveChannel = target
         autoSwitchTried = false
         playError = null
@@ -1929,7 +1928,7 @@ fun LivePlayerPage(vm: AppViewModel) {
         val next = if (currentIndex < 0) 0 else (currentIndex + delta).coerceIn(0, list.lastIndex)
         val target = list[next]
         if (target.url == channel?.url) return
-        RuntimeLog.log("Live", "遥控器换台 -> ${target.name}")
+        com.misatv.compose.RuntimeLog.log("Live", "遥控器换台 -> ${target.name}")
         vm.liveChannel = target
         autoSwitchTried = false
         playError = null

@@ -38,7 +38,7 @@ object TvKeys {
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_BUTTON_A -> TvIntent.OK
             KeyEvent.KEYCODE_SPACE -> if (tvSemantics) TvIntent.NONE else TvIntent.OK
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE,
-            KeyEvent.KEYCODE_BROWSER_BACK, KeyEvent.KEYCODE_BUTTON_B -> TvIntent.BACK
+            KeyEvent.KEYCODE_BUTTON_B -> TvIntent.BACK
             KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_C -> TvIntent.MENU
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY,
             KeyEvent.KEYCODE_MEDIA_PAUSE -> TvIntent.PLAY_PAUSE
