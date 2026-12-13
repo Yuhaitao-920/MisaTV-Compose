@@ -941,7 +941,6 @@ fun SubscriptionPage(vm: AppViewModel) {
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     // issue #75：TV 遥控器焦点主动落进输入框，避免"点不动 / 找不到焦点"。
     val urlFocus = remember { FocusRequester() }
     // issue #75：局域网免软键盘导入——服务生命周期跟随本页。
@@ -1011,7 +1010,10 @@ fun SubscriptionPage(vm: AppViewModel) {
                             ),
                             trailingIcon = {
                                 IconButton(onClick = {
-                                    val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty().trim()
+                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    val text = runCatching {
+                                        cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                                    }.getOrDefault("").trim()
                                     if (text.isNotBlank()) { setUrl(text); message = "已从剪贴板粘贴订阅地址" }
                                     else message = "剪贴板里没有可用的订阅地址"
                                 }) { Icon(Icons.Filled.ContentPaste, "粘贴订阅地址", modifier = Modifier.size(20.dp)) }
