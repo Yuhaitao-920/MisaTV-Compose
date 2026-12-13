@@ -459,6 +459,8 @@ fun PlayerPage(vm: AppViewModel) {
     }
     // v122 自动换线：已尝试的「线路|集签名」集合，防循环；切集/重进时清空。
     var autoTriedKeys by remember { mutableStateOf(setOf<String>()) }
+    // issue #73 无缝预加载：本集是否已触发下一集预取（每集只触发一次，换集/回看重置）。
+    var prefetchFiredFor by remember { mutableStateOf("") }
     var showDetailsSettings by remember { mutableStateOf(false) }
     var showDanmakuSettings by remember { mutableStateOf(false) }
     var showSubtitlePanel by remember { mutableStateOf(false) }
@@ -683,8 +685,15 @@ fun PlayerPage(vm: AppViewModel) {
         }
         if (episode == null) episode = ep
         com.misatv.compose.RuntimeLog.log("Play", "播放页开始加载: name=${ep.name} urlHead=${ep.url.take(60)} siteKey=${current.siteKey}")
-        buffering = true
-        val outcome = withContext(kotlinx.coroutines.Dispatchers.IO) { vm.repo.playUrl(current, ep) }
+        // issue #73 无缝预加载：若上一集播放时已提前解析本集地址，直接命中缓存起播，
+        // 省去最耗时的蜘蛛 playerContent 等待。缓存只存成功直链，命中即等价于正常 outcome。
+        val prefetched = if (vm.repo.prefs.episodePrefetch) {
+            com.misatv.compose.player.EpisodePrefetch.get(current.id, ep.url)
+        } else null
+        val outcome = prefetched ?: withContext(kotlinx.coroutines.Dispatchers.IO) { vm.repo.playUrl(current, ep) }
+        if (prefetched != null) {
+            com.misatv.compose.RuntimeLog.log("Play", "命中无缝预加载缓存，跳过解析: name=${ep.name}")
+        }
         if (outcome.url.isNotBlank()) {
             error = null
             // 确认有真实播放地址才横屏播放（needLogin/失败时保持竖屏）。
@@ -757,8 +766,15 @@ fun PlayerPage(vm: AppViewModel) {
         }
         buffering = false
     }
-    // 切集/重进时清空自动换线记录，允许新一轮换线。
-    LaunchedEffect(episode?.url) { autoTriedKeys = emptySet() }
+    // 切集/重进时清空自动换线记录，允许新一轮换线；同时重置预加载触发标记，允许预取新一集的下一集。
+    LaunchedEffect(episode?.url) {
+        autoTriedKeys = emptySet()
+        prefetchFiredFor = ""
+    }
+    // 换剧时只保留当前剧的预加载缓存，避免跨剧命中错误地址。
+    LaunchedEffect(vod?.id) {
+        if (vod != null) com.misatv.compose.player.EpisodePrefetch.retainVod(vod.id)
+    }
 
     // v79：网盘登录返回的横屏恢复已统一收敛到 AppRoot 的全局 effect（监听 resumeFullscreenAfterLogin）。
     // 这里不再单独消费标志，避免与全局 effect 抢时序造成偶发不横屏。
@@ -916,6 +932,24 @@ fun PlayerPage(vm: AppViewModel) {
                 val selGid = ov?.mediaTrackGroup?.id
                 val selIdx = ov?.trackIndices?.firstOrNull() ?: 0
                 selectedAudioTrack = tracks.indexOfFirst { it.groupId == selGid && it.trackIndex == selIdx }
+            }
+            // issue #73 无缝预加载：播到阈值（默认 80%）时，后台提前解析下一集地址并缓存。
+            // 只针对点播连续剧（有 next 集）、只触发一次、开关可控；失败静默不影响当前播放。
+            val curVod = vod
+            val curEp = episode
+            if (vm.repo.prefs.episodePrefetch && curVod != null && curEp != null &&
+                playing && duration > 0 && position >= (duration * vm.repo.prefs.prefetchRatio).toLong() &&
+                prefetchFiredFor != curEp.url
+            ) {
+                val idx = curVod.episodes.indexOfFirst { it.url == curEp.url }
+                val nextEp = if (idx >= 0 && idx + 1 < curVod.episodes.size) curVod.episodes[idx + 1] else null
+                if (nextEp != null) {
+                    prefetchFiredFor = curEp.url
+                    com.misatv.compose.RuntimeLog.log("Play", "触发无缝预加载：${curEp.name} → ${nextEp.name} @${vm.repo.prefs.prefetchRatio}")
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        com.misatv.compose.player.EpisodePrefetch.prefetch(vm.repo, curVod, nextEp)
+                    }
+                }
             }
             delay(200)
         }
