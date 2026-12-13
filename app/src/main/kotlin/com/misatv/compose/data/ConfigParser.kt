@@ -8,6 +8,7 @@ import java.util.zip.GZIPInputStream
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.serialization.json.jsonObject
 
 /**
  * TVBox 订阅配置解析增强（逐函数对齐上游 services/config_parser.dart 的可移植核心）。
