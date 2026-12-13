@@ -156,6 +156,25 @@ fun AppRoot() {
     val vm: AppViewModel = viewModel(factory = viewModelFactory { AppViewModel(context.applicationContext as android.app.Application) })
     val actions = remember(nav, vm, context) { AppActions(nav, vm, context.applicationContext) }
 
+    // v149：对齐上游 player_page.dart initState——导航到播放器/直播页的瞬间就锁定横屏，
+    // 让目标页面首帧即横屏，不再出现"先竖屏进入、解析完地址再旋转"。
+    // 恢复竖屏仍由各播放器页的 onDispose 负责，这里只处理"进入"。
+    DisposableEffect(nav) {
+        val listener = object : androidx.navigation.NavController.OnDestinationChangedListener {
+            override fun onDestinationChanged(
+                controller: androidx.navigation.NavController,
+                destination: androidx.navigation.NavDestination,
+                arguments: android.os.Bundle?,
+            ) {
+                if (destination.route == "player" || destination.route == "livePlayer") {
+                    (context as? android.app.Activity)?.let { forceLandscape(it) }
+                }
+            }
+        }
+        nav.addOnDestinationChangedListener(listener)
+        onDispose { nav.removeOnDestinationChangedListener(listener) }
+    }
+
     // v120 设备流转：冷启动若开关已开则拉起 LAN 接收服务；收到 /flow 载荷弹确认框。
     var flowIncoming by remember { mutableStateOf<com.misatv.compose.data.FlowReceiver.FlowPayload?>(null) }
     DisposableEffect(vm.flowReceiveOn) {
