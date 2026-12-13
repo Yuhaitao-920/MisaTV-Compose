@@ -22,7 +22,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
@@ -89,7 +88,6 @@ fun SettingsPage(vm: AppViewModel) {
     // v126④：订阅备注名（对齐上游 profile_name_sync，链接→名字 LWW 跨端同步）。
     var subName by remember { mutableStateOf(vm.repo.subscriptionName(url)) }
     val keyboard = LocalSoftwareKeyboardController.current
-    val clipboard = LocalClipboardManager.current
     // issue #75：TV 焦点可达 + 剪贴板粘贴，免遥控器逐字输入长订阅地址。
     val urlFocus = remember { FocusRequester() }
     var showJarDialog by remember { mutableStateOf(false) }
@@ -182,7 +180,10 @@ fun SettingsPage(vm: AppViewModel) {
                         keyboardActions = KeyboardActions(onDone = { doImport() }),
                         trailingIcon = {
                             androidx.compose.material3.IconButton(onClick = {
-                                val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty().trim()
+                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                val text = runCatching {
+                                    cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                                }.getOrDefault("").trim()
                                 if (text.isNotBlank()) { setUrl(text); importMessage = "已从剪贴板粘贴订阅地址" }
                                 else importMessage = "剪贴板里没有可用的订阅地址"
                             }) { Icon(Icons.Filled.ContentPaste, "粘贴订阅地址", modifier = Modifier.size(18.dp)) }
