@@ -1238,6 +1238,9 @@ fun PlayerPage(vm: AppViewModel) {
                                 },
                         ) {
                             val frac = if (duration > 0) (position.coerceIn(0, duration).toFloat() / duration) else 0f
+                            // v139①：已缓冲区间（对齐上游 e4ee47a9 _BufferedBarPainter）。
+                            // 取 Media3 bufferedPosition；画在轨道上、已播放部分之下，白色半透明。
+                            val bufFrac = if (duration > 0) (buffered.coerceIn(0, duration).toFloat() / duration) else 0f
                             val thumb = 9.dp
                             val thumbPx = with(LocalDensity.current) { thumb.toPx() }
                             val xPx = (constraints.maxWidth * frac - thumbPx / 2f).coerceAtLeast(0f)
@@ -1245,6 +1248,11 @@ fun PlayerPage(vm: AppViewModel) {
                             // 轨道（2dp 细线，垂直居中）
                             Box(Modifier.align(Alignment.CenterStart).fillMaxWidth().height(2.dp)
                                 .clip(RoundedCornerShape(1.dp)).background(Color.White.copy(alpha = 0.32f)))
+                            // 已缓冲部分（2dp 细线，白色 55% 透明，垫在已播放之下）
+                            if (bufFrac > frac) {
+                                Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(bufFrac.coerceAtMost(1f)).height(2.dp)
+                                    .clip(RoundedCornerShape(1.dp)).background(Color.White.copy(alpha = 0.55f)))
+                            }
                             // 已播放部分（2dp 细线）
                             Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(frac.coerceAtLeast(0f)).height(2.dp)
                                 .clip(RoundedCornerShape(1.dp)).background(Color.White))

@@ -7,6 +7,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -31,8 +32,45 @@ object PlayerHub {
 
     private const val DEFAULT_UA = "okhttp/3.12.0"
 
+    /** v139②：当前 ExoPlayer 实例应用的缓冲参数（毫秒），用于设置变化时换集重建。 */
+    @Volatile
+    private var appliedBufferMinMs = -1
+    @Volatile
+    private var appliedBufferMaxMs = -1
+
+    /** 读取当前缓冲设置（毫秒），min/max 保证 max >= min+500。 */
+    private fun bufferSettingsMs(context: Context): Pair<Int, Int> {
+        val prefs = com.misatv.compose.data.Prefs(context.applicationContext)
+        val minMs = (prefs.bufferMinSec * 1000f).toInt().coerceIn(200, 30_000)
+        val rawMaxMs = (prefs.bufferMaxSec * 1000f).toInt().coerceIn(1_000, 120_000)
+        val maxMs = rawMaxMs.coerceAtLeast(minMs + 500).coerceAtMost(120_000)
+        return minMs to maxMs
+    }
+
+    /**
+     * v139②：按当前缓冲设置重建播放器实例（换集 / 冷启动调用，避免打断正在播放的实例）。
+     * 参数未变则直接复用；变化则释放旧实例、下次 get 时用新 DefaultLoadControl 构建。
+     */
+    fun ensureBufferSettings(context: Context) {
+        val (minMs, maxMs) = bufferSettingsMs(context)
+        if (minMs == appliedBufferMinMs && maxMs == appliedBufferMaxMs && instance != null) return
+        synchronized(this) {
+            if (minMs == appliedBufferMinMs && maxMs == appliedBufferMaxMs && instance != null) return
+            runCatching { instance?.release() }
+            instance = null
+            appliedBufferMinMs = minMs
+            appliedBufferMaxMs = maxMs
+        }
+    }
+
     fun get(context: Context): ExoPlayer = instance ?: synchronized(this) {
         instance ?: run {
+            // v139②：先确保缓冲参数已同步到实例标记。
+            if (appliedBufferMinMs < 0) {
+                val (minMs, maxMs) = bufferSettingsMs(context)
+                appliedBufferMinMs = minMs
+                appliedBufferMaxMs = maxMs
+            }
             // 对齐上游直播 UA（okhttp/3.12.0），部分 CDN 只对常见 UA 返回流。
             val http = DefaultHttpDataSource.Factory()
                 .setUserAgent(DEFAULT_UA)
@@ -45,8 +83,20 @@ object PlayerHub {
             val dataSource = ObservingDataSourceFactory(baseDataSource)
             val sourceFactory = DefaultMediaSourceFactory(context.applicationContext)
                 .setDataSourceFactory(dataSource)
+            // v139②：起播预缓冲 / 最大缓冲（对齐上游 _applyBufferRange 的 min/max 语义）。
+            // Media3 1.5.1 用 setBufferDurationsMs(min, max, forPlayback, afterRebuffer)：
+            // forPlayback=起播预缓冲；min 需 >= forPlayback，故取同一值；max=最大缓冲。
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    appliedBufferMinMs,
+                    appliedBufferMaxMs,
+                    appliedBufferMinMs,
+                    appliedBufferMinMs,
+                )
+                .build()
             ExoPlayer.Builder(context.applicationContext)
                 .setMediaSourceFactory(sourceFactory)
+                .setLoadControl(loadControl)
                 .setHandleAudioBecomingNoisy(true)
                 .build()
                 .also { instance = it }
@@ -119,6 +169,7 @@ object PlayerHub {
         headers: Map<String, String> = emptyMap(),
     ) {
         if (url.isBlank()) return
+        ensureBufferSettings(context) // v139②：缓冲设置变化时换集生效
         val player = get(context)
         applyRequestHeaders(headers)
         val item = MediaItem.Builder()

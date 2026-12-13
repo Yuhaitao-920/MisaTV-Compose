@@ -81,6 +81,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -2512,6 +2513,8 @@ fun PlayerSettingsPage() {
     var tmdbApiKey by remember { mutableStateOf(prefs.tmdbApiKey) }
     var tmdbReadToken by remember { mutableStateOf(prefs.tmdbReadToken) }
     var historyLimit by remember { mutableIntStateOf(prefs.historyLimit) }
+    var bufferMin by remember { mutableFloatStateOf(prefs.bufferMinSec) }
+    var bufferMax by remember { mutableFloatStateOf(prefs.bufferMaxSec) }
     SubPage("播放器设置") {
         LazyColumn(Modifier.fillMaxSize()) {
             item { PageTitle("播放", "默认播放参数", showTitle = false) }
@@ -2533,6 +2536,34 @@ fun PlayerSettingsPage() {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("自适应", "拉伸", "填充", "16:9", "4:3", "原始").forEachIndexed { i, label ->
                             FilterChip(selected = fit == i, onClick = { fit = i; prefs.playerFit = i }, label = { Text(label) })
+                        }
+                    }
+                }
+            }
+            item {
+                Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    Text("播放缓冲（换集后生效）", style = MaterialTheme.typography.titleSmall)
+                    Text("起播预缓冲越大越稳、最大缓冲越大越抗卡顿，代价是更多内存与流量。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                    Spacer(Modifier.height(8.dp))
+                    Text("起播预缓冲", style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0.5f, 1f, 2f, 3f, 5f).forEach { s ->
+                            FilterChip(selected = bufferMin == s, onClick = {
+                                bufferMin = s; prefs.bufferMinSec = s
+                                if (bufferMax < s + 0.5f) { bufferMax = s + 1f; prefs.bufferMaxSec = bufferMax }
+                            }, label = { Text("${s}s") })
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("最大缓冲", style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(2f, 4f, 8f, 15f, 30f).forEach { s ->
+                            FilterChip(selected = bufferMax == s, onClick = {
+                                bufferMax = s; prefs.bufferMaxSec = s
+                                if (bufferMin > s - 0.5f) { bufferMin = (s - 1f).coerceAtLeast(0.2f); prefs.bufferMinSec = bufferMin }
+                            }, label = { Text("${s}s") })
                         }
                     }
                 }

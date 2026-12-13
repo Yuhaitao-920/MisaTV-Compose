@@ -677,6 +677,16 @@ class Prefs(context: Context) {
         get() = sp.getInt("player_fit", 0)
         set(value) = sp.edit().putInt("player_fit", value).apply()
 
+    /** v139②：起播预缓冲秒数（对齐上游 PlayerSettings.bufferMinSec，默认 1.0，clamp 0.2~30）。 */
+    var bufferMinSec: Float
+        get() = sp.getFloat("buffer_min_sec", 1f).coerceIn(0.2f, 30f)
+        set(value) = sp.edit().putFloat("buffer_min_sec", value.coerceIn(0.2f, 30f)).apply()
+
+    /** v139②：最大缓冲秒数（对齐上游 PlayerSettings.bufferMaxSec，默认 4.0，clamp 1~120）。 */
+    var bufferMaxSec: Float
+        get() = sp.getFloat("buffer_max_sec", 4f).coerceIn(1f, 120f)
+        set(value) = sp.edit().putFloat("buffer_max_sec", value.coerceIn(1f, 120f)).apply()
+
     var danmakuEnabled: Boolean
         get() = sp.getBoolean("danmaku", false)
         set(value) = sp.edit().putBoolean("danmaku", value).apply()
