@@ -724,23 +724,35 @@ fun SyncPage(vm: AppViewModel) {
         busy = true; syncMessage = "正在 WebDAV 同步…"
         scope.launch {
             val fileUrl = com.misatv.compose.data.WebDav.absoluteUrl(prefs.webdavUrl, path)
-            val payload = com.misatv.compose.data.BackupManager.collect(prefs, repo.currentSitesJson())
-            val mine = com.misatv.compose.data.BackupManager.toJson(payload)
-            // 先取远端：有则按 exportedAt 取较新一份；无则上传本机。
+            val sync = com.misatv.compose.data.SyncBundle
+            val mine = sync.toJson(repo.buildSyncBundle())
+            // v136：逐类 LWW 合并（历史/收藏/片头片尾/订阅名各自按时间取新），
+            // 不再用整包 newer-wins 覆盖，两端新增的数据都不会丢。
             val remote = com.misatv.compose.data.WebDav.getText(fileUrl, prefs.webdavUser, prefs.webdavPassword).getOrNull()
             if (remote.isNullOrBlank()) {
                 val put = com.misatv.compose.data.WebDav.putText(fileUrl, prefs.webdavUser, prefs.webdavPassword, mine)
-                syncMessage = put.fold({ "已上传本机备份到 WebDAV：$path" }, { "上传失败：${it.message}" })
+                syncMessage = put.fold({ "已上传本机同步包到 WebDAV：$path" }, { "上传失败：${it.message}" })
             } else {
-                val r = com.misatv.compose.data.BackupManager.parse(remote)
-                val m = com.misatv.compose.data.BackupManager.parse(mine)
-                if (r.isSuccess && m.isSuccess && r.getOrThrow().exportedAt > m.getOrThrow().exportedAt) {
-                    repo.applyBackup(r.getOrThrow())
-                    syncMessage = "已拉取远端较新备份并应用"
-                } else {
-                    val put = com.misatv.compose.data.WebDav.putText(fileUrl, prefs.webdavUser, prefs.webdavPassword, mine)
-                    syncMessage = put.fold({ "本机备份较新，已上传到 WebDAV" }, { "上传失败：${it.message}" })
-                }
+                sync.fromJson(remote)
+                    .onSuccess { incoming ->
+                        val report = repo.applySyncBundle(incoming)
+                        // 合并后把最新同步包写回远端，保持两端收敛（双向同步）。
+                        val mergedJson = sync.toJson(repo.buildSyncBundle())
+                        val put = com.misatv.compose.data.WebDav.putText(fileUrl, prefs.webdavUser, prefs.webdavPassword, mergedJson)
+                        val suffix = put.fold({ "，已回写远端" }, { "，回写失败：${it.message}" })
+                        val from = if (report.remoteDevice.isNotBlank()) "（来自 ${report.remoteDevice}）" else ""
+                        syncMessage = report.summary + suffix + from
+                    }
+                    .onFailure {
+                        // 远端是旧版整包备份 JSON，无法解析为 SyncBundle：退回旧行为
+                        com.misatv.compose.data.BackupManager.parse(remote)
+                            .onSuccess { b ->
+                                repo.applyBackup(b)
+                                val put = com.misatv.compose.data.WebDav.putText(fileUrl, prefs.webdavUser, prefs.webdavPassword, mine)
+                                syncMessage = "远端为旧版备份，已导入" + put.fold({ "并升级为同步包" }, { "（回写失败：${it.message}）" })
+                            }
+                            .onFailure { e -> syncMessage = "同步失败：远端数据无法识别（${e.message}）" }
+                    }
             }
             busy = false
         }

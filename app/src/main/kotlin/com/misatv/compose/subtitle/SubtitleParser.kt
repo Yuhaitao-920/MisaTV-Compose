@@ -162,6 +162,13 @@ internal object SubtitleNormalizer {
     )
     private val cjkRun = Regex("[\\u4e00-\\u9fff]{2,}")
 
+    /** v136：集号提取前要抹掉的非集号数字（体积/分辨率/位深/声道/帧率 + 音频编码串）。 */
+    private val nonEpisodeNumbers = Regex(
+        "(\\d+(\\.\\d+)?\\s*[GgMm][Bb]|\\d{3,4}[pPiI]|\\d+\\s*[Bb]it|\\d+\\.\\d+|\\d+\\s*[Ff][Pp][Ss])|" +
+            "(dts|truehd|atmos|dd\\+?|eac3|ac3|aac|flac|opus)[-_.a-z0-9]*",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun normalizeTitle(name: String): String {
         var title = name.replace(blockRe, " ")
         title = title.split(Regex("[-—–]\\s*第\\s*\\d+\\s*[集话][^-—–]*")).firstOrNull().orEmpty()
@@ -198,18 +205,22 @@ internal object SubtitleNormalizer {
     }
 
     fun extractEp(name: String): String {
+        // 顺序有讲究：先 S01E10 再 E10，再中文「第N集」，最后括号里的「(第N集)」。
         val patterns = listOf(
             Regex("\\b[Ss](\\d{1,3})[Ee](\\d{1,3})\\b"),
             Regex("\\b[Ee](\\d{1,3})\\b"),
             Regex("第\\s*(\\d{1,3})\\s*[集话季](?:\\s*[-~]\\s*第?\\s*(\\d{1,3})\\s*[集话季])?"),
+            Regex("[（(\\[]\\s*第?\\s*(\\d{1,3})\\s*[集话][）)\\] ]"),
         )
         for (re in patterns) {
-            val m = re.find(name) ?: continue
-            val raw = m.groupValues.getOrNull(2)?.takeIf { it.isNotEmpty() } ?: m.groupValues.getOrNull(1)
-            if (!raw.isNullOrEmpty()) return raw.trimStart('0').ifEmpty { "0" }
+            for (m in re.findAll(name)) {
+                val raw = m.groupValues.getOrNull(2)?.takeIf { it.isNotEmpty() } ?: m.groupValues.getOrNull(1)
+                if (!raw.isNullOrEmpty()) return raw.trimStart('0').ifEmpty { "0" }
+            }
         }
-        val cleaned = name.replace(blockRe, " ")
-            .replace(Regex("(\\d+(\\.\\d+)?\\s*[GgMm][Bb]|\\d{3,4}[pPiI]|\\d+\\s*[Bb]it|\\d+\\.\\d+|\\d+\\s*[Ff][Pp][Ss])"), " ")
+        // v136：退化路径先抹掉体积/分辨率/声道/位深/帧率与音频编码串，
+        // 否则 `[82.2GB]2160p…` 会取到 82、`DTS-HD.MA.5.1` 会取到 5。
+        val cleaned = name.replace(blockRe, " ").replace(nonEpisodeNumbers, " ")
         return Regex("(?<![0-9A-Za-z])(\\d{1,3})(?![0-9])").find(cleaned)?.groupValues?.get(1)?.trimStart('0')?.ifEmpty { "0" } ?: ""
     }
 
@@ -240,9 +251,29 @@ internal object SubtitleNormalizer {
         val stripped = k.replace(Regex("[Ss]\\d{1,3}[Ee]\\d{1,3}"), " ")
             .replace(Regex("\\b[Ee]\\d{1,3}\\b"), " ")
             .replace(qualityRe, " ")
+            .replace(nonEpisodeNumbers, " ")
             .replace(labelRe, " ")
             .replace(Regex("[\\s._\\-·/&+,:;|]+"), " ").trim()
         if (stripped == k) return false
         return stripped.replace(Regex("[\\d\\s._\\-·/&+,:;|]+"), "").length < 2
+    }
+
+    /** v136：归一后的完整查询对象（对齐上游 normalizeSubtitleQuery）。 */
+    data class NormalizedQuery(val title: String, val ep: String)
+
+    fun normalizedQuery(name: String): NormalizedQuery = NormalizedQuery(normalizeTitle(name), extractEp(name))
+
+    /** v136：拼成单个检索词「剧名 [集号]」（对齐上游 buildSearchQuery）。 */
+    fun buildSearchQuery(name: String): String {
+        val q = normalizedQuery(name)
+        return (q.title + if (q.ep.isEmpty()) "" else " ${q.ep}").trim()
+    }
+
+    /** v136：取剧名副名（优先已知标题，否则从资源名按 -—–~ 截第一段）。 */
+    fun animeTitleForQuery(resourceName: String, knownTitle: String? = null): String {
+        val t = knownTitle?.trim().orEmpty()
+        if (t.isNotEmpty()) return t
+        val seg = resourceName.split(Regex("[-—–~]")).firstOrNull()?.trim().orEmpty()
+        return if (seg.isNotEmpty()) seg else resourceName.trim()
     }
 }

@@ -344,6 +344,73 @@ class Repository private constructor(context: Context) {
         RuntimeLog.log("Backup", "备份已导入：站点 ${sites.size} / 收藏 ${_favorites.value.size} / 历史 ${_history.value.size}")
     }
 
+    // ── v136：多端同步包（逐类 LWW，对齐上游 sync_bundle.dart）─────────────────
+
+    /** 读取历史删除墓碑（key→version）。 */
+    private fun historyTombstones(): Map<String, String> = runCatching {
+        AppJson.parseToJsonElement(prefs.historyTombstonesJson).jsonObject.entries
+            .associate { it.key to it.value.jsonPrimitive.content }
+    }.getOrDefault(emptyMap())
+
+    /** 构造本机同步包：四类数据各自带时间戳/墓碑，可被任一端 LWW 合并。 */
+    fun buildSyncBundle(deviceName: String = ""): SyncBundle.Data = SyncBundle.Data(
+        exportedAt = System.currentTimeMillis(),
+        deviceName = deviceName.ifBlank { "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim() },
+        historyItems = _history.value.toList(),
+        historyTombstones = historyTombstones(),
+        historyClearVersion = prefs.historyClearVersion,
+        favorites = _favorites.value.map { runCatching { AppJson.encodeToString(it) }.getOrDefault("") }.filter { it.isNotBlank() },
+        favoriteTimes = favoriteTimes(),
+        skips = skipEntries(),
+        profileNames = ProfileNameSync.decode(prefs.profileNamesJson),
+    )
+
+    /**
+     * 合并远端同步包并落盘（返回上报结果）。
+     * 历史走 HistorySync 墓碑内核，收藏/片头片尾/订阅名各自 LWW。
+     */
+    fun applySyncBundle(incoming: SyncBundle.Data): SyncBundle.MergeReport {
+        val merged = SyncBundle.merge(
+            incoming = incoming,
+            currentHistory = _history.value.toList(),
+            currentTombstones = historyTombstones(),
+            currentClear = prefs.historyClearVersion,
+            currentFavorites = _favorites.value.toList(),
+            currentFavoriteTimes = favoriteTimes(),
+            currentSkips = skipEntries(),
+            currentProfileNames = ProfileNameSync.decode(prefs.profileNamesJson),
+            keepLimit = prefs.historyLimit,
+        )
+        // 历史
+        _history.value = merged.history.items
+        prefs.historyJson = AppJson.encodeToString(merged.history.items)
+        prefs.historyTombstonesJson = AppJson.encodeToString(merged.history.deletedVersions)
+        prefs.historyClearVersion = merged.history.clearVersion.orEmpty()
+        // 收藏
+        _favorites.value = merged.favorites
+        prefs.favoritesJson = AppJson.encodeToString(merged.favorites)
+        prefs.favoriteTimesJson = AppJson.encodeToString(merged.favoriteTimes)
+        // 片头片尾：同步包里带 at；同时把 at 合回 skipSegmentsJson（保留原记录内容）
+        val skipsJson = buildJsonRecordMap(merged.skips)
+        prefs.skipEntriesJson = skipsJson
+        prefs.skipSegmentsJson = AppJson.encodeToString(merged.skips.mapValues { it.value.record })
+        // 订阅名
+        prefs.profileNamesJson = ProfileNameSync.encode(merged.profileNames)
+        RuntimeLog.log("SyncBundle", merged.report.summary)
+        return merged.report
+    }
+
+    /** 把 SkipEntry 映射序列化成 { key: { record, at } } JSON。 */
+    private fun buildJsonRecordMap(entries: Map<String, SyncBundle.SkipEntry>): String =
+        kotlinx.serialization.json.buildJsonObject {
+            for ((key, entry) in entries) {
+                put(key, kotlinx.serialization.json.buildJsonObject {
+                    put("record", AppJson.encodeToJsonElement(SkipSegments.Record.serializer(), entry.record))
+                    put("at", kotlinx.serialization.json.JsonPrimitive(entry.at))
+                })
+            }
+        }.toString()
+
     /** v126④：给订阅链接设置自定义名（LWW 写入时间戳），供跨端同步。 */
     fun setSubscriptionName(url: String, name: String) {
         val key = ProfileNameSync.normalizeProfileUrlKey(url)
@@ -1570,10 +1637,37 @@ class Repository private constructor(context: Context) {
 
     fun toggleFavorite(vod: Vod) {
         val current = _favorites.value
-        val next = if (current.any { it.id == vod.id }) current.filterNot { it.id == vod.id } else listOf(vod) + current
+        val wasFavorite = current.any { it.id == vod.id }
+        val next = if (wasFavorite) current.filterNot { it.id == vod.id } else listOf(vod) + current
         _favorites.value = next
         prefs.favoritesJson = AppJson.encodeToString(next)
+        // v136：维护收藏时间戳映射（供 SyncBundle 逐类 LWW）。删除时留墓碑时间，
+        // 这样另一端更旧的同一条收藏不会被 resurrect。
+        runCatching {
+            val times = LinkedHashMap(favoriteTimes())
+            times[SyncBundle.favoriteKey(vod)] = System.currentTimeMillis()
+            prefs.favoriteTimesJson = AppJson.encodeToString(times)
+        }
     }
+
+    /** v136：读取收藏 key→updatedAt 映射。 */
+    fun favoriteTimes(): Map<String, Long> = runCatching {
+        val el = AppJson.parseToJsonElement(prefs.favoriteTimesJson)
+        el.jsonObject.entries.associate { it.key to (it.value.jsonPrimitive.content.toLongOrNull() ?: 0L) }
+    }.getOrDefault(emptyMap())
+
+    /** v136：读取片头片尾 key→{记录, at} 映射（缺 at 的旧数据按 0 计）。 */
+    fun skipEntries(): Map<String, SyncBundle.SkipEntry> = runCatching {
+        val el = AppJson.parseToJsonElement(prefs.skipEntriesJson)
+        el.jsonObject.entries.associate { (key, value) ->
+            val obj = value.jsonObject
+            val rec = runCatching {
+                AppJson.decodeFromJsonElement(SkipSegments.Record.serializer(), obj["record"]!!)
+            }.getOrDefault(SkipSegments.Record())
+            val at = obj["at"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+            key to SyncBundle.SkipEntry(rec, at)
+        }
+    }.getOrDefault(emptyMap())
 
     fun isFavorite(id: String): Boolean = _favorites.value.any { it.id == id }
 

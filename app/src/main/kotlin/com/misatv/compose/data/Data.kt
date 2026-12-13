@@ -579,6 +579,16 @@ class Prefs(context: Context) {
         get() = sp.getString("favorites_json", "[]").orEmpty()
         set(value) = sp.edit().putString("favorites_json", value).apply()
 
+    /** v136：收藏 key(vod.id)→updatedAt 毫秒映射，供 SyncBundle 逐类 LWW 合并。 */
+    var favoriteTimesJson: String
+        get() = sp.getString("favorite_times_json", "{}").orEmpty()
+        set(value) = sp.edit().putString("favorite_times_json", value).apply()
+
+    /** v136：片头片尾 key→{记录, at} 映射，供 SyncBundle 逐类 LWW 合并。 */
+    var skipEntriesJson: String
+        get() = sp.getString("skip_entries_json", "{}").orEmpty()
+        set(value) = sp.edit().putString("skip_entries_json", value).apply()
+
     var historyJson: String
         get() = sp.getString("history_json", "[]").orEmpty()
         set(value) = sp.edit().putString("history_json", value).apply()

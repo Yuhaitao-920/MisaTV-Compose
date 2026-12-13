@@ -40,7 +40,9 @@ object PlayerHub {
                 .setReadTimeoutMs(15_000)
                 .setAllowCrossProtocolRedirects(true)
             httpFactory = http
-            val dataSource = DefaultDataSource.Factory(context.applicationContext, http)
+            val baseDataSource = DefaultDataSource.Factory(context.applicationContext, http)
+            // v136：包一层可观测 DataSource，记录 Range/字节数供卡死看门狗与速率计量用。
+            val dataSource = ObservingDataSource.Factory(baseDataSource)
             val sourceFactory = DefaultMediaSourceFactory(context.applicationContext)
                 .setDataSourceFactory(dataSource)
             ExoPlayer.Builder(context.applicationContext)

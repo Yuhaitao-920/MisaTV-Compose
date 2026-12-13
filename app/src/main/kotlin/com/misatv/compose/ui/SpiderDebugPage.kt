@@ -1,5 +1,8 @@
 package com.misatv.compose.ui
 
+import com.misatv.compose.data.family
+import com.misatv.compose.data.kindLabel
+import com.misatv.compose.data.unsupportedReason
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -101,11 +104,21 @@ fun SpiderDebugPage(vm: AppViewModel) {
                     DropdownMenu(expanded = siteExpanded, onDismissRequest = { siteExpanded = false }) {
                         sites.forEachIndexed { i, s ->
                             DropdownMenuItem(
-                                text = { Text(s.displayName) },
+                                text = { Text("${s.displayName}（${s.family.label}）") },
                                 onClick = { siteIndex = i; siteExpanded = false; result = null },
                             )
                         }
                     }
+                }
+                // v136：源家族 / 类型标签（对齐上游 SourceBean.kindLabel + unsupportedReason）
+                selectedSite?.let { s ->
+                    val reason = s.unsupportedReason
+                    Text(
+                        text = "源类型：${s.kindLabel} · 家族 ${s.family.label} · api=${s.api.take(60)}" +
+                            if (reason.isNotBlank()) "\n⚠ $reason" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (reason.isNotBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 

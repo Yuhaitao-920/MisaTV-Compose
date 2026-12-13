@@ -510,13 +510,16 @@ fun PlayerPage(vm: AppViewModel) {
             val bytesPerSec = netSmoother.value / 8.0
             if (bytesPerSec > 0.0 && bytesPerSec < com.misatv.compose.player.DriveSlowSwitch.LOW_SPEED_BYTES_PER_SEC.toDouble()) lowSpeed++
             val sample = com.misatv.compose.player.DriveSlowSwitch.Sample(samples, stalls, lowSpeed)
-            if (com.misatv.compose.player.DriveSlowSwitch.shouldSwitch(
+            // v136：顺序读看门狗——mkv 只顺读、从不 seek 到尾部时，即使没判低速也要提前换链，
+            // 避免一直顺扫到 25 秒超时（对齐上游 play_seek_probe.dart）。
+            val sequentialStuck = com.misatv.compose.player.ObservingDataSource.looksSequentialOnly()
+            if (sequentialStuck || com.misatv.compose.player.DriveSlowSwitch.shouldSwitch(
                     s = sample, isDriveCdn = true, isJarSpider = true, alreadyRetried = false,
                 )) {
                 switched = true
                 val resume = player.currentPosition
                 com.misatv.compose.RuntimeLog.warn(
-                    "DriveSlow", "网盘直链持续低速，重新取链 index=${epNow.name} url=${url.take(120)} resume=${resume}ms"
+                    "DriveSlow", "${if (sequentialStuck) "顺序读未 seek 尾部" else "网盘直链持续低速"}，重新取链 index=${epNow.name} url=${url.take(120)} resume=${resume}ms probe=${com.misatv.compose.player.playSeekProbe}"
                 )
                 android.widget.Toast.makeText(context, "网盘直链速度过慢，正在重新取链…", android.widget.Toast.LENGTH_SHORT).show()
                 val again = withContext(kotlinx.coroutines.Dispatchers.IO) { vm.repo.playUrl(vodNow, epNow) }
