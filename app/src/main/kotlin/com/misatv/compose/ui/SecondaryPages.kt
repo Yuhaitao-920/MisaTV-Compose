@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
@@ -2590,6 +2591,8 @@ fun PlayerSettingsPage() {
     var historyLimit by remember { mutableIntStateOf(prefs.historyLimit) }
     var bufferMin by remember { mutableFloatStateOf(prefs.bufferMinSec) }
     var bufferMax by remember { mutableFloatStateOf(prefs.bufferMaxSec) }
+    var prefetchOn by remember { mutableStateOf(prefs.episodePrefetch) }
+    var prefetchRatio by remember { mutableFloatStateOf(prefs.prefetchRatio) }
     SubPage("播放器设置") {
         LazyColumn(Modifier.fillMaxSize()) {
             item { PageTitle("播放", "默认播放参数", showTitle = false) }
@@ -2639,6 +2642,25 @@ fun PlayerSettingsPage() {
                                 bufferMax = s; prefs.bufferMaxSec = s
                                 if (bufferMin > s - 0.5f) { bufferMin = (s - 1f).coerceAtLeast(0.2f); prefs.bufferMinSec = bufferMin }
                             }, label = { Text("${s}s") })
+                        }
+                    }
+                }
+            }
+            item {
+                Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    SettingRow(Icons.Filled.FastForward, "无缝预加载", "连续剧播到阈值时后台提前解析下一集，切集无需等待；不缓存需登录/外链线路",
+                        trailing = { Switch(checked = prefetchOn, onCheckedChange = {
+                            prefetchOn = it; prefs.episodePrefetch = it
+                        }) })
+                    if (prefetchOn) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("预加载时机", style = MaterialTheme.typography.bodyMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(0.5f, 0.6f, 0.7f, 0.8f, 0.9f).forEach { r ->
+                                FilterChip(selected = kotlin.math.abs(prefetchRatio - r) < 0.01f, onClick = {
+                                    prefetchRatio = r; prefs.prefetchRatio = r
+                                }, label = { Text("${(r * 100).toInt()}%") })
+                            }
                         }
                     }
                 }
