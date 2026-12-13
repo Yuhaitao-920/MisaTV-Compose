@@ -13,8 +13,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -475,10 +473,10 @@ fun PlayerPage(vm: AppViewModel) {
     var showEpisodes by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showLines by remember { mutableStateOf(false) }
-    // issue #81：低频功能收进「更多」二级面板，底栏只留高频按钮。
-    var showMore by remember { mutableStateOf(false) }
-    // issue #76：选集侧栏 / 更多面板打开时，底层控制栏与播放画面让出焦点，避免遥控器光标在两者间乱跳。
-    val sheetOpen = showEpisodes || showMore
+    // v148：「更多」二级面板已移除，全部按钮平铺在控制栏一排。
+    // issue #76：选集侧栏打开时，底层控制栏与播放画面让出焦点，避免遥控器光标在两者间乱跳。
+    // v148：已去掉「更多」面板，sheetOpen 只跟选集侧栏。
+    val sheetOpen = showEpisodes
     val sheetFocus = remember { FocusRequester() }
     LaunchedEffect(sheetOpen) {
         if (sheetOpen) runCatching { sheetFocus.requestFocus() }
@@ -1415,14 +1413,17 @@ fun PlayerPage(vm: AppViewModel) {
                         Text(fmtTime(duration), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
                     }
                     Spacer(Modifier.height(2.dp))
-                    // 控制栏改为单行：选集 / 上一集 / 播放 / 下一集 / 倍速 / 全屏 / 弹幕 / 字幕 / 音量 / 更多
-                    // 全部排在进度条下方同一行（用户要求「控制栏改成一行」）。低频入口仍收在「更多」面板。
-                    // 横屏用标准尺寸、竖屏用紧凑尺寸；纯图标按钮在竖屏改用 BarIcon 绕开 IconButton 的
-                    // 48dp 最小触控尺寸，避免 10 个按钮挤出屏幕。
+                    // v148：控制栏全部按钮平铺在同一排、去掉「更多」二级面板（用户明确要求）。
+                    // 一排放不下时横向滚动，绝不换行、绝不折叠。低频功能（详情/跳过片头片尾/
+                    // 换源/按键帮助/播放设置）也直接平铺进来。横屏标准尺寸、竖屏紧凑尺寸。
                     val barCompact = !fullscreen
                     val btnSize = if (barCompact) 34.dp else 48.dp
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceEvenly) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .horizontalScroll(androidx.compose.foundation.rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
                         BarAction(icon = Icons.AutoMirrored.Filled.List, label = "选集", compact = barCompact,
                             onClick = { showEpisodes = true })
                         if (barCompact) {
@@ -1488,8 +1489,17 @@ fun PlayerPage(vm: AppViewModel) {
                                 Icon(if (volume <= 0.001f) Icons.Default.VolumeMute else Icons.Default.VolumeUp, "音量", tint = Color.White)
                             }
                         }
-                        BarAction(icon = Icons.Default.Tune, label = "更多", compact = barCompact,
-                            onClick = { showMore = true })
+                        // v148：原「更多」面板里的低频功能全部平铺到本排，不再折叠。
+                        BarAction(icon = Icons.Default.Info, label = "详情", compact = barCompact,
+                            active = detailsVisible, onClick = { detailsVisible = !detailsVisible })
+                        BarAction(icon = Icons.Filled.Replay10, label = "片头尾", compact = barCompact,
+                            onClick = { showSkipDialog = true })
+                        BarAction(icon = Icons.Default.Settings, label = "换源", compact = barCompact,
+                            onClick = { showLines = true })
+                        BarAction(icon = Icons.Filled.Help, label = "按键", compact = barCompact,
+                            onClick = { showKeyHelp = true })
+                        BarAction(icon = Icons.Default.Tune, label = "设置", compact = barCompact,
+                            onClick = { showSettings = true })
                     }
                 }
             }
@@ -1592,57 +1602,7 @@ fun PlayerPage(vm: AppViewModel) {
             }
         }
 
-        // ── 更多（issue #81：低频功能收进二级面板，从底部滑入，不再弹大框） ──
-        if (showMore) {
-            Box(
-                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f))
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                        showMore = false
-                    }
-                    .focusProperties { canFocus = false },
-            )
-            AnimatedVisibility(
-                visible = showMore,
-                enter = slideInVertically { fullHeight -> fullHeight },
-                exit = slideOutVertically { fullHeight -> fullHeight },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            ) {
-                Column(
-                    Modifier.fillMaxWidth().wrapContentHeight()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .focusRequester(sheetFocus)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
-                        .navigationBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("更多", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { showMore = false }) {
-                            Icon(Icons.Default.Close, "关闭", tint = MaterialTheme.colorScheme.onSurface)
-                        }
-                    }
-                    val moreItems = listOf(
-                        "详情" to Icons.Default.Info,
-                        "跳过片头片尾" to Icons.Default.SkipNext,
-                        "换源 / 线路" to Icons.Default.Settings,
-                        "按键帮助" to Icons.Filled.Help,
-                        "播放设置" to Icons.Default.Tune,
-                    )
-                    moreItems.forEach { (label, icon) ->
-                        ListItem(icon = icon, label = label) {
-                            showMore = false
-                            when (label) {
-                                "详情" -> detailsVisible = !detailsVisible
-                                "跳过片头片尾" -> showSkipDialog = true
-                                "换源 / 线路" -> showLines = true
-                                "按键帮助" -> showKeyHelp = true
-                                "播放设置" -> showSettings = true
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // v148：「更多」二级面板已移除，全部功能平铺在控制栏一排。
 
         // ── 换源（线路） ──
         if (showLines) {
