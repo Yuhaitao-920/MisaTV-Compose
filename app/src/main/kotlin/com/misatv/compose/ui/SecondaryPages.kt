@@ -942,6 +942,7 @@ fun SubscriptionPage(vm: AppViewModel) {
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
+    val actions = LocalAppActions.current
     // issue #75：TV 遥控器焦点主动落进输入框，避免"点不动 / 找不到焦点"。
     val urlFocus = remember { FocusRequester() }
     // issue #75：局域网免软键盘导入——服务生命周期跟随本页。
@@ -962,6 +963,58 @@ fun SubscriptionPage(vm: AppViewModel) {
             )
             vm.afterImport()
             importing = false
+        }
+    }
+
+    // issue #71：一键推送——读剪贴板链接，http(s) 直链直接起播；网盘分享复用游客解析。
+    fun doPush() {
+        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        val raw = runCatching {
+            cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+        }.getOrDefault("").trim()
+        if (raw.isBlank()) {
+            message = "剪贴板里没有可用的链接，请先复制视频直链或夸克 / UC 分享"
+            return
+        }
+        keyboard?.hide()
+        scope.launch {
+            val lower = raw.lowercase()
+            val isShareHost = listOf("pan.quark.cn", "drive.quark.cn", "pan.baidu.com", "aliyundrive.com",
+                "alipan.com", "123pan.com", "pan.xunlei.com", "caiyun.139.com", "pan.qq.com").any { lower.contains(it) }
+            // 直链：http(s) 且不是网盘分享页地址。
+            val isDirect = (raw.startsWith("http://", true) || raw.startsWith("https://", true)) && !isShareHost
+            if (isDirect) {
+                val ep = com.misatv.compose.data.Episode(name = "推送直链", url = raw, flag = "推送直链")
+                val vod = com.misatv.compose.data.Vod(
+                    id = "pushdirect-${System.currentTimeMillis()}",
+                    name = "推送直链 · ${raw.substringAfterLast('/', "视频").take(24)}",
+                    episodes = listOf(ep), siteKey = "",
+                )
+                com.misatv.compose.RuntimeLog.log("SharePush", "订阅页推送直链 ${raw.take(120)}")
+                message = "直链已起播"
+                actions.openPlayer(vod, ep)
+                return@launch
+            }
+            // 网盘分享 / 口令：复用推送分享链接页同款游客解析。
+            message = "正在解析分享链接…"
+            val link = com.misatv.compose.spider.DriveGuest.resolveGuest(
+                id = raw, flag = "分享直链", episodeName = "推送播放", enabled = true,
+            )
+            if (link == null || !link.ok || link.url.isBlank()) {
+                message = "解析失败：${link?.reason ?: "未识别的链接"}。请复制 http(s) 视频直链或夸克 / UC 分享链接。"
+                return@launch
+            }
+            val title = "推送分享 · ${link.url.substringAfterLast('/', "视频").take(24)}"
+            val ep = com.misatv.compose.data.Episode(
+                name = "推送播放", url = link.url, flag = "分享直链", headers = link.headers,
+            )
+            val vod = com.misatv.compose.data.Vod(
+                id = "sharepush-${System.currentTimeMillis()}",
+                name = title, episodes = listOf(ep), siteKey = "",
+            )
+            com.misatv.compose.RuntimeLog.log("SharePush", "订阅页推送解析成功 url=${link.url.take(120)}")
+            message = "解析成功，正在起播…"
+            actions.openPlayer(vod, ep)
         }
     }
 
@@ -1033,6 +1086,16 @@ fun SubscriptionPage(vm: AppViewModel) {
                             OutlinedButton(onClick = { showLan = !showLan }) {
                                 Icon(Icons.Filled.Lan, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("手机扫码/网页导入")
                             }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // issue #71：推送图标——复制好链接点一下就推送播放，支持直链 + 网盘分享。
+                            OutlinedButton(onClick = { doPush() }) {
+                                Icon(Icons.Filled.Link, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("推送播放（剪贴板）")
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Text("支持视频直链 / 夸克·UC 分享", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
                         }
                     }
                 }
