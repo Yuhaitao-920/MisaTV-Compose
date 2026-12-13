@@ -22,9 +22,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
@@ -51,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -84,12 +89,20 @@ fun SettingsPage(vm: AppViewModel) {
     // v126④：订阅备注名（对齐上游 profile_name_sync，链接→名字 LWW 跨端同步）。
     var subName by remember { mutableStateOf(vm.repo.subscriptionName(url)) }
     val keyboard = LocalSoftwareKeyboardController.current
+    val clipboard = LocalClipboardManager.current
+    // issue #75：TV 焦点可达 + 剪贴板粘贴，免遥控器逐字输入长订阅地址。
+    val urlFocus = remember { FocusRequester() }
     var showJarDialog by remember { mutableStateOf(false) }
     var jarInput by remember { mutableStateOf(prefs.spiderArtifact) }
     // 检查更新（对齐上游 update_dialog.dart）：复刻版仅提示，不自动替换 APK。
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateRelease by remember { mutableStateOf<com.misatv.compose.data.UpdateChecker.Release?>(null) }
     var updateError by remember { mutableStateOf("") }
+
+    // issue #75：进入「内容」页时把焦点给订阅输入框，TV 遥控器方向键可直接到达。
+    LaunchedEffect(page) {
+        if (page == 0) runCatching { urlFocus.requestFocus() }
+    }
 
     fun doImport() {
         val target = url.trim()
@@ -162,10 +175,18 @@ fun SettingsPage(vm: AppViewModel) {
                     SectionHead(Icons.Default.PlaylistAddCheck, "订阅配置", "${vm.repo.sites.value.size} 个")
                     Text("导入 TVBox JSON 订阅开始使用", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                     Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(value = url, onValueChange = { setUrl(it) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    OutlinedTextField(value = url, onValueChange = { setUrl(it) },
+                        modifier = Modifier.fillMaxWidth().focusRequester(urlFocus), singleLine = true,
                         placeholder = { Text("https://example.com/subscription.json", fontSize = 13.sp) }, shape = RoundedCornerShape(18.dp),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { doImport() }),
+                        trailingIcon = {
+                            androidx.compose.material3.IconButton(onClick = {
+                                val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty().trim()
+                                if (text.isNotBlank()) { setUrl(text); importMessage = "已从剪贴板粘贴订阅地址" }
+                                else importMessage = "剪贴板里没有可用的订阅地址"
+                            }) { Icon(Icons.Filled.ContentPaste, "粘贴订阅地址", modifier = Modifier.size(18.dp)) }
+                        },
                         colors = androidx.compose.material3.TextFieldDefaults.colors(
                             unfocusedContainerColor = Color.Transparent,
                             focusedContainerColor = Color.Transparent,
