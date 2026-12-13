@@ -11,6 +11,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -35,6 +39,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -47,6 +52,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
@@ -161,6 +167,22 @@ private fun fmtTime(ms: Long): String {
     return if (h > 0) "%02d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
 }
 
+/**
+ * issue #81：倍速改为「点一次升一档、到顶循环」的常驻按钮，不再只藏在设置面板里。
+ * 档位 0.5 → 0.75 → 1 → 1.25 → 1.5 → 2 → 2.5 → 3 → 回到 0.5。
+ */
+private val PLAYER_SPEED_STEPS = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 2.5f, 3f)
+
+/** 返回比当前大一档的倍速；已到顶（或不在档位上）则回到最小档。 */
+private fun nextPlayerSpeed(current: Float): Float {
+    for (s in PLAYER_SPEED_STEPS) if (s > current + 0.001f) return s
+    return PLAYER_SPEED_STEPS.first()
+}
+
+/** 倍速文案：整数档显示「2x」，小数档显示「1.25x」。 */
+private fun formatSpeed(speed: Float): String =
+    if (kotlin.math.abs(speed - speed.toInt()) < 0.001f) "${speed.toInt()}x" else "${speed}x"
+
 private val playerTopGradient = Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent))
 private val playerBottomGradient = Brush.verticalGradient(listOf(Color.Transparent, Color(0xDD000000)))
 
@@ -268,6 +290,22 @@ private fun BarAction(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/** 「更多」二级面板里的一行：图标 + 文字 + 点击。 */
+@Composable
+private fun ListItem(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.onSurface.copy(0.8f),
+            modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(14.dp))
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -408,6 +446,8 @@ fun PlayerPage(vm: AppViewModel) {
     var showEpisodes by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showLines by remember { mutableStateOf(false) }
+    // issue #81：低频功能收进「更多」二级面板，底栏只留高频按钮。
+    var showMore by remember { mutableStateOf(false) }
     // v122 自动换线：已尝试的「线路|集签名」集合，防循环；切集/重进时清空。
     var autoTriedKeys by remember { mutableStateOf(setOf<String>()) }
     var showDetailsSettings by remember { mutableStateOf(false) }
@@ -1015,6 +1055,7 @@ fun PlayerPage(vm: AppViewModel) {
                 }
                 .pointerInput(Unit) {
                 var lastTap = 0L
+                var singleTapJob: kotlinx.coroutines.Job? = null
                 val halfWidthPx = context.resources.displayMetrics.widthPixels / 2f
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -1050,11 +1091,23 @@ fun PlayerPage(vm: AppViewModel) {
                         if (!change.pressed) {
                             // 抬手：先收尾长按倍速；长按触发过则吞掉本次点击，避免又显隐控制栏。
                             val wasHold = endHold()
-                            // 未进入拖动模式则视为点击（单击显隐控制栏 / 双击全屏）
+                            // issue #81：单击延迟 220ms 显隐控制栏，双击命中则取消延迟改为播放/暂停。
+                            // 这样双击不会先闪一下控制栏再切全屏，而是干净地暂停/继续。
                             if (mode == 0 && !wasHold) {
                                 val now = android.os.SystemClock.elapsedRealtime()
-                                if (now - lastTap < 300L) { toggleFullscreen(); lastTap = 0L }
-                                else { lastTap = now; controls = !controls }
+                                if (now - lastTap < 300L) {
+                                    singleTapJob?.cancel()
+                                    singleTapJob = null
+                                    lastTap = 0L
+                                    if (player.isPlaying) player.pause() else player.play()
+                                } else {
+                                    lastTap = now
+                                    singleTapJob?.cancel()
+                                    singleTapJob = scope.launch {
+                                        kotlinx.coroutines.delay(220L)
+                                        controls = !controls
+                                    }
+                                }
                             }
                             break
                         }
@@ -1264,25 +1317,43 @@ fun PlayerPage(vm: AppViewModel) {
                         Text(fmtTime(duration), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
                     }
                     Spacer(Modifier.height(2.dp))
-                    // 功能按钮行：恢复原位（不横向滚动）。竖屏时用紧凑尺寸让全部按钮塞进一屏，
-                    // 横屏用标准尺寸；weight 均分填满整行，末尾全屏按钮始终可见。
+                    // issue #81：把「用到的按钮」放进度条正下方。第一排是高频：选集 / 倍速 / 播放控制 / 全屏；
+                    // 第二排是常用功能；其余低频（详情 / 跳过片头片尾 / 按键帮助 / 设置）收进「更多」二级面板，
+                    // 不再一点就弹满屏大框。两排自适应，横屏标准尺寸、竖屏紧凑尺寸。
                     val barCompact = !fullscreen
+                    val btnSize = if (barCompact) 34.dp else 48.dp
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceEvenly) {
-                        IconButton(onClick = { switchEpisode(-1) }, modifier = Modifier.size(if (barCompact) 32.dp else 48.dp)) {
+                        BarAction(icon = Icons.AutoMirrored.Filled.List, label = "选集", compact = barCompact,
+                            onClick = { showEpisodes = true })
+                        IconButton(onClick = { switchEpisode(-1) }, modifier = Modifier.size(btnSize)) {
                             Icon(Icons.Default.SkipPrevious, "上一集", tint = Color.White)
                         }
                         IconButton(onClick = { if (player.isPlaying) player.pause() else player.play() },
-                            modifier = Modifier.size(if (barCompact) 32.dp else 48.dp)) {
+                            modifier = Modifier.size(btnSize)) {
                             Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                                 if (playing) "暂停" else "播放", tint = Color.White)
                         }
-                        IconButton(onClick = { switchEpisode(1) }, modifier = Modifier.size(if (barCompact) 32.dp else 48.dp)) {
+                        IconButton(onClick = { switchEpisode(1) }, modifier = Modifier.size(btnSize)) {
                             Icon(Icons.Default.SkipNext, "下一集", tint = Color.White)
                         }
-                        IconButton(onClick = { changeVolume(volume - 0.1f) }, modifier = Modifier.size(if (barCompact) 32.dp else 48.dp)) {
-                            Icon(if (volume <= 0.001f) Icons.Default.VolumeMute else Icons.Default.VolumeUp, "音量", tint = Color.White)
+                        // issue #81：倍速常驻按钮，点一次升一档、到 3x 循环回 0.5x，无需再进设置面板。
+                        BarAction(icon = Icons.Filled.Speed, label = formatSpeed(speed), compact = barCompact,
+                            active = speed != 1f,
+                            onClick = {
+                                val next = nextPlayerSpeed(speed)
+                                speed = next
+                                player.setPlaybackSpeed(next)
+                                vm.repo.prefs.playerSpeed = next
+                            })
+                        IconButton(onClick = { toggleFullscreen() }, modifier = Modifier.size(btnSize)) {
+                            Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                if (fullscreen) "退出全屏" else "全屏", tint = Color.White)
                         }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceEvenly) {
                         BarAction(icon = Icons.Default.ChatBubbleOutline, label = "弹幕", compact = barCompact,
                             active = vm.danmakuSettings.enabled,
                             onClick = { showDanmakuSettings = true })
@@ -1298,23 +1369,11 @@ fun PlayerPage(vm: AppViewModel) {
                                 ))
                             }
                         })
-                        BarAction(icon = Icons.Default.Info, label = "详情", compact = barCompact, active = detailsVisible,
-                            onClick = { detailsVisible = !detailsVisible })
-                        BarAction(icon = Icons.Default.SkipNext, label = "跳过片头片尾", compact = barCompact,
-                            onClick = { showSkipDialog = true })
-                        BarAction(icon = Icons.Filled.Help, label = "按键帮助", compact = barCompact,
-                            onClick = { showKeyHelp = true })
-                        IconButton(onClick = { showSettings = true }, modifier = Modifier.size(if (barCompact) 32.dp else 48.dp)) {
-                            Icon(Icons.Default.Tune, "播放设置", tint = Color.White)
+                        IconButton(onClick = { changeVolume(volume - 0.1f) }, modifier = Modifier.size(btnSize)) {
+                            Icon(if (volume <= 0.001f) Icons.Default.VolumeMute else Icons.Default.VolumeUp, "音量", tint = Color.White)
                         }
-                        // 底部倍速表盘按钮已移除：与播放设置面板内的倍速滑块功能重复（用户反馈圈中按钮重复）。
-                        // 倍速入口保留在「播放设置」面板里，点底部 Tune 图标即可调速。
-                        // v80：全屏按钮并入底部功能栏，与「倍速」等图标同排对齐（对齐用户截图红圈栏）。
-                        // 竖屏显示「全屏」、横屏显示「退出全屏」，始终可见，点击强制切换方向。
-                        IconButton(onClick = { toggleFullscreen() }, modifier = Modifier.size(if (barCompact) 32.dp else 48.dp)) {
-                            Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                if (fullscreen) "退出全屏" else "全屏", tint = Color.White)
-                        }
+                        BarAction(icon = Icons.Default.Tune, label = "更多", compact = barCompact,
+                            onClick = { showMore = true })
                     }
                 }
             }
@@ -1357,24 +1416,53 @@ fun PlayerPage(vm: AppViewModel) {
             )
         }
 
-        // ── 选集 ──
+        // ── 选集（issue #81：从右侧滑入的侧栏，不再弹满屏大框） ──
         if (showEpisodes) {
-            AlertDialog(
-                onDismissRequest = { showEpisodes = false },
-                title = { Text("选集 · ${vod.name}") },
-                text = {
-                    LazyColumn {
+            // 半透明遮罩：点空白处关闭
+            Box(
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        showEpisodes = false
+                    },
+            )
+            // 侧栏本体：从右缘滑入，宽 300dp，点击空白处不穿透到遮罩
+            AnimatedVisibility(
+                visible = showEpisodes,
+                enter = slideInHorizontally { fullWidth -> fullWidth },
+                exit = slideOutHorizontally { fullWidth -> fullWidth },
+                modifier = Modifier.align(Alignment.CenterEnd),
+            ) {
+                Column(
+                    Modifier.fillMaxHeight().width(300.dp)
+                        .background(MaterialTheme.colorScheme.surface)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("选集", style = MaterialTheme.typography.titleMedium)
+                            Text(vod.name, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(0.7f), maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = { showEpisodes = false }) {
+                            Icon(Icons.Default.Close, "关闭选集", tint = MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                         items(vod.episodes) { ep ->
                             val selected = ep.url == episode?.url
                             Surface(
                                 color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent,
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).clickable {
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp).clickable {
                                     episode = ep; showEpisodes = false; vm.autoLoginJumpKey = ""; vm.playRetryTick++
                                 },
                             ) {
                                 Text(
-                                    ep.name,
+                                    (if (selected) "▸ " else "") + ep.name,
                                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     style = MaterialTheme.typography.bodyLarge,
                                     modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -1382,9 +1470,58 @@ fun PlayerPage(vm: AppViewModel) {
                             }
                         }
                     }
-                },
-                confirmButton = { TextButton(onClick = { showEpisodes = false }) { Text("关闭") } },
+                }
+            }
+        }
+
+        // ── 更多（issue #81：低频功能收进二级面板，从底部滑入，不再弹大框） ──
+        if (showMore) {
+            Box(
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        showMore = false
+                    },
             )
+            AnimatedVisibility(
+                visible = showMore,
+                enter = slideInVertically { fullHeight -> fullHeight },
+                exit = slideOutVertically { fullHeight -> fullHeight },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().wrapContentHeight()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("更多", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { showMore = false }) {
+                            Icon(Icons.Default.Close, "关闭", tint = MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+                    val moreItems = listOf(
+                        "详情" to Icons.Default.Info,
+                        "跳过片头片尾" to Icons.Default.SkipNext,
+                        "换源 / 线路" to Icons.Default.Settings,
+                        "按键帮助" to Icons.Filled.Help,
+                        "播放设置" to Icons.Default.Tune,
+                    )
+                    moreItems.forEach { (label, icon) ->
+                        ListItem(icon = icon, label = label) {
+                            showMore = false
+                            when (label) {
+                                "详情" -> detailsVisible = !detailsVisible
+                                "跳过片头片尾" -> showSkipDialog = true
+                                "换源 / 线路" -> showLines = true
+                                "按键帮助" -> showKeyHelp = true
+                                "播放设置" -> showSettings = true
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // ── 换源（线路） ──
@@ -1870,6 +2007,7 @@ private fun DetailsOverlay(
 fun LivePlayerPage(vm: AppViewModel) {
     val actions = LocalAppActions.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val player = remember { PlayerHub.get(context) }
     val channel = vm.liveChannel
     // v117：直播 UA 按「全局默认 + 地址片段/正则规则」解析，透传给播放与重定向取址。
@@ -2141,6 +2279,7 @@ fun LivePlayerPage(vm: AppViewModel) {
                 }
                 .pointerInput(Unit) {
                 var lastTap = 0L
+                var singleTapJob: kotlinx.coroutines.Job? = null
                 val halfWidthPx = context.resources.displayMetrics.widthPixels / 2f
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -2151,12 +2290,22 @@ fun LivePlayerPage(vm: AppViewModel) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
+                            // issue #81：双击播放/暂停（单击延迟显隐，避免双击先闪一下控制栏）。
                             if (mode == 0) {
                                 val now = android.os.SystemClock.elapsedRealtime()
                                 if (now - lastTap < 300L) {
-                                    toggleFullscreen()
+                                    singleTapJob?.cancel()
+                                    singleTapJob = null
                                     lastTap = 0L
-                                } else { lastTap = now; controls = !controls }
+                                    if (player.isPlaying) player.pause() else player.play()
+                                } else {
+                                    lastTap = now
+                                    singleTapJob?.cancel()
+                                    singleTapJob = scope.launch {
+                                        kotlinx.coroutines.delay(220L)
+                                        controls = !controls
+                                    }
+                                }
                             }
                             break
                         }
