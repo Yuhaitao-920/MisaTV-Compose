@@ -38,6 +38,9 @@ class SpiderManager(
 
     @Volatile
     private var state: SpiderStateInfo = idleState()
+    /** v153：当前已登录网盘 Cookie 快照，供 init(Context, ext) 注入（对齐上游 driveTokens）。 */
+    @Volatile
+    private var driveTokens: Map<String, String> = emptyMap()
     @Volatile
     private var loader: ClassLoader? = null
     @Volatile
@@ -185,6 +188,11 @@ class SpiderManager(
      */
     fun syncDrive(cookies: Map<String, String>, seed: Map<String, String> = emptyMap()) {
         synchronized(lock) {
+            driveTokens = cookies.mapNotNull { (k, v) ->
+                val key = k.trim().lowercase()
+                val value = v.trim()
+                if (key.isEmpty() || value.isEmpty()) null else key to value
+            }.toMap()
             DriveCookieSync.sync(context, cookies, seed)
             guards.clear()
             activeHolder = null
@@ -499,9 +507,14 @@ class SpiderManager(
                             RuntimeLog.log("Spider", "已解析 Guard 类 api=$apiRaw -> ${clazz.name}")
                             val obj = clazz.getDeclaredConstructor().newInstance()
                             // init(Context, ext) — shell spiders read cookies from ext.
+                            // v153：对齐上游 enrichSpiderExt + Cloud-drive 通道，先按当前
+                            // 登录态写 fty 系凭据文件，再把 provider Cookie 注入 ext JSON。
+                            val tokens = driveTokens
+                            DriveCookieSync.syncCloudDrive(context, tokens, siteContext.ext)
+                            val enrichedExt = DriveCookieSync.enrichExt(siteContext.ext, tokens)
                             try {
                                 clazz.getMethod("init", Context::class.java, String::class.java)
-                                    .invoke(obj, context.applicationContext, siteContext.ext)
+                                    .invoke(obj, context.applicationContext, enrichedExt)
                             } catch (_: NoSuchMethodException) {
                                 try {
                                     clazz.getMethod("init", Context::class.java)
