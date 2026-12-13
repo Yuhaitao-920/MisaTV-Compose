@@ -430,6 +430,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         // 恢复上次挂载的外挂字幕正文。
         restoreSubtitle()
+        // v145 issue#52：WebDAV 自动同步——冷启动后台拉取一次（开关默认关，需显式开启）。
+        // 放在独立 launch 且不与加固壳解包抢线程；失败静默、只写运行日志。
+        if (com.misatv.compose.data.WebDavAutoSync.isConfigured(repo.prefs)) {
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                kotlinx.coroutines.delay(1500)
+                com.misatv.compose.data.WebDavAutoSync.syncOnce(repo)
+            }
+        }
+    }
+
+    /** v145：App 切后台时由生命周期层调用——开启自动同步则上传本机最新状态。 */
+    fun autoSyncOnBackground() {
+        if (!com.misatv.compose.data.WebDavAutoSync.isConfigured(repo.prefs)) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.misatv.compose.data.WebDavAutoSync.syncOnce(repo)
+        }
     }
 
     /**
