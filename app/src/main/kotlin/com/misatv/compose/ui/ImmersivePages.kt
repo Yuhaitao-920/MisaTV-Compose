@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.misatv.compose.data.DemoCatalog
+import com.misatv.compose.data.FocusMemory
 import com.misatv.compose.data.Vod
 
 private data class ImmersiveTab(val label: String, val filled: ImageVector, val outline: ImageVector)
@@ -107,7 +108,12 @@ fun ImmersiveShell(vm: AppViewModel) {
     var expanded by remember { mutableStateOf(false) }
     var timeText by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
+    // v137：对齐上游 focus_memory.dart——从详情页返回/列表变化后恢复到上次聚焦的 Tab。
+    val focusMemory = remember { FocusMemory() }
+    val tabFocus = remember { HashMap<String, FocusRequester>() }
     LaunchedEffect(Unit) {
+        focusMemory.syncKeys(immersiveTabs.indices.map { "tab$it" }, fallback = "tab0")
+        focusMemory.restoreTarget("tab0")?.let { key -> tabFocus[key]?.requestFocus() }
         focus.requestFocus()
         while (true) {
             timeText = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
@@ -150,9 +156,11 @@ fun ImmersiveShell(vm: AppViewModel) {
                 Spacer(Modifier.height(12.dp))
                 immersiveTabs.forEachIndexed { index, item ->
                     val selected = tab == index
-                    val itemFocus = remember { FocusRequester() }
+                    val focusKey = "tab$index"
+                    val itemFocus = tabFocus.getOrPut(focusKey) { FocusRequester() }
                     val interaction = remember { MutableInteractionSource() }
                     val focused by interaction.collectIsFocusedAsState()
+                    LaunchedEffect(focused) { if (focused) focusMemory.remember(focusKey) }
                     Surface(
                         color = when {
                             selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)

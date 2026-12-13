@@ -105,6 +105,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -114,6 +115,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.nativeKeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
@@ -389,6 +391,12 @@ fun PlayerPage(vm: AppViewModel) {
     val vod = vm.detail
     var episode by remember { mutableStateOf(vm.currentEpisode) }
     var controls by remember { mutableStateOf(true) }
+    var controlsFocusHolding by remember { mutableStateOf(false) }
+    // v137：对齐上游 chrome_auto_hide.dart——遥控器焦点落在控制栏里时不自动收起。
+    val chromeAutoHide = remember {
+        com.misatv.compose.player.PlayerChromeAutoHide(onHide = { controls = false }, isPlaying = { playing })
+    }
+    DisposableEffect(Unit) { onDispose { chromeAutoHide.dispose() } }
     var playing by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
@@ -863,9 +871,11 @@ fun PlayerPage(vm: AppViewModel) {
     }
 
     // HUD 自动隐藏统一在下方播放轮询 effect 里按时间戳收口（此处不再用 LaunchedEffect）。
-    // 控制栏自动隐藏（播放时 4s）
-    LaunchedEffect(controls, playing) {
-        if (controls && playing) { delay(4000); controls = false }
+    // 控制栏自动隐藏：播放时 4s；焦点停在控制栏内不收起（上游 chrome_auto_hide.dart）。
+    LaunchedEffect(controls, playing, controlsFocusHolding) {
+        chromeAutoHide.setFocusHolding(controlsFocusHolding)
+        chromeAutoHide.cancel()
+        if (controls && playing) chromeAutoHide.schedule()
     }
     // 详情浮层时钟
     LaunchedEffect(detailsVisible) {
@@ -1124,7 +1134,7 @@ fun PlayerPage(vm: AppViewModel) {
 
         // ── 控制栏（顶栏 + 中部 + 底栏） ──
         AnimatedVisibility(visible = controls, enter = fadeIn(), exit = fadeOut()) {
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().onFocusChanged { controlsFocusHolding = it.hasFocus }) {
                 // 顶部渐变
                 Box(Modifier.fillMaxWidth().height(140.dp).align(Alignment.TopCenter).background(playerTopGradient))
                 // 底部渐变
@@ -1867,6 +1877,12 @@ fun LivePlayerPage(vm: AppViewModel) {
         return m
     }
     var controls by remember { mutableStateOf(true) }
+    var controlsFocusHolding by remember { mutableStateOf(false) }
+    // v137：直播控制栏同样按上游 chrome_auto_hide.dart 处理遥控器焦点保持。
+    val chromeAutoHide = remember {
+        com.misatv.compose.player.PlayerChromeAutoHide(onHide = { controls = false }, isPlaying = { true })
+    }
+    DisposableEffect(Unit) { onDispose { chromeAutoHide.dispose() } }
     // 音量完全跟随系统媒体音量。
     var volume by remember { mutableFloatStateOf(systemVolumeRatio(context)) }
     var volumeHudVisible by remember { mutableStateOf(false) }
@@ -1887,6 +1903,38 @@ fun LivePlayerPage(vm: AppViewModel) {
     var epgLoading by remember { mutableStateOf(false) }
     var playError by remember { mutableStateOf<String?>(null) }
     var autoSwitchTried by remember { mutableStateOf(false) }
+    // v137：遥控器数字键换台输入缓冲（对齐上游 live_player_key_map.dart）。
+    var channelInput by remember { mutableStateOf("") }
+    fun switchChannelByNumber(input: String) {
+        val number = input.toIntOrNull() ?: run { channelInput = ""; return }
+        val list = vm.liveChannels
+        val index = if (number in 1..list.size) number - 1 else number - 1
+        val target = list.getOrNull(index)
+        channelInput = ""
+        if (target == null) {
+            RuntimeLog.warn("Live", "数字键换台越界：$number / ${list.size}")
+            return
+        }
+        RuntimeLog.log("Live", "数字键换台 -> ${target.name}")
+        vm.liveChannel = target
+        autoSwitchTried = false
+        playError = null
+        controls = true
+    }
+
+    fun stepChannel(delta: Int) {
+        val list = vm.liveChannels
+        if (list.isEmpty()) return
+        val currentIndex = list.indexOfFirst { it.url == channel?.url }
+        val next = if (currentIndex < 0) 0 else (currentIndex + delta).coerceIn(0, list.lastIndex)
+        val target = list[next]
+        if (target.url == channel?.url) return
+        RuntimeLog.log("Live", "遥控器换台 -> ${target.name}")
+        vm.liveChannel = target
+        autoSwitchTried = false
+        playError = null
+        controls = true
+    }
     // v51：直播页支持横屏/竖屏切换（默认横屏），与点播一致。
     var fullscreen by remember { mutableStateOf(true) }
     val liveScope = rememberCoroutineScope()
@@ -2001,8 +2049,10 @@ fun LivePlayerPage(vm: AppViewModel) {
             PlayerHub.playLive(context, channel.url, channel.name, "直播", extraHeaders = liveHeaders(channel))
         }
     }
-    LaunchedEffect(controls) {
-        if (controls) { delay(4000); controls = false }
+    LaunchedEffect(controls, controlsFocusHolding) {
+        chromeAutoHide.setFocusHolding(controlsFocusHolding)
+        chromeAutoHide.cancel()
+        if (controls) chromeAutoHide.schedule()
     }
     // HUD 统一按时间戳收口：按住手势期间每帧 setVisible(true) 不会重启本协程，抬手后必定隐藏。
     LaunchedEffect(Unit) {
@@ -2041,10 +2091,43 @@ fun LivePlayerPage(vm: AppViewModel) {
             },
             modifier = Modifier.fillMaxSize()
                 .onPreviewKeyEvent { e ->
-                    if (e.type == KeyEventType.KeyDown &&
-                        (e.key == Key.H || e.key == Key.F1)) {
-                        showKeyHelp = true; true
-                    } else false
+                    if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val code = e.nativeKeyEvent.keyCode
+                    val layer = when {
+                        showChannelPicker || showEpg || showKeyHelp || showInfo -> com.misatv.compose.player.LiveKeyLayer.PANEL
+                        controlsFocusHolding -> com.misatv.compose.player.LiveKeyLayer.CHROME
+                        else -> com.misatv.compose.player.LiveKeyLayer.ROOT
+                    }
+                    when (com.misatv.compose.player.TvKeys.actionOf(code, tvSemantics = true, layer = layer)) {
+                        com.misatv.compose.player.LiveKeyAction.DIGIT -> {
+                            val digit = com.misatv.compose.player.TvKeys.digitOf(code) ?: return@onPreviewKeyEvent false
+                            val next = (channelInput + digit.toString()).take(4)
+                            channelInput = next
+                            controls = true
+                            if (next.length >= 3) switchChannelByNumber(next) else chromeAutoHide.schedule()
+                            true
+                        }
+                        com.misatv.compose.player.LiveKeyAction.CHANNEL_UP -> { stepChannel(-1); true }
+                        com.misatv.compose.player.LiveKeyAction.CHANNEL_DOWN -> { stepChannel(1); true }
+                        com.misatv.compose.player.LiveKeyAction.VOLUME_UP -> { changeVolume(volume + 0.1f); true }
+                        com.misatv.compose.player.LiveKeyAction.VOLUME_DOWN -> { changeVolume(volume - 0.1f); true }
+                        com.misatv.compose.player.LiveKeyAction.TOGGLE_MUTE -> {
+                            changeVolume(if (volume <= 0.001f) 0.5f else 0f); true
+                        }
+                        com.misatv.compose.player.LiveKeyAction.OPEN_CHANNELS -> { showChannelPicker = true; true }
+                        com.misatv.compose.player.LiveKeyAction.SHOW_HELP -> { showKeyHelp = true; true }
+                        com.misatv.compose.player.LiveKeyAction.TOGGLE_PLAY -> {
+                            if (player.isPlaying) player.pause() else player.play()
+                            controls = true; true
+                        }
+                        com.misatv.compose.player.LiveKeyAction.STOP -> { player.stop(); true }
+                        com.misatv.compose.player.LiveKeyAction.CLOSE_PANEL -> {
+                            showChannelPicker = false; showEpg = false; showKeyHelp = false; showInfo = false; true
+                        }
+                        else -> if (code == android.view.KeyEvent.KEYCODE_H || code == android.view.KeyEvent.KEYCODE_F1) {
+                            showKeyHelp = true; true
+                        } else false
+                    }
                 }
                 .pointerInput(Unit) {
                 var lastTap = 0L
@@ -2082,7 +2165,7 @@ fun LivePlayerPage(vm: AppViewModel) {
         )
 
         AnimatedVisibility(visible = controls, enter = fadeIn(), exit = fadeOut()) {
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().onFocusChanged { controlsFocusHolding = it.hasFocus }) {
                 Box(Modifier.fillMaxWidth().height(140.dp).align(Alignment.TopCenter).background(playerTopGradient))
                 Box(Modifier.fillMaxWidth().height(200.dp).align(Alignment.BottomCenter).background(playerBottomGradient))
 

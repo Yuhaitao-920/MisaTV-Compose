@@ -1592,6 +1592,22 @@ class Repository private constructor(context: Context) {
                 }
             }
         }
+        // v137：海绵源（csp_HmysGuard）两段取链兜底——对齐上游 hyms_native.dart。
+        // 壳下发的 id 形如 collection_id@@@old_token@@@cur_time@@@vod_id，旧壳直接调
+        // collection 只会拿到空 vod_url / 19 秒广告；这里用旧 token 换新 token 再取链，
+        // 需要滑块时弹验证页并把 session 回填。只在常规解析失败后触发，不影响其它源。
+        if (episode.url.contains("@@@")) {
+            val hymsUrl = try {
+                com.misatv.compose.spider.HymsNative.resolve(appContext(), episode.url)
+            } catch (e: Throwable) {
+                RuntimeLog.warn("Hyms", "原生取链异常: ${e.message}")
+                null
+            }
+            if (!hymsUrl.isNullOrBlank()) {
+                RuntimeLog.log("Play", "海绵源原生取链成功: ${hymsUrl.take(160)}")
+                return@withContext PlayOutcome(url = hymsUrl, message = "海绵源原生取链")
+            }
+        }
         // v112：网盘免登录直链（游客态）兜底——对齐上游 JarSpiderService.resolveGuestDrivePlay。
         // 只在功能页开关打开时生效；壳没取到直链（典型是没绑网盘账号）才试，且仅认夸克/UC 分享。
         if (prefs.driveGuestLinks) {
