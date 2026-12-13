@@ -998,23 +998,47 @@ fun SubscriptionPage(vm: AppViewModel) {
 @Composable
 fun ContentFilterPage() {
     val prefs = LocalAppActions.current.vm.repo.prefs
-    var words by remember { mutableStateOf(prefs.blockedWords) }
-    var enabled by remember { mutableStateOf(prefs.contentFilterEnabled) }
+    val cf = com.misatv.compose.data.ContentFilter
+    // v138：以 Settings JSON 为真相源；旧版从 blockedWords + 开关 + 明文密码迁移。
+    var settings by remember {
+        mutableStateOf(
+            cf.Settings.fromStorage(prefs.contentFilterSettingsJson, prefs.contentFilterEnabled).let { s ->
+                if (prefs.contentFilterSettingsJson.isBlank() && prefs.blockedWords.isNotBlank()) {
+                    s.copy(keywords = cf.normalizeKeywords(listOf(prefs.blockedWords)))
+                } else s
+            }
+        )
+    }
+    var words by remember { mutableStateOf(settings.keywords.joinToString("\n")) }
+    var enabled by remember { mutableStateOf(settings.enabled) }
     var message by remember { mutableStateOf("") }
     // 关闭过滤需密码（对齐上游 R18 屏蔽关闭需密码）：首次关闭先设置密码，之后校验。
     var showPwdDialog by remember { mutableStateOf(false) }
     var pwdInput by remember { mutableStateOf("") }
     var pwdError by remember { mutableStateOf("") }
 
+    // 兼容 v117 明文密码：不含 ':' 视为旧明文，校验通过后无缝升级为带盐摘要。
+    fun storedPassword(): String =
+        if (settings.passwordHash.isNotBlank()) settings.passwordHash else prefs.filterPassword
+
+    fun persist(next: cf.Settings) {
+        settings = next
+        enabled = next.enabled
+        words = next.keywords.joinToString("\n")
+        prefs.contentFilterSettingsJson = next.toJsonString()
+        // 兼容旧字段：把摘要也写回 filterPassword（verifyPasswordCompat 能识别 JSON 摘要或旧明文）。
+        if (next.passwordHash.isNotBlank()) prefs.filterPassword = next.passwordHash
+        prefs.contentFilterEnabled = next.enabled
+        prefs.blockedWords = next.keywords.joinToString("\n")
+    }
+
     fun toggleFilter(newValue: Boolean) {
-        if (!newValue && prefs.contentFilterEnabled) {
-            // 从开→关：需要密码
-            if (prefs.filterPassword.isBlank()) { pwdError = "首次关闭请先设置密码"; pwdInput = "" }
+        if (!newValue && enabled) {
+            if (storedPassword().isBlank()) { pwdError = "首次关闭请先设置密码"; pwdInput = "" }
             else pwdError = ""
             showPwdDialog = true
         } else {
-            enabled = newValue
-            prefs.contentFilterEnabled = newValue
+            persist(settings.copy(enabled = newValue))
             message = if (newValue) "内容过滤已开启" else "内容过滤已关闭"
         }
     }
@@ -1022,11 +1046,11 @@ fun ContentFilterPage() {
     if (showPwdDialog) {
         AlertDialog(
             onDismissRequest = { showPwdDialog = false },
-            title = { Text(if (prefs.filterPassword.isBlank()) "设置关闭密码" else "输入关闭密码") },
+            title = { Text(if (storedPassword().isBlank()) "设置关闭密码" else "输入关闭密码") },
             text = {
                 Column {
                     Text(
-                        if (prefs.filterPassword.isBlank()) "关闭内容过滤需要密码，请设置一个（之后修改/关闭都要用它）"
+                        if (storedPassword().isBlank()) "关闭内容过滤需要密码，请设置一个（之后修改/关闭都要用它）"
                         else "输入密码以关闭内容过滤",
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -1046,14 +1070,17 @@ fun ContentFilterPage() {
             confirmButton = {
                 TextButton(onClick = {
                     if (pwdInput.isBlank()) { pwdError = "密码不能为空"; return@TextButton }
-                    if (prefs.filterPassword.isBlank()) {
-                        prefs.filterPassword = pwdInput
-                        prefs.contentFilterEnabled = false
-                        enabled = false
+                    if (pwdInput.length < cf.PASSWORD_MIN_LENGTH) {
+                        pwdError = "密码至少 ${cf.PASSWORD_MIN_LENGTH} 位"; return@TextButton
+                    }
+                    val stored = storedPassword()
+                    if (stored.isBlank()) {
+                        persist(settings.copy(enabled = false, passwordHash = cf.hashPassword(pwdInput)))
                         message = "已设置密码并关闭内容过滤"
-                    } else if (pwdInput == prefs.filterPassword) {
-                        prefs.contentFilterEnabled = false
-                        enabled = false
+                    } else if (cf.verifyPasswordCompat(pwdInput, stored)) {
+                        // 旧明文密码校验通过后顺手升级为带盐摘要。
+                        val hash = if (stored.contains(':')) stored else cf.hashPassword(pwdInput)
+                        persist(settings.copy(enabled = false, passwordHash = hash))
                         message = "内容过滤已关闭"
                     } else {
                         pwdError = "密码错误"
@@ -1074,7 +1101,8 @@ fun ContentFilterPage() {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("启用内容过滤", style = MaterialTheme.typography.bodyMedium)
-                            Text(if (enabled) "正在按屏蔽词过滤；关闭需密码" else "已关闭（部分内容可能不适合所有年龄）",
+                            Text(if (enabled) "正在按屏蔽词过滤（含 R18/成人/伦理片等默认词）；关闭需密码"
+                                 else "已关闭（部分内容可能不适合所有年龄）",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f))
                         }
@@ -1084,13 +1112,13 @@ fun ContentFilterPage() {
             }
             item {
                 SectionCard("屏蔽词", Icons.Filled.FilterList) {
-                    OutlinedTextField(words, { words = it }, label = { Text("屏蔽词，每行一个") }, minLines = 8,
+                    OutlinedTextField(words, { words = it }, label = { Text("屏蔽词（行/逗号/顿号分隔）") }, minLines = 8,
                         modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         Button(onClick = {
-                            prefs.blockedWords = words
-                            message = "屏蔽词已保存"
+                            persist(settings.copy(keywords = cf.normalizeKeywords(listOf(words))))
+                            message = "屏蔽词已保存（已按分隔符归一去重）"
                         }) { Text("保存") }
                     }
                 }

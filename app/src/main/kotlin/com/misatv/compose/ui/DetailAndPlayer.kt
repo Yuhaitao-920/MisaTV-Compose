@@ -699,8 +699,11 @@ fun PlayerPage(vm: AppViewModel) {
             autoTriedKeys = tried
             if (!switched) {
                 val isDemo = current.siteKey.isBlank() || current.id.startsWith("demo")
+                // v138 对齐上游 spider_failure.dart：把原始解析原因归因成用户能懂的结论+下一步提示。
+                val failure = com.misatv.compose.spider.SpiderFailures.classify(outcome.message)
                 error = if (isDemo) "演示条目没有真实播放地址，导入订阅后即可播放。"
-                        else "未能解析「${current.name}」的播放地址（线路：${ep.flag.ifBlank { "默认" }}）${if (tried.size > 1) "，已自动尝试 ${tried.size} 条线路均失败" else ""}。可点「换源」手动选线路，或到设置→运行日志查看原因。"
+                        else "${failure.message}（线路：${ep.flag.ifBlank { "默认" }}）${if (tried.size > 1) "，已自动尝试 ${tried.size} 条线路均失败" else ""}。${failure.detail.takeIf { it.isNotBlank() }?.let { " 原始原因：$it。" } ?: ""}"
+                com.misatv.compose.RuntimeLog.warn("SpiderFailure", "${failure.kind} - ${failure.detail}")
             }
         }
         buffering = false

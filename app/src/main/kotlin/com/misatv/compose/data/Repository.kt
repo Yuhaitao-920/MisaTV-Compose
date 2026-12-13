@@ -295,6 +295,7 @@ class Repository private constructor(context: Context) {
         prefs.blockedWords = b.blockedWords
         prefs.contentFilterEnabled = b.contentFilterEnabled
         prefs.filterPassword = b.filterPassword
+        prefs.contentFilterSettingsJson = b.contentFilterSettingsJson
         prefs.liveUaGlobal = b.liveUaGlobal
         prefs.liveUaRulesJson = b.liveUaRulesJson
         prefs.overlayMetrics = b.overlayMetrics
@@ -651,7 +652,16 @@ class Repository private constructor(context: Context) {
             val text = ConfigParser.trimJsonObject(decoded).ifBlank { decoded }
             RuntimeLog.log("Import", "订阅拉取完成 cost=${System.currentTimeMillis() - t0}ms size=${text.length}" +
                 if (text !== rawText || text != rawText) "（已解码订阅载体）" else "")
-            val root = AppJson.parseToJsonElement(text).jsonObject
+            // v138 对齐上游 json_utils：标准解析失败时用宽容修复（注释/尾逗号/无引号键/错位引号/裸控制字符）重试。
+            val parseText = try {
+                AppJson.parseToJsonElement(text)
+                text
+            } catch (e: Exception) {
+                val repaired = JsonRepair.repairFull(text)
+                RuntimeLog.warn("Import", "标准 JSON 解析失败，已尝试宽容修复: ${e.message?.take(120)}")
+                repaired
+            }
+            val root = AppJson.parseToJsonElement(parseText).jsonObject
             val arr: JsonArray = root["sites"]?.jsonArray
                 ?: root["list"]?.jsonArray
                 ?: if (root.containsKey("key")) JsonArray(listOf(root)) else error("订阅中没有 sites 列表")
@@ -776,7 +786,11 @@ class Repository private constructor(context: Context) {
         // 旧版本导入时未持久化 artifact：用已保存的订阅 URL 重新解析一次顶层 JAR。
         if (token.isBlank() && prefs.subscriptionUrl.isNotBlank()) {
             runCatching {
-                val root = AppJson.parseToJsonElement(Net.get(prefs.subscriptionUrl)).jsonObject
+                val rawSub = Net.get(prefs.subscriptionUrl)
+                // v138：同样走宽容修复，注释/尾逗号订阅也能取到顶层 JAR。
+                val subText = runCatching { AppJson.parseToJsonElement(rawSub); rawSub }
+                    .getOrDefault(JsonRepair.repairFull(rawSub))
+                val root = AppJson.parseToJsonElement(subText).jsonObject
                 val topSpider = root["spider"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
                 val topJar = root["jar"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
                 val fromSite = root["sites"]?.jsonArray?.asSequence()
@@ -1638,11 +1652,24 @@ class Repository private constructor(context: Context) {
     }
 
     private fun applyBlocked(list: List<Vod>): List<Vod> {
-        // v117：内容过滤开关关闭时不做任何过滤（对齐上游 R18 屏蔽开关）。
-        if (!prefs.contentFilterEnabled) return list
-        val words = prefs.blockedWords.split('\n', ',', ' ').map { it.trim() }.filter { it.length >= 2 }
-        if (words.isEmpty()) return list
-        return list.filterNot { v -> words.any { w -> v.name.contains(w, true) || v.description.contains(w, true) } }
+        // v138：内容过滤做实到上游 content_filter.dart 口径。
+        // 从 prefs 构造 Settings：自定义词为空时用默认屏蔽词（R18/成人/伦理片…），
+        // 这样「开关默认开」才真正生效（v117 只有两字段且无默认词，等于空转）。
+        val settings = ContentFilter.Settings.fromStorage(
+            prefs.contentFilterSettingsJson,
+            enabledDefault = prefs.contentFilterEnabled,
+        )
+        if (!settings.active) return list
+        return list.filterNot { v ->
+            settings.blocksVod(
+                name = v.name,
+                remarks = v.remarks,
+                type = v.type,
+                area = v.area,
+                tag = v.year,
+                sourceName = v.sourceName,
+            ) || settings.matches(v.description) || settings.matches(v.actor)
+        }
     }
 
     fun toggleFavorite(vod: Vod) {

@@ -38,6 +38,8 @@ object BackupManager {
         val blockedWords: String = "",
         val contentFilterEnabled: Boolean = true,
         val filterPassword: String = "",
+        // v138：内容过滤设置 JSON（带盐密码摘要 + 归一关键词），旧备份缺该字段取默认。
+        val contentFilterSettingsJson: String = "",
         val liveUaGlobal: String = "",
         val liveUaRulesJson: String = "[]",
         val overlayMetrics: String = "",
@@ -67,6 +69,7 @@ object BackupManager {
         blockedWords = prefs.blockedWords,
         contentFilterEnabled = prefs.contentFilterEnabled,
         filterPassword = prefs.filterPassword,
+        contentFilterSettingsJson = prefs.contentFilterSettingsJson,
         liveUaGlobal = prefs.liveUaGlobal,
         liveUaRulesJson = prefs.liveUaRulesJson,
         overlayMetrics = prefs.overlayMetrics,

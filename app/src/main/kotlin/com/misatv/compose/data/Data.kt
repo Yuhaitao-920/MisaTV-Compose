@@ -800,6 +800,14 @@ class Prefs(context: Context) {
         get() = sp.getString("filter_password", "").orEmpty()
         set(value) = sp.edit().putString("filter_password", value).apply()
 
+    /**
+     * v138 内容过滤设置 JSON（对齐上游 ContentFilterSettings：enabled/keywords/passwordHash）。
+     * 空串表示旧版：Repository 回退到 blockedWords + contentFilterEnabled + 默认词。
+     */
+    var contentFilterSettingsJson: String
+        get() = sp.getString("content_filter_settings_json", "").orEmpty()
+        set(value) = sp.edit().putString("content_filter_settings_json", value).apply()
+
     /** v117 站点墓碑 JSON 数组：被删除的站点 key，刷新订阅时不复活。 */
     var deletedSiteKeysJson: String
         get() = sp.getString("deleted_site_keys_json", "[]").orEmpty()
@@ -850,7 +858,8 @@ object Net {
     }
 
     private fun getWith(client: OkHttpClient, url: String, headers: Map<String, String>): String {
-        val builder = Request.Builder().url(url)
+        // v138 对齐上游 url_utils.normalizeHostUrl：中文/Unicode 域名转 punycode。
+        val builder = Request.Builder().url(UrlUtils.normalizeHostUrl(url))
         headers.forEach { (k, v) -> builder.header(k, v) }
         return client.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) error("HTTP ${response.code}")
@@ -862,7 +871,7 @@ object Net {
     suspend fun postForm(url: String, fields: Map<String, String>, headers: Map<String, String> = emptyMap()): String =
         withContext(Dispatchers.IO) {
             val body = FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build()
-            val builder = Request.Builder().url(url).post(body)
+            val builder = Request.Builder().url(UrlUtils.normalizeHostUrl(url)).post(body)
             headers.forEach { (k, v) -> builder.header(k, v) }
             fastClient.newCall(builder.build()).execute().use { response ->
                 if (!response.isSuccessful) error("HTTP ${response.code}")
