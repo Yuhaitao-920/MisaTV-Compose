@@ -810,6 +810,21 @@ class Prefs(context: Context) {
         get() = sp.getString("webdav_password", "").orEmpty()
         set(value) = sp.edit().putString("webdav_password", value).apply()
 
+    /** v145 issue#52：WebDAV 自动同步总开关（默认关，需用户显式开启才联网）。 */
+    var webdavAutoSync: Boolean
+        get() = sp.getBoolean("webdav_auto_sync", false)
+        set(value) = sp.edit().putBoolean("webdav_auto_sync", value).apply()
+
+    /** v145：自动同步的远端文件路径（与手动同步页共用，记忆上次填写值）。 */
+    var webdavSyncPath: String
+        get() = sp.getString("webdav_sync_path", "/MisaTV/sync.json").orEmpty().ifBlank { "/MisaTV/sync.json" }
+        set(value) = sp.edit().putString("webdav_sync_path", value).apply()
+
+    /** v145：上次成功同步时间（毫秒），仅供设置页展示。 */
+    var webdavLastSync: Long
+        get() = sp.getLong("webdav_last_sync", 0L)
+        set(value) = sp.edit().putLong("webdav_last_sync", value).apply()
+
     /** v117 内容过滤开关（关闭时需密码）。默认开。 */
     var contentFilterEnabled: Boolean
         get() = sp.getBoolean("content_filter_enabled", true)
