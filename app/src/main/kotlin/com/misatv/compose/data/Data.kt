@@ -687,6 +687,16 @@ class Prefs(context: Context) {
         get() = sp.getFloat("buffer_max_sec", 4f).coerceIn(1f, 120f)
         set(value) = sp.edit().putFloat("buffer_max_sec", value.coerceIn(1f, 120f)).apply()
 
+    /** issue #73：无缝预加载开关——播到阈值时后台提前解析下一集，切集直接命中缓存。默认开。 */
+    var episodePrefetch: Boolean
+        get() = sp.getBoolean("episode_prefetch", true)
+        set(value) = sp.edit().putBoolean("episode_prefetch", value).apply()
+
+    /** issue #73：触发预加载的进度比例（0..1），默认 0.8（播到 80% 时预取下一集）。 */
+    var prefetchRatio: Float
+        get() = sp.getFloat("prefetch_ratio", 0.8f).coerceIn(0.5f, 0.95f)
+        set(value) = sp.edit().putFloat("prefetch_ratio", value.coerceIn(0.5f, 0.95f)).apply()
+
     var danmakuEnabled: Boolean
         get() = sp.getBoolean("danmaku", false)
         set(value) = sp.edit().putBoolean("danmaku", value).apply()
