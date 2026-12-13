@@ -102,7 +102,7 @@ object SubscriptionImportServer {
                     val a = addrs.nextElement()
                     if (a !is Inet4Address || a.isLoopbackAddress || a.isLinkLocalAddress) continue
                     val host = a.hostAddress ?: continue
-                    if (RelaySecurity.isPrivateHost(host)) out.add(host)
+                    if (RelayAccessPolicy.isPrivateHost(host)) out.add(host)
                 }
             }
         } catch (_: Throwable) {
