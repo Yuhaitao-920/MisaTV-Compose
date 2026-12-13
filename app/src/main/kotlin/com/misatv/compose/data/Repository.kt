@@ -649,9 +649,12 @@ class Repository private constructor(context: Context) {
             // v124 对齐上游 config_parser：先解码 base64/CBC-hex/图片尾部内嵌订阅，
             // 再剥掉前后垃圾字符取最外层 JSON 对象，修复「非裸 JSON 订阅导入失败」。
             val decoded = ConfigParser.decodePayload(rawText)
-            val text = ConfigParser.trimJsonObject(decoded).ifBlank { decoded }
+            val trimmed = ConfigParser.trimJsonObject(decoded).ifBlank { decoded }
+            // issue #74：猫源 CatVodOpen /config 返回 video/read/comic/... 分区结构，本地（和上游根级
+            // sites 解析）原本只认根级 sites，导入直接失败。先把分区压平成标准 sites 再走原有流程。
+            val text = ConfigParser.flattenCatVodConfig(trimmed)
             RuntimeLog.log("Import", "订阅拉取完成 cost=${System.currentTimeMillis() - t0}ms size=${text.length}" +
-                if (text !== rawText || text != rawText) "（已解码订阅载体）" else "")
+                if (text != rawText) "（已解码/压平订阅载体）" else "")
             // v138 对齐上游 json_utils：标准解析失败时用宽容修复（注释/尾逗号/无引号键/错位引号/裸控制字符）重试。
             val parseText = try {
                 AppJson.parseToJsonElement(text)
@@ -1018,14 +1021,17 @@ class Repository private constructor(context: Context) {
             }
         }
         if (site.api.startsWith("http")) {
-            val url = buildString {
-                append(site.api)
-                append(if (site.api.contains('?')) '&' else '?')
-                append("ac=list&at=26&pg=").append(page)
-                if (category.isNotBlank() && category != "推荐") append("&t=").append(category)
+            // issue #74：CMS 采集站接口兼容——多数站用 ac=list，部分只认 ac=videolist（上游
+            // CmsSource._ac(type=0) 就是 videolist）。先 list，空结果再用 videolist 回退一次，
+            // 避免「接口有数据但 ac 名不对」被误判为加载失败。
+            val sep = if (site.api.contains('?')) '&' else '?'
+            val cat = if (category.isNotBlank() && category != "推荐") "&t=$category" else ""
+            val candidates = listOf("list", "videolist").map { ac ->
+                "${site.api}${sep}ac=$ac&at=26&pg=$page$cat"
             }
-            val data = runCatching { Net.get(url) }.getOrNull()
-            if (!data.isNullOrBlank()) {
+            for (url in candidates) {
+                val data = runCatching { Net.get(url) }.getOrNull()
+                if (data.isNullOrBlank()) continue
                 val parsed = VodParser.parseHome(data, site.key)
                 val filtered = applyBlocked(parsed.items)
                 if (filtered.isNotEmpty()) return@withContext parsed.copy(items = filtered)
