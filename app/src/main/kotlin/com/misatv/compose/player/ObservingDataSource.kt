@@ -44,10 +44,10 @@ class ObservingDataSource(private val delegate: DataSource) : DataSource {
 
         /** 供播放器轮询：是否命中「纯顺序读」病态模式。 */
         fun looksSequentialOnly(): Boolean = playSeekProbe.looksSequentialOnly()
-
-        /** 包装工厂，供 DefaultMediaSourceFactory 使用。 */
-        class Factory(private val delegate: DataSource.Factory) : DataSource.Factory {
-            override fun createDataSource(): DataSource = ObservingDataSource(delegate.createDataSource())
-        }
     }
+}
+
+/** 包装工厂，供 DefaultMediaSourceFactory 使用（顶层类，避免 companion 内命名解析歧义）。 */
+class ObservingDataSourceFactory(private val delegate: DataSource.Factory) : DataSource.Factory {
+    override fun createDataSource(): DataSource = ObservingDataSource(delegate.createDataSource())
 }
