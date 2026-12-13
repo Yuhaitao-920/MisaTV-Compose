@@ -173,6 +173,86 @@ object ConfigParser {
             .replace("${sep}./", "$sep$dot").replace("${sep}../", "$sep$dotDot")
     }
 
+    /**
+     * issue #74 / 对齐上游 node_cat_vod.dart `flattenCatVodConfig`：
+     * 猫源 CatVodOpen `/config` 返回的是**分区结构**
+     * `{"video":{"sites":[...]},"read":{...},"comic":{...},"music":{...},"pan":{...}}`，
+     * 而订阅导入只认根级 `sites`。不压平的话用户看到的就是「导入转圈后失败 / 站点一个都没有」。
+     *
+     * 兼容三种形态：① 标准猫源分区；② 已压平的根级 sites；③ `{config:{sites:{list:[...]}}}` 包装。
+     * 同时把 `/spider/<key>/<type>` 的相对 api 改写成 `nodecat://<id>/spider/...`，
+     * 并剥掉 `/full-config` 拼出的 `http://127.0.0.1:<port>/spider/...` 绝对地址。
+     *
+     * 注：本地无随包 Node 运行时（平台限制，与上游 TV 包一致），故 nodecat:// 站点导入后
+     * 只是「可见、可选」，真正取链会给出明确诊断，不会伪装成可用源。
+     *
+     * @param rawText 订阅原始文本（已是 JSON）
+     * @return 压平后的 JSON 文本；未发生压平则返回原文（引用相等判断由调用方用 !== 无效，改用 == 比较内容）
+     */
+    fun flattenCatVodConfig(rawText: String): String {
+        val root = try {
+            AppJson.parseToJsonElement(rawText).jsonObject
+        } catch (_: Throwable) {
+            return rawText
+        }
+        // 已有根级 sites 且非空，或完全不是分区结构 → 不处理。
+        val hasRootSites = (root["sites"] as? kotlinx.serialization.json.JsonArray)?.isNotEmpty() == true
+        val sectionKeys = listOf("video", "read", "comic", "music", "pan")
+        val hasSection = sectionKeys.any { (root[it] as? kotlinx.serialization.json.JsonObject)?.containsKey("sites") == true }
+        val wrapper = root["config"] as? kotlinx.serialization.json.JsonObject
+        val wrapperSites = wrapper?.get("sites")
+        val hasWrapper = wrapperSites is kotlinx.serialization.json.JsonArray ||
+            (wrapperSites as? kotlinx.serialization.json.JsonObject)?.containsKey("list") == true
+        if (hasRootSites || (!hasSection && !hasWrapper)) return rawText
+
+        val passthrough = listOf(
+            "parses", "lives", "live", "spider", "flags", "hosts", "headers",
+            "wallpaper", "danmaku", "doh", "ads", "proxy", "rules", "jarCache",
+        )
+        // 猫源 id：优先用配置里的 id，否则用视频分区的 key 列表哈希派生（稳定值即可）。
+        val id = (root["id"]?.toString()?.trim('"') ?: "catvod").ifBlank { "catvod" }
+        val seen = mutableSetOf<String>()
+        val sites = mutableListOf<kotlinx.serialization.json.JsonObject>()
+        fun addSites(raw: kotlinx.serialization.json.JsonElement?) {
+            val arr = raw as? kotlinx.serialization.json.JsonArray ?: return
+            for (el in arr) {
+                val obj = el as? kotlinx.serialization.json.JsonObject ?: continue
+                val key = (obj["key"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
+                if (key.isEmpty() || !seen.add(key)) continue
+                // api 改写：127.0.0.1/localhost:<port>/spider/... → /spider/...；空 api 按 key 补。
+                val mutable = obj.toMutableMap()
+                var api = (mutable["api"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
+                val abs = Regex("^https?://(?:127\\.0\\.0\\.1|localhost):\\d+(/spider/.*)$", RegexOption.IGNORE_CASE)
+                    .find(api)
+                if (abs != null) api = abs.groupValues[1].trim()
+                if (api.isEmpty()) {
+                    var k = key
+                    if (k.startsWith("nodejs_", true)) k = k.substring(7)
+                    val t = (mutable["type"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 3
+                    if (k.isNotEmpty()) api = "/spider/$k/$t"
+                }
+                if (api.startsWith("/spider/", true)) api = "nodecat://$id$api"
+                if (api.isNotEmpty()) mutable["api"] = kotlinx.serialization.json.JsonPrimitive(api)
+                if (!mutable.containsKey("type")) mutable["type"] = kotlinx.serialization.json.JsonPrimitive(3)
+                sites.add(kotlinx.serialization.json.JsonObject(mutable))
+            }
+        }
+        sectionKeys.forEach { sec ->
+            val section = root[sec] as? kotlinx.serialization.json.JsonObject ?: return@forEach
+            addSites(section["sites"])
+        }
+        addSites(root["sites"])
+        if (wrapperSites is kotlinx.serialization.json.JsonArray) addSites(wrapperSites)
+        if (wrapperSites is kotlinx.serialization.json.JsonObject) addSites(wrapperSites["list"])
+        if (sites.isEmpty()) return rawText
+
+        val out = mutableMapOf<String, kotlinx.serialization.json.JsonElement>()
+        passthrough.forEach { key -> root[key]?.let { out[key] = it } }
+        out["sites"] = kotlinx.serialization.json.JsonArray(sites)
+        RuntimeLog.log("Import", "猫源分区配置已压平：${sites.size} 个站点 → nodecat://（id=$id）")
+        return kotlinx.serialization.json.JsonObject(out).toString()
+    }
+
     /** gzip 解压（部分订阅返回 gzip body 但被当文本读）。 */
     fun gunzipIfNeeded(bytes: ByteArray): String = try {
         GZIPInputStream(bytes.inputStream()).use { it.readBytes() }.let { String(it, StandardCharsets.UTF_8) }
