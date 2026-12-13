@@ -107,6 +107,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
 import com.misatv.compose.spider.DriveAuth
+import com.misatv.compose.data.ContentFilter
+import com.misatv.compose.data.ContentFilter.Settings
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 二级页面通用骨架
@@ -998,13 +1000,12 @@ fun SubscriptionPage(vm: AppViewModel) {
 @Composable
 fun ContentFilterPage() {
     val prefs = LocalAppActions.current.vm.repo.prefs
-    val cf = com.misatv.compose.data.ContentFilter
     // v138：以 Settings JSON 为真相源；旧版从 blockedWords + 开关 + 明文密码迁移。
     var settings by remember {
         mutableStateOf(
-            cf.Settings.fromStorage(prefs.contentFilterSettingsJson, prefs.contentFilterEnabled).let { s ->
+            Settings.fromStorage(prefs.contentFilterSettingsJson, prefs.contentFilterEnabled).let { s ->
                 if (prefs.contentFilterSettingsJson.isBlank() && prefs.blockedWords.isNotBlank()) {
-                    s.copy(keywords = cf.normalizeKeywords(listOf(prefs.blockedWords)))
+                    s.copy(keywords = ContentFilter.normalizeKeywords(listOf(prefs.blockedWords)))
                 } else s
             }
         )
@@ -1021,7 +1022,7 @@ fun ContentFilterPage() {
     fun storedPassword(): String =
         if (settings.passwordHash.isNotBlank()) settings.passwordHash else prefs.filterPassword
 
-    fun persist(next: cf.Settings) {
+    fun persist(next: Settings) {
         settings = next
         enabled = next.enabled
         words = next.keywords.joinToString("\n")
@@ -1070,16 +1071,16 @@ fun ContentFilterPage() {
             confirmButton = {
                 TextButton(onClick = {
                     if (pwdInput.isBlank()) { pwdError = "密码不能为空"; return@TextButton }
-                    if (pwdInput.length < cf.PASSWORD_MIN_LENGTH) {
-                        pwdError = "密码至少 ${cf.PASSWORD_MIN_LENGTH} 位"; return@TextButton
+                    if (pwdInput.length < ContentFilter.PASSWORD_MIN_LENGTH) {
+                        pwdError = "密码至少 ${ContentFilter.PASSWORD_MIN_LENGTH} 位"; return@TextButton
                     }
                     val stored = storedPassword()
                     if (stored.isBlank()) {
-                        persist(settings.copy(enabled = false, passwordHash = cf.hashPassword(pwdInput)))
+                        persist(settings.copy(enabled = false, passwordHash = ContentFilter.hashPassword(pwdInput)))
                         message = "已设置密码并关闭内容过滤"
-                    } else if (cf.verifyPasswordCompat(pwdInput, stored)) {
+                    } else if (ContentFilter.verifyPasswordCompat(pwdInput, stored)) {
                         // 旧明文密码校验通过后顺手升级为带盐摘要。
-                        val hash = if (stored.contains(':')) stored else cf.hashPassword(pwdInput)
+                        val hash = if (stored.contains(':')) stored else ContentFilter.hashPassword(pwdInput)
                         persist(settings.copy(enabled = false, passwordHash = hash))
                         message = "内容过滤已关闭"
                     } else {
@@ -1117,7 +1118,7 @@ fun ContentFilterPage() {
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         Button(onClick = {
-                            persist(settings.copy(keywords = cf.normalizeKeywords(listOf(words))))
+                            persist(settings.copy(keywords = ContentFilter.normalizeKeywords(listOf(words))))
                             message = "屏蔽词已保存（已按分隔符归一去重）"
                         }) { Text("保存") }
                     }
