@@ -501,6 +501,15 @@ fun PlayerPage(vm: AppViewModel) {
     var detailsVisible by remember { mutableStateOf(vm.repo.prefs.playerFit >= 0 && vm.repo.prefs.danmakuEnabled) }
     var error by remember { mutableStateOf<String?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
+    // v149 对齐上游 lib/ui/pages/player_page.dart initState：进入播放器即请求横屏 + 沉浸模式，
+    // 不再等 playerContent 解析出真实地址才转。旧逻辑让竖屏解析阶段（日志实测 0.6~3s）
+    // 用户先看到竖屏的播放器页面再旋转，即"播放先竖屏"。needLogin 线路由登录页
+    // 自己的 forcePortrait 恢复竖屏显示二维码，不影响扫码登录。
+    LaunchedEffect(Unit) {
+        (context as? Activity)?.let { forceLandscape(it) }
+        fullscreen = true
+        com.misatv.compose.RuntimeLog.log("Orientation", "player entry landscape applied")
+    }
     var buffering by remember { mutableStateOf(false) }
     var volumeHudVisible by remember { mutableStateOf(false) }
     var brightnessHudVisible by remember { mutableStateOf(false) }
@@ -698,9 +707,8 @@ fun PlayerPage(vm: AppViewModel) {
         }
     }
 
-    // 延迟横屏：只有解析出真实播放地址、确认要真正播放时才横屏。
-    // 之前「进入播放器立即横屏」会导致需要网盘登录的线路先横屏、再跳登录页，
-    // 用户看到横竖屏来回跳。改为竖屏解析，needLogin 时保持竖屏直接进登录页显示二维码。
+    // v149：进入播放器时已立即横屏（见上方 LaunchedEffect），这里仅作兜底——
+    // 网盘登录返回时登录页会强制竖屏，地址解析完成后再 force 一次确保回到横屏。
     // configChanges 已声明 orientation|screenSize，旋转不会重建 Activity；离开时由 onDispose 恢复竖屏。
     fun enterFullscreen(force: Boolean = false) {
         // 网盘登录返回后，登录页曾把 Activity 强制竖屏并恢复系统栏，此时 fullscreen 标志可能仍为 true
