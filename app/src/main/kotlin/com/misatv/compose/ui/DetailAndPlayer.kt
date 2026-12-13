@@ -561,7 +561,34 @@ fun PlayerPage(vm: AppViewModel) {
             }
         }
         player.addAnalyticsListener(bandwidthListener)
-        onDispose { player.removeAnalyticsListener(bandwidthListener) }
+        // v147：VOD 播放器补错误/状态日志（此前只有直播页有 onPlayerError，
+        // 点播 Media3 取流失败被静默吞掉，运行日志出现「拿到地址后 27 秒无任何记录」的黑盒）。
+        val vodListener = object : androidx.media3.common.Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                val code = runCatching { error.errorCode }.getOrDefault(-1)
+                val name = runCatching { error.errorCodeName }.getOrDefault("?")
+                val cause = error.cause?.message.orEmpty()
+                com.misatv.compose.RuntimeLog.warn(
+                    "Player",
+                    "VOD 播放失败 code=$code name=$name msg=${error.message.orEmpty()} cause=$cause url=${resolvedPlayUrl.take(160)}",
+                )
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                val label = when (playbackState) {
+                    androidx.media3.common.Player.STATE_IDLE -> "IDLE"
+                    androidx.media3.common.Player.STATE_BUFFERING -> "BUFFERING"
+                    androidx.media3.common.Player.STATE_READY -> "READY"
+                    androidx.media3.common.Player.STATE_ENDED -> "ENDED"
+                    else -> "?"
+                }
+                com.misatv.compose.RuntimeLog.log("Player", "VOD 状态=$label url=${resolvedPlayUrl.take(120)}")
+            }
+        }
+        player.addListener(vodListener)
+        onDispose {
+            player.removeAnalyticsListener(bandwidthListener)
+            player.removeListener(vodListener)
+        }
     }
     // 切集时清空平滑器，避免把上一集样本算进新集。
     LaunchedEffect(episode?.url) { netSmoother.reset(); statNet = "" }
