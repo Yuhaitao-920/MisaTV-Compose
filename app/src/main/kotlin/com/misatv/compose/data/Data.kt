@@ -896,9 +896,27 @@ object Net {
         // v138 对齐上游 url_utils.normalizeHostUrl：中文/Unicode 域名转 punycode。
         val builder = Request.Builder().url(UrlUtils.normalizeHostUrl(url))
         headers.forEach { (k, v) -> builder.header(k, v) }
-        return client.newCall(builder.build()).execute().use { response ->
-            if (!response.isSuccessful) error("HTTP ${response.code}")
-            response.body?.string() ?: error("空响应")
+        // v152 对齐上游 app_http.dart：网络异常/状态码统一转中文用户文案（原始异常仍写运行日志）。
+        return executeText(client, builder, url)
+    }
+
+    /** v152：执行请求并把底层网络异常转成中文文案；HTTP 状态码文案原样保留。 */
+    private fun executeText(client: OkHttpClient, builder: Request.Builder, url: String): String {
+        val response = try {
+            client.newCall(builder.build()).execute()
+        } catch (t: Throwable) {
+            com.misatv.compose.RuntimeLog.warn("Net", "网络异常 ${t.javaClass.simpleName}: ${t.message} url=${url.take(120)}")
+            error(AppError.describe(t).message)
+        }
+        return response.use { resp ->
+            if (!resp.isSuccessful) error(AppError.describeStatus(resp.code, url))
+            try {
+                resp.body?.string() ?: error("空响应")
+            } catch (t: Throwable) {
+                if (t.message == "空响应") throw t
+                com.misatv.compose.RuntimeLog.warn("Net", "读响应失败 ${t.javaClass.simpleName}: ${t.message} url=${url.take(120)}")
+                error(AppError.describe(t).message)
+            }
         }
     }
 
@@ -908,10 +926,7 @@ object Net {
             val body = FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build()
             val builder = Request.Builder().url(UrlUtils.normalizeHostUrl(url)).post(body)
             headers.forEach { (k, v) -> builder.header(k, v) }
-            fastClient.newCall(builder.build()).execute().use { response ->
-                if (!response.isSuccessful) error("HTTP ${response.code}")
-                response.body?.string() ?: error("空响应")
-            }
+            executeText(fastClient, builder, url)
         }
 }
 

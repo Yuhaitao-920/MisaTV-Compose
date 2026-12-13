@@ -441,7 +441,7 @@ class Repository private constructor(context: Context) {
                             val home = home(site, "推荐", 1)
                             SiteHealthResult(site.key, site.displayName, true, "OK", home.items.size)
                         }
-                    }.getOrElse { SiteHealthResult(site.key, site.displayName, false, it.message ?: "未知错误") }
+                    }.getOrElse { SiteHealthResult(site.key, site.displayName, false, AppError.describe(it).message) }
                     r
                 }
             }
