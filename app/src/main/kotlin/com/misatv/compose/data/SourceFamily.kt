@@ -35,6 +35,11 @@ val SiteConfig.isCms: Boolean get() = type == 0 || type == 1 || type == 4
 val SiteConfig.isJsSpider: Boolean
     get() = type == 3 && (api.startsWith("nodecat://", true) || api.contains(".js", true))
 
+/** issue #74：猫源 Node 服务包站点（.js.md5 订阅 / nodecat:// api）。
+ *  上游用随包 Node 运行时承载；Android/TV 包无该运行时（与上游 TV 包一致），导入可见但取链会给出明确诊断。 */
+val SiteConfig.isCatVodNode: Boolean
+    get() = type == 3 && (api.startsWith("nodecat://", true) || api.contains(".js.md5", true))
+
 /** PY 蜘蛛：type=3 且 api 含 .py。 */
 val SiteConfig.isPySpider: Boolean get() = type == 3 && api.contains(".py", true)
 
@@ -67,11 +72,12 @@ val SiteConfig.isSupportedSource: Boolean
         SourceFamily.CMS, SourceFamily.JS, SourceFamily.PY, SourceFamily.JAR, SourceFamily.KAZUMI,
     )
 
-/** 不支持时给用户的明确原因（对齐上游 unsupportedReason）。 */
+/** 不支持时给用户的明确原因（对齐上游 unsupportedReason；issue #74 补猫源 Node 诊断）。 */
 val SiteConfig.unsupportedReason: String
-    get() = when (family) {
-        SourceFamily.PUSH -> "推送源（PUSH）暂不支持"
-        SourceFamily.UNKNOWN -> "未知源类型（type=$type），无法使用"
+    get() = when {
+        isCatVodNode -> "猫源 Node 服务包（.js.md5 / nodecat://）需 Node 运行时，Android/TV 包不含，暂无法取链"
+        family == SourceFamily.PUSH -> "推送源（PUSH）暂不支持"
+        family == SourceFamily.UNKNOWN -> "未知源类型（type=$type），无法使用"
         else -> ""
     }
 
@@ -81,6 +87,7 @@ val SiteConfig.kindLabel: String
         type == 0 -> "CMS XML"
         type == 1 || type == 4 -> "CMS JSON"
         isKazumi -> "KAZUMI"
+        isCatVodNode -> "CATVOD-NODE"
         isJsSpider -> "JS"
         isPySpider -> "PY"
         isJarSpiderValue -> "JAR"
