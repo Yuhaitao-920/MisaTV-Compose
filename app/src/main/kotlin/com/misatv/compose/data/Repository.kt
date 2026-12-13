@@ -1568,6 +1568,13 @@ class Repository private constructor(context: Context) {
                 val finalUrl = com.misatv.compose.player.M3u8PurifyBridge.purifyIfNeeded(
                     appContext(), playable.url, playable.headers,
                 )
+                // v147：加固壳本机 /chunk、/proxy 取流地址预热（对齐上游 warmUpLocalPlayUrl）。
+                // 壳 native 层临时分片服务在 playerContent 返回后需要完成会话登记，
+                // Media3 立即并发探测会触发竞态导致一直加载。起播前先 Range 探测首字节完成登记。
+                if (com.misatv.compose.player.LocalChunkWarmUp.isLocalServe(finalUrl)) {
+                    val warm = com.misatv.compose.player.LocalChunkWarmUp.warmUp(finalUrl, playable.headers)
+                    RuntimeLog.log("Play", "本机取流预热 ok=${warm.ok} ${warm.detail} url=${finalUrl.take(120)}")
+                }
                 return@withContext PlayOutcome(
                     url = finalUrl,
                     headers = playable.headers,
