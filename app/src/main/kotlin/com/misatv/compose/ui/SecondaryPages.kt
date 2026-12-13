@@ -688,10 +688,13 @@ fun SyncPage(vm: AppViewModel) {
     val repo = vm.repo
     val prefs = repo.prefs
     val scope = rememberCoroutineScope()
-    var path by remember { mutableStateOf("/MisaTV/sync.json") }
+    var path by remember { mutableStateOf(prefs.webdavSyncPath) }
     var busy by remember { mutableStateOf(false) }
     var syncMessage by remember { mutableStateOf("") }
     var hasBackup by remember { mutableStateOf(com.misatv.compose.data.BackupManager.latestBackupText(context) != null) }
+    // v145：自动同步开关（Compose 镜像，prefs 本身不触发重组）。
+    var autoSync by remember { mutableStateOf(prefs.webdavAutoSync) }
+    var lastSync by remember { mutableStateOf(prefs.webdavLastSync) }
 
     // 从本机文件选择器导入备份 JSON（真实可用，对齐上游备份导入）
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -730,38 +733,12 @@ fun SyncPage(vm: AppViewModel) {
     fun webDavSync() {
         if (prefs.webdavUrl.isBlank()) { syncMessage = "请先在「DAV 浏览」配置 WebDAV 服务器"; return }
         busy = true; syncMessage = "正在 WebDAV 同步…"
+        // v145：手动/自动统一走 WebDavAutoSync（同一套双向 LWW 合并 + 回写 + 并发互斥）。
+        prefs.webdavSyncPath = path.trim().ifBlank { "/MisaTV/sync.json" }
         scope.launch {
-            val fileUrl = com.misatv.compose.data.WebDav.absoluteUrl(prefs.webdavUrl, path)
-            val sync = com.misatv.compose.data.SyncBundle
-            val mine = sync.toJson(repo.buildSyncBundle())
-            // v136：逐类 LWW 合并（历史/收藏/片头片尾/订阅名各自按时间取新），
-            // 不再用整包 newer-wins 覆盖，两端新增的数据都不会丢。
-            val remote = com.misatv.compose.data.WebDav.getText(fileUrl, prefs.webdavUser, prefs.webdavPassword).getOrNull()
-            if (remote.isNullOrBlank()) {
-                val put = com.misatv.compose.data.WebDav.putText(fileUrl, prefs.webdavUser, prefs.webdavPassword, mine)
-                syncMessage = put.fold({ "已上传本机同步包到 WebDAV：$path" }, { "上传失败：${it.message}" })
-            } else {
-                sync.fromJson(remote)
-                    .onSuccess { incoming ->
-                        val report = repo.applySyncBundle(incoming)
-                        // 合并后把最新同步包写回远端，保持两端收敛（双向同步）。
-                        val mergedJson = sync.toJson(repo.buildSyncBundle())
-                        val put = com.misatv.compose.data.WebDav.putText(fileUrl, prefs.webdavUser, prefs.webdavPassword, mergedJson)
-                        val suffix = put.fold({ "，已回写远端" }, { "，回写失败：${it.message}" })
-                        val from = if (report.remoteDevice.isNotBlank()) "（来自 ${report.remoteDevice}）" else ""
-                        syncMessage = report.summary + suffix + from
-                    }
-                    .onFailure {
-                        // 远端是旧版整包备份 JSON，无法解析为 SyncBundle：退回旧行为
-                        com.misatv.compose.data.BackupManager.parse(remote)
-                            .onSuccess { b ->
-                                repo.applyBackup(b)
-                                val put = com.misatv.compose.data.WebDav.putText(fileUrl, prefs.webdavUser, prefs.webdavPassword, mine)
-                                syncMessage = "远端为旧版备份，已导入" + put.fold({ "并升级为同步包" }, { "（回写失败：${it.message}）" })
-                            }
-                            .onFailure { e -> syncMessage = "同步失败：远端数据无法识别（${e.message}）" }
-                    }
-            }
+            com.misatv.compose.data.WebDavAutoSync.syncOnce(repo, path)
+                .onSuccess { syncMessage = it.message; lastSync = prefs.webdavLastSync }
+                .onFailure { syncMessage = "同步失败：${it.message}" }
             busy = false
         }
     }
@@ -798,6 +775,28 @@ fun SyncPage(vm: AppViewModel) {
                         Button(onClick = { webDavSync() }, enabled = !busy && prefs.webdavUrl.isNotBlank()) {
                             Icon(Icons.Filled.Sync, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("立即同步")
                         }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    // v145 issue#52：自动同步——冷启动拉取 + 切后台上传，开关默认关。
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("自动同步", style = MaterialTheme.typography.titleSmall)
+                            Text("开启后：启动时拉取、切到后台时上传，配置变更自动收敛到服务器",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                            if (lastSync > 0L) {
+                                val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault())
+                                    .format(java.util.Date(lastSync))
+                                Text("上次同步：$stamp", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(checked = autoSync, onCheckedChange = {
+                            autoSync = it; prefs.webdavAutoSync = it
+                            syncMessage = if (it) {
+                                if (prefs.webdavUrl.isNotBlank()) "自动同步已开启：启动拉取 / 后台上传" else "自动同步已开启，请先在「DAV 浏览」填写服务器"
+                            } else "自动同步已关闭"
+                        }, enabled = prefs.webdavUrl.isNotBlank())
                     }
                 }
             }
