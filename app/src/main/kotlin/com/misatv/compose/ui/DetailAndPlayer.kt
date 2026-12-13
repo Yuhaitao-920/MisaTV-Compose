@@ -872,7 +872,7 @@ fun PlayerPage(vm: AppViewModel) {
     // HUD 自动隐藏统一在下方播放轮询 effect 里按时间戳收口（此处不再用 LaunchedEffect）。
     // 控制栏自动隐藏：播放时 4s；焦点停在控制栏内不收起（上游 chrome_auto_hide.dart）。
     LaunchedEffect(controls, playing, controlsFocusHolding) {
-        chromeAutoHide.setFocusHolding(controlsFocusHolding)
+        chromeAutoHide.applyFocusHolding(controlsFocusHolding)
         chromeAutoHide.cancel()
         if (controls && playing) chromeAutoHide.schedule()
     }
@@ -2049,7 +2049,7 @@ fun LivePlayerPage(vm: AppViewModel) {
         }
     }
     LaunchedEffect(controls, controlsFocusHolding) {
-        chromeAutoHide.setFocusHolding(controlsFocusHolding)
+        chromeAutoHide.applyFocusHolding(controlsFocusHolding)
         chromeAutoHide.cancel()
         if (controls) chromeAutoHide.schedule()
     }

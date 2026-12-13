@@ -34,13 +34,13 @@ class PlayerChromeAutoHide(
         handler.postDelayed(hideRunnable, hideDelayMs)
     }
 
-    fun setHovering(value: Boolean) {
+    fun applyHovering(value: Boolean) {
         if (hovering == value) return
         hovering = value
         if (value) handler.removeCallbacks(hideRunnable) else schedule()
     }
 
-    fun setFocusHolding(value: Boolean) {
+    fun applyFocusHolding(value: Boolean) {
         if (focusHolding == value) return
         focusHolding = value
         if (value) handler.removeCallbacks(hideRunnable) else schedule()
