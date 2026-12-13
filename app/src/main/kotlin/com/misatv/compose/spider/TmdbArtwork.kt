@@ -56,19 +56,13 @@ object TmdbArtwork {
 
         companion object {
             /**
-             * v4 Read Token 是 JWT（`eyJ...` 三段），v3 Key 是 32 位十六进制串。
-             * 按形态归一；填了但认不出时按 v3 处理（让服务端给出 401，日志可诊断）。
+             * v151：委托 data/TmdbAuth 做严格归一（对齐上游 tmdb_auth.dart）。
+             * 支持整段粘贴 `Authorization: Bearer xxx` / 带引号、v3/v4 严格区分、
+             * 填错给出 problem；TmdbAuth.resolve 已保证 token 优先、兼容旧配置。
              */
             fun resolve(apiKey: String, readToken: String): Credential {
-                val key = apiKey.trim()
-                val token = readToken.trim()
-                val bearer = when {
-                    token.startsWith("eyJ") && token.count { it == '.' } >= 2 -> token
-                    token.startsWith("Bearer ", true) -> token.substring(7).trim()
-                    else -> ""
-                }
-                // v4 token 优先（有 bearer 就不塞 api_key）；否则用 v3 key（原样传给服务端校验）。
-                return if (bearer.isNotEmpty()) Credential("", bearer) else Credential(key, "")
+                val c = com.misatv.compose.data.TmdbAuth.resolve(apiKey, readToken)
+                return if (c.usesBearer) Credential("", c.value) else Credential(c.value, "")
             }
         }
     }

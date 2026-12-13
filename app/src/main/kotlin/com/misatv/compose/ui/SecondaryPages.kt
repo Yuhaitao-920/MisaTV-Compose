@@ -2789,6 +2789,20 @@ fun PlayerSettingsPage() {
                         label = { Text("v4 Read Access Token（eyJ… 开头）") },
                         modifier = Modifier.fillMaxWidth(), singleLine = true,
                     )
+                    // v151：上游 tmdb_auth.dart —— 实时显示识别到的凭据类型/脱敏值与填错提示。
+                    run {
+                        val c = com.misatv.compose.data.TmdbAuth.resolve(tmdbApiKey, tmdbReadToken)
+                        val hint = when {
+                            c.problem.isNotBlank() -> c.problem
+                            c.configured -> "已识别：${c.label}（${c.masked}）"
+                            else -> "未填写，封面刮削不启用"
+                        }
+                        Text(hint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (c.problem.isNotBlank())
+                                MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    }
                 }
             }
             item {
