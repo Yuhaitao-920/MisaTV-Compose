@@ -111,6 +111,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -448,6 +451,12 @@ fun PlayerPage(vm: AppViewModel) {
     var showLines by remember { mutableStateOf(false) }
     // issue #81：低频功能收进「更多」二级面板，底栏只留高频按钮。
     var showMore by remember { mutableStateOf(false) }
+    // issue #76：选集侧栏 / 更多面板打开时，底层控制栏与播放画面让出焦点，避免遥控器光标在两者间乱跳。
+    val sheetOpen = showEpisodes || showMore
+    val sheetFocus = remember { FocusRequester() }
+    LaunchedEffect(sheetOpen) {
+        if (sheetOpen) runCatching { sheetFocus.requestFocus() }
+    }
     // v122 自动换线：已尝试的「线路|集签名」集合，防循环；切集/重进时清空。
     var autoTriedKeys by remember { mutableStateOf(setOf<String>()) }
     var showDetailsSettings by remember { mutableStateOf(false) }
@@ -1188,8 +1197,10 @@ fun PlayerPage(vm: AppViewModel) {
         }
 
         // ── 控制栏（顶栏 + 中部 + 底栏） ──
-        AnimatedVisibility(visible = controls, enter = fadeIn(), exit = fadeOut()) {
-            Box(Modifier.fillMaxSize().onFocusChanged { controlsFocusHolding = it.hasFocus }) {
+        // issue #76：面板打开时隐藏控制栏并禁用其焦点，避免遥控器方向键在面板与底层之间乱跳。
+        AnimatedVisibility(visible = controls && !sheetOpen, enter = fadeIn(), exit = fadeOut()) {
+            Box(Modifier.fillMaxSize().onFocusChanged { controlsFocusHolding = it.hasFocus }
+                .focusProperties { canFocus = !sheetOpen }) {
                 // 顶部渐变
                 Box(Modifier.fillMaxWidth().height(140.dp).align(Alignment.TopCenter).background(playerTopGradient))
                 // 底部渐变
@@ -1423,7 +1434,8 @@ fun PlayerPage(vm: AppViewModel) {
                 Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f))
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                         showEpisodes = false
-                    },
+                    }
+                    .focusProperties { canFocus = false },
             )
             // 侧栏本体：从右缘滑入，宽 300dp，点击空白处不穿透到遮罩
             AnimatedVisibility(
@@ -1435,6 +1447,7 @@ fun PlayerPage(vm: AppViewModel) {
                 Column(
                     Modifier.fillMaxHeight().width(300.dp)
                         .background(MaterialTheme.colorScheme.surface)
+                        .focusRequester(sheetFocus)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
                 ) {
                     Row(
@@ -1480,7 +1493,8 @@ fun PlayerPage(vm: AppViewModel) {
                 Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f))
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                         showMore = false
-                    },
+                    }
+                    .focusProperties { canFocus = false },
             )
             AnimatedVisibility(
                 visible = showMore,
@@ -1491,6 +1505,7 @@ fun PlayerPage(vm: AppViewModel) {
                 Column(
                     Modifier.fillMaxWidth().wrapContentHeight()
                         .background(MaterialTheme.colorScheme.surface)
+                        .focusRequester(sheetFocus)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                         .navigationBarsPadding()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
