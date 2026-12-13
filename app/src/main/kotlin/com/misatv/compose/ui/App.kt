@@ -215,6 +215,8 @@ fun AppRoot() {
             if (event == Lifecycle.Event.ON_STOP) {
                 com.misatv.compose.RuntimeLog.log("Playback", "App ON_STOP -> pauseAll (回主屏停音)")
                 com.misatv.compose.player.PlayerHub.pauseAll()
+                // v145 issue#52：切后台自动上传本机状态到 WebDAV（开关默认关）。
+                vm.autoSyncOnBackground()
             }
         }
         val lifecycle = lifecycleOwner.lifecycle
