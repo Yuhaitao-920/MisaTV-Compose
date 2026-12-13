@@ -75,18 +75,33 @@ fun splitPlayUrlHeaders(raw: String): Pair<String, Map<String, String>> {
 
 private val reMagnet = Regex("(?i)^magnet:")
 private val reEd2k = Regex("(?i)^ed2k://")
-/** 可直播的媒体地址（含常见扩展名或 m3u8/mpd 特征）。 */
+/**
+ * 可播放的媒体地址——对齐上游 `lib__models__vod.dart: isPlayableMediaUrl`。
+ *
+ * v146 修复：此前本地用「必须含媒体扩展名」的严格判断，把加固壳返回的
+ * `http://127.0.0.1:<jvm>/chunk?id=..&thread=..&chunk=..` 与 `/proxy` 本机取流地址
+ * 误判为「不是可播放直链」→ parse=1 → 换源全失败（用户播放不了的直接根因）。
+ * 上游口径是「带 scheme:// 的绝对地址即视为可播，只排除 error.mp4 占位」，
+ * 网页播放页另由 isLikelyVideoPage 按域名拦截，选集参数由下线各源自身处理。
+ * 故这里放宽到协议头地址，兼容 /chunk、/proxy 及无扩展名的 CDN 直链。
+ */
 fun isPlayableMediaUrl(url: String): Boolean {
     val u = url.trim().lowercase()
     if (u.isEmpty()) return false
+    if (u.contains("error.mp4")) return false
     if (u.startsWith("magnet:") || u.startsWith("ed2k://")) return false
-    if (listOf(
-            ".m3u8", ".m3u", ".mpd", ".ism", ".mp4", ".mkv", ".avi", ".mov",
-            ".flv", ".ts", ".webm", ".wmv", ".m4a", ".mp3", ".aac", ".ogg",
-            ".wav", ".ts?", ".mp4?", ".m3u8?",
-        ).any { u.contains(it) }) return true
-    // 无扩展名但带明显流媒体参数（TVBox 常见 tpl/play 之类）
-    return u.contains("m3u8") || u.contains("/live") || u.contains(".sdp")
+    // 带协议头的绝对地址：http/https/ftp/file 及加固壳的本地取流地址均放行（同上游）。
+    return Regex("^[a-zA-Z][a-zA-Z0-9+.\\-]*://").containsMatchIn(u)
+}
+
+/** 含常见媒体扩展名（供网页播放页兜底识别用，不参与可播放性判定）。 */
+private fun hasMediaExtension(url: String): Boolean {
+    val u = url.trim().lowercase()
+    return listOf(
+        ".m3u8", ".m3u", ".mpd", ".ism", ".mp4", ".mkv", ".avi", ".mov",
+        ".flv", ".ts", ".webm", ".wmv", ".m4a", ".mp3", ".aac", ".ogg",
+        ".wav", ".m4v",
+    ).any { u.contains(it) } || u.contains("m3u8") || u.contains("/live") || u.contains(".sdp")
 }
 
 /** 网页播放页（需要解析）：腾讯/爱奇艺/优酷/芒果/B站等域名，或明显非媒体的 HTML 页。 */
@@ -102,7 +117,7 @@ fun isLikelyVideoPage(url: String): Boolean {
     if (pageHosts.any { u.contains(it) }) return true
     // 以 .html/.htm 结尾且不是已知媒体扩展 → 视为网页播放页
     if ((u.endsWith(".html") || u.endsWith(".htm") || u.contains(".html?") || u.contains(".htm?")) &&
-        !isPlayableMediaUrl(u)
+        !hasMediaExtension(u)
     ) return true
     return false
 }
