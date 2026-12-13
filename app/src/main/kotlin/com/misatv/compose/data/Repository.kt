@@ -346,12 +346,6 @@ class Repository private constructor(context: Context) {
 
     // ── v136：多端同步包（逐类 LWW，对齐上游 sync_bundle.dart）─────────────────
 
-    /** 读取历史删除墓碑（key→version）。 */
-    private fun historyTombstones(): Map<String, String> = runCatching {
-        AppJson.parseToJsonElement(prefs.historyTombstonesJson).jsonObject.entries
-            .associate { it.key to it.value.jsonPrimitive.content }
-    }.getOrDefault(emptyMap())
-
     /** 构造本机同步包：四类数据各自带时间戳/墓碑，可被任一端 LWW 合并。 */
     fun buildSyncBundle(deviceName: String = ""): SyncBundle.Data = SyncBundle.Data(
         exportedAt = System.currentTimeMillis(),
