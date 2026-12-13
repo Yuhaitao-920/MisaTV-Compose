@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
@@ -94,6 +95,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -936,10 +940,18 @@ fun SubscriptionPage(vm: AppViewModel) {
     val spider by vm.repo.spiderState.collectAsState()
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    // issue #75：TV 遥控器焦点主动落进输入框，避免"点不动 / 找不到焦点"。
+    val urlFocus = remember { FocusRequester() }
+    // issue #75：局域网免软键盘导入——服务生命周期跟随本页。
+    var lanResult by remember { mutableStateOf(com.misatv.compose.data.SubscriptionImportServer.StartResult(0, "", emptyList())) }
+    var showLan by remember { mutableStateOf(false) }
 
-    fun doImport() {
-        val target = url.trim()
+    fun doImport(targetArg: String? = null) {
+        val target = (targetArg ?: url).trim()
         if (target.isBlank() || importing) return
+        if (targetArg == null) setUrl(target)
         keyboard?.hide()
         importing = true
         message = "正在导入…"
@@ -961,6 +973,26 @@ fun SubscriptionPage(vm: AppViewModel) {
         }
     }
 
+    // 进入页面主动把焦点给订阅输入框（TV 遥控器方向键即可直接输入/粘贴）。
+    LaunchedEffect(Unit) {
+        runCatching { urlFocus.requestFocus() }
+    }
+
+    // 局域网服务：进入本页启动，离开停止；手机端提交的地址自动填入并导入。
+    DisposableEffect(Unit) {
+        lanResult = com.misatv.compose.data.SubscriptionImportServer.start(context)
+        onDispose { com.misatv.compose.data.SubscriptionImportServer.stop() }
+    }
+    LaunchedEffect(Unit) {
+        com.misatv.compose.data.SubscriptionImportServer.submitted.collect { incoming ->
+            val u = incoming.trim()
+            setUrl(u)
+            message = "收到手机提交：${u.take(60)}"
+            showLan = false
+            doImport(u)
+        }
+    }
+
     SubPage("订阅与站点") {
         LazyColumn(Modifier.fillMaxSize()) {
             item { PageTitle("导入订阅", "MisaTV 不内置任何影视源", showTitle = false) }
@@ -968,21 +1000,62 @@ fun SubscriptionPage(vm: AppViewModel) {
                 GlassPanel(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
                         OutlinedTextField(url, { setUrl(it) }, label = { Text("订阅地址") },
-                            placeholder = { Text("http://.../sub.json") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            placeholder = { Text("http://.../sub.json") },
+                            modifier = Modifier.fillMaxWidth().focusRequester(urlFocus), singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { doImport() }),
                             colors = androidx.compose.material3.TextFieldDefaults.colors(
                                 unfocusedContainerColor = Color.Transparent,
                                 focusedContainerColor = Color.Transparent,
                                 disabledContainerColor = Color.Transparent,
-                            ))
+                            ),
+                            trailingIcon = {
+                                IconButton(onClick = {
+                                    val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty().trim()
+                                    if (text.isNotBlank()) { setUrl(text); message = "已从剪贴板粘贴订阅地址" }
+                                    else message = "剪贴板里没有可用的订阅地址"
+                                }) { Icon(Icons.Filled.ContentPaste, "粘贴订阅地址", modifier = Modifier.size(20.dp)) }
+                            })
                         Spacer(Modifier.height(12.dp))
-                        Button(onClick = { doImport() }, enabled = !importing && url.isNotBlank()) {
-                            if (importing) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                                Spacer(Modifier.width(8.dp)); Text("导入中…")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Button(onClick = { doImport() }, enabled = !importing && url.isNotBlank()) {
+                                if (importing) {
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                    Spacer(Modifier.width(8.dp)); Text("导入中…")
+                                } else {
+                                    Icon(Icons.Filled.Download, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("导入")
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            OutlinedButton(onClick = { showLan = !showLan }) {
+                                Icon(Icons.Filled.Lan, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("手机扫码/网页导入")
+                            }
+                        }
+                    }
+                }
+            }
+            // issue #75：不用软键盘——手机/PC 浏览器打开 TV 显示的地址，粘贴订阅提交。
+            if (showLan) {
+                item {
+                    GlassPanel(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                            Text("局域网导入（无需遥控器输入）", fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "用同一 WiFi 下的手机或电脑浏览器打开下面的地址，粘贴订阅地址提交，电视会自动导入。",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            if (lanResult.urls.isEmpty()) {
+                                InfoLine("未获取到局域网地址，请确认设备已连接 WiFi 后重新进入本页。")
                             } else {
-                                Icon(Icons.Filled.Download, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("导入")
+                                lanResult.urls.forEach { u ->
+                                    SelectionContainer {
+                                        Text(u, style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                }
                             }
                         }
                     }
