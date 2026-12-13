@@ -296,6 +296,32 @@ private fun BarAction(
     }
 }
 
+/** 单行控制栏里的紧凑图标按钮（图标 + 短标签，竖屏用，避开 IconButton 的 48dp 最小触控尺寸）。 */
+@Composable
+private fun BarIcon(
+    icon: ImageVector,
+    label: String,
+    compact: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Column(
+        Modifier
+            .width(if (compact) 36.dp else 56.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(interactionSource = interaction, indication = null) { onClick() }
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, contentDescription = label, tint = Color.White.copy(alpha = 0.78f),
+            modifier = Modifier.size(if (compact) 17.dp else 20.dp))
+        Spacer(Modifier.height(if (compact) 2.dp else 3.dp))
+        Text(label, color = Color.White.copy(alpha = 0.78f),
+            fontSize = if (compact) 9.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 /** 「更多」二级面板里的一行：图标 + 文字 + 点击。 */
 @Composable
 private fun ListItem(icon: ImageVector, label: String, onClick: () -> Unit) {
@@ -1362,25 +1388,36 @@ fun PlayerPage(vm: AppViewModel) {
                         Text(fmtTime(duration), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
                     }
                     Spacer(Modifier.height(2.dp))
-                    // issue #81：把「用到的按钮」放进度条正下方。第一排是高频：选集 / 倍速 / 播放控制 / 全屏；
-                    // 第二排是常用功能；其余低频（详情 / 跳过片头片尾 / 按键帮助 / 设置）收进「更多」二级面板，
-                    // 不再一点就弹满屏大框。两排自适应，横屏标准尺寸、竖屏紧凑尺寸。
+                    // 控制栏改为单行：选集 / 上一集 / 播放 / 下一集 / 倍速 / 全屏 / 弹幕 / 字幕 / 音量 / 更多
+                    // 全部排在进度条下方同一行（用户要求「控制栏改成一行」）。低频入口仍收在「更多」面板。
+                    // 横屏用标准尺寸、竖屏用紧凑尺寸；纯图标按钮在竖屏改用 BarIcon 绕开 IconButton 的
+                    // 48dp 最小触控尺寸，避免 10 个按钮挤出屏幕。
                     val barCompact = !fullscreen
                     val btnSize = if (barCompact) 34.dp else 48.dp
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceEvenly) {
                         BarAction(icon = Icons.AutoMirrored.Filled.List, label = "选集", compact = barCompact,
                             onClick = { showEpisodes = true })
-                        IconButton(onClick = { switchEpisode(-1) }, modifier = Modifier.size(btnSize)) {
-                            Icon(Icons.Default.SkipPrevious, "上一集", tint = Color.White)
-                        }
-                        IconButton(onClick = { if (player.isPlaying) player.pause() else player.play() },
-                            modifier = Modifier.size(btnSize)) {
-                            Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                if (playing) "暂停" else "播放", tint = Color.White)
-                        }
-                        IconButton(onClick = { switchEpisode(1) }, modifier = Modifier.size(btnSize)) {
-                            Icon(Icons.Default.SkipNext, "下一集", tint = Color.White)
+                        if (barCompact) {
+                            BarIcon(icon = Icons.Default.SkipPrevious, label = "上一集", compact = true,
+                                onClick = { switchEpisode(-1) })
+                            BarIcon(icon = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                label = if (playing) "暂停" else "播放", compact = true,
+                                onClick = { if (player.isPlaying) player.pause() else player.play() })
+                            BarIcon(icon = Icons.Default.SkipNext, label = "下一集", compact = true,
+                                onClick = { switchEpisode(1) })
+                        } else {
+                            IconButton(onClick = { switchEpisode(-1) }, modifier = Modifier.size(btnSize)) {
+                                Icon(Icons.Default.SkipPrevious, "上一集", tint = Color.White)
+                            }
+                            IconButton(onClick = { if (player.isPlaying) player.pause() else player.play() },
+                                modifier = Modifier.size(btnSize)) {
+                                Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    if (playing) "暂停" else "播放", tint = Color.White)
+                            }
+                            IconButton(onClick = { switchEpisode(1) }, modifier = Modifier.size(btnSize)) {
+                                Icon(Icons.Default.SkipNext, "下一集", tint = Color.White)
+                            }
                         }
                         // issue #81：倍速常驻按钮，点一次升一档、到 3x 循环回 0.5x，无需再进设置面板。
                         BarAction(icon = Icons.Filled.Speed, label = formatSpeed(speed), compact = barCompact,
@@ -1391,14 +1428,16 @@ fun PlayerPage(vm: AppViewModel) {
                                 player.setPlaybackSpeed(next)
                                 vm.repo.prefs.playerSpeed = next
                             })
-                        IconButton(onClick = { toggleFullscreen() }, modifier = Modifier.size(btnSize)) {
-                            Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                if (fullscreen) "退出全屏" else "全屏", tint = Color.White)
+                        if (barCompact) {
+                            BarIcon(icon = if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                label = if (fullscreen) "退出全屏" else "全屏", compact = true,
+                                onClick = { toggleFullscreen() })
+                        } else {
+                            IconButton(onClick = { toggleFullscreen() }, modifier = Modifier.size(btnSize)) {
+                                Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                    if (fullscreen) "退出全屏" else "全屏", tint = Color.White)
+                            }
                         }
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceEvenly) {
                         BarAction(icon = Icons.Default.ChatBubbleOutline, label = "弹幕", compact = barCompact,
                             active = vm.danmakuSettings.enabled,
                             onClick = { showDanmakuSettings = true })
@@ -1414,8 +1453,13 @@ fun PlayerPage(vm: AppViewModel) {
                                 ))
                             }
                         })
-                        IconButton(onClick = { changeVolume(volume - 0.1f) }, modifier = Modifier.size(btnSize)) {
-                            Icon(if (volume <= 0.001f) Icons.Default.VolumeMute else Icons.Default.VolumeUp, "音量", tint = Color.White)
+                        if (barCompact) {
+                            BarIcon(icon = if (volume <= 0.001f) Icons.Default.VolumeMute else Icons.Default.VolumeUp,
+                                label = "音量", compact = true, onClick = { changeVolume(volume - 0.1f) })
+                        } else {
+                            IconButton(onClick = { changeVolume(volume - 0.1f) }, modifier = Modifier.size(btnSize)) {
+                                Icon(if (volume <= 0.001f) Icons.Default.VolumeMute else Icons.Default.VolumeUp, "音量", tint = Color.White)
+                            }
                         }
                         BarAction(icon = Icons.Default.Tune, label = "更多", compact = barCompact,
                             onClick = { showMore = true })
