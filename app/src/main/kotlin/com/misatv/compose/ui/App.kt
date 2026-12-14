@@ -268,11 +268,11 @@ fun AppRoot() {
                     nav.navigate("player")
                 }
                 val activity = context as? android.app.Activity
-                repeat(4) { i ->
-                    if (i > 0) kotlinx.coroutines.delay(340)
-                    if (vm.resumeFullscreenAfterLogin && activity != null && !activity.isFinishing && !activity.isDestroyed) {
-                        forceLandscape(activity)
-                    }
+                // v154：原 repeat(4) 每次 340ms 调用 forceLandscape，而它内部还有 260ms 补一次，
+                // 叠加成十几次「forceLandscape applied」刷屏（日志 09:24:23~24 铁证）。
+                // forceLandscape 自身已含「立即 + 260ms 补一次」的双重保险，这里只调一次即可。
+                if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+                    forceLandscape(activity)
                 }
                 com.misatv.compose.RuntimeLog.log("Orientation", "login resume landscape applied")
             }
