@@ -1469,7 +1469,12 @@ class Repository private constructor(context: Context) {
                 vod
             }
         }.onFailure { e ->
-            RuntimeLog.warn("Detail", "详情加载超时/失败 name=${vod.name} err=${e.message}，返回原始条目")
+            // v154：协程取消（用户已退出详情页）是正常生命周期，不记 warn 误导排查。
+            if (e is kotlinx.coroutines.CancellationException) {
+                RuntimeLog.log("Detail", "详情加载取消（页面已退出）name=${vod.name}，返回原始条目")
+            } else {
+                RuntimeLog.warn("Detail", "详情加载超时/失败 name=${vod.name} err=${e.message}，返回原始条目")
+            }
         }.getOrDefault(vod)
     }
 
