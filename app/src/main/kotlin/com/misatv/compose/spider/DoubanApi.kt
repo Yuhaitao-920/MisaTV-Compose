@@ -35,6 +35,10 @@ object DoubanApi {
 
     // 与上游一致的内存缓存，6 小时有效
     private const val TTL = 6 * 60 * 60 * 1000L
+    // v154：查不到（miss）的结果用短 TTL 缓存，避免首页同一批片名反复重组时重复发
+    // rexxar + suggest 两次网络请求（日志里 7 个 miss 串行各 100~250ms，是首页加载慢的主因之一）。
+    // 成功结果仍用 6h TTL；miss 5 分钟后允许重试，避免网络抖动导致长期无图。
+    private const val MISS_TTL = 5 * 60 * 1000L
     private val subjectCache = mutableMapOf<String, Pair<Long, Subject?>>()
     private val extraCache = mutableMapOf<String, Pair<Long, DetailExtra?>>()
     private var blockedUntil = 0L
@@ -120,7 +124,11 @@ object DoubanApi {
     /** 按片名找豆瓣条目：rexxar search 优先（uri 能准确区分 movie/tv），subject_suggest 兜底。 */
     private fun findSubject(name: String, year: String): Subject? {
         val key = "$name|$year"
-        subjectCache[key]?.let { if (System.currentTimeMillis() - it.first < TTL) return it.second }
+        subjectCache[key]?.let { cached ->
+            // v154：成功用 6h TTL；查不到（second==null）用 5min 短 TTL，避免重复请求又不会永久无图。
+            val ttl = if (cached.second == null) MISS_TTL else TTL
+            if (System.currentTimeMillis() - cached.first < ttl) return cached.second
+        }
         if (breakerOpen()) return null
 
         // 订阅片名常带 3D/4K/第X季 等后缀，豆瓣正式标题没有：原名查不到时用清洗名再查一遍。
@@ -191,6 +199,8 @@ object DoubanApi {
         com.misatv.compose.RuntimeLog.warn(
             "DoubanApi", "findSubject miss: name=$name clean=$clean year=$year rexxar=$lastRx suggest=$lastSug",
         )
+        // v154：缓存 miss（短 TTL），避免重组/再进首页对同一片名重复发两次网络请求。
+        subjectCache[key] = System.currentTimeMillis() to null
         return null
     }
 
