@@ -188,8 +188,18 @@ private fun formatSpeed(speed: Float): String =
 private val playerTopGradient = Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent))
 private val playerBottomGradient = Brush.verticalGradient(listOf(Color.Transparent, Color(0xDD000000)))
 
+// v154：横屏申请去重时间戳。播放器入口 / 导航监听 / 登录返回会在极短窗口内多处调用
+// forceLandscape，叠加其内部的 260ms 补充申请造成日志刷屏（一次播放十几条 applied）。
+private var lastForceLandscapeAt = 0L
+
 /** 统一「强制横屏全屏」：播放器与网盘登录返回共用，避免各写一套时序不一致导致登录返回不横屏。 */
 internal fun forceLandscape(activity: Activity) {
+    val now = android.os.SystemClock.elapsedRealtime()
+    // 已经是横屏 + 600ms 内申请过 → 直接跳过，杜绝同一时段的重复申请。
+    if (activity.requestedOrientation == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE &&
+        now - lastForceLandscapeAt < 600L
+    ) return
+    lastForceLandscapeAt = now
     fun apply() {
         runCatching {
             // v75：与 forcePortrait 对称，必须用「强制」LANDSCAPE 而非 SENSOR_LANDSCAPE。
@@ -1078,6 +1088,12 @@ fun PlayerPage(vm: AppViewModel) {
     fun seekBy(ms: Long) {
         player.seekTo((player.currentPosition + ms).coerceAtLeast(0))
     }
+    // v154：统一播放/暂停切换，带运行日志便于真机核对按钮是否真的生效。
+    fun togglePlay() {
+        val wasPlaying = player.isPlaying
+        if (wasPlaying) player.pause() else player.play()
+        com.misatv.compose.RuntimeLog.log("Play", "togglePlay wasPlaying=$wasPlaying -> ${if (wasPlaying) "暂停" else "播放"}")
+    }
     fun toggleFullscreen() {
         val activity = context as? Activity ?: return
         fullscreen = !fullscreen
@@ -1132,11 +1148,15 @@ fun PlayerPage(vm: AppViewModel) {
                     } else false
                 }
                 .pointerInput(Unit) {
+                // v154：不再用 singleTapJob 延迟显隐控制栏（单击立即响应，见下方抬手处理）。
                 var lastTap = 0L
-                var singleTapJob: kotlinx.coroutines.Job? = null
                 val halfWidthPx = context.resources.displayMetrics.widthPixels / 2f
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
+                    // v154：requireUnconsumed=true —— 点击控制栏按钮时按钮已消费 down，
+                    // 手势层不再把它当画面点击。旧值 false 让同一次点击既执行按钮又触发
+                    // 「单击翻转 controls / 双击切播放」，导致暂停后控制栏立刻隐藏、
+                    // 连点两次又把暂停切回，表现为「暂停没效果 / 要点好几下才有反应」。
+                    val down = awaitFirstDown(requireUnconsumed = true)
                     var totalDx = 0f
                     var totalDy = 0f
                     var mode = 0 // 0=未定 1=横向seek 2=纵向(左半屏亮度/右半屏音量)
@@ -1169,22 +1189,18 @@ fun PlayerPage(vm: AppViewModel) {
                         if (!change.pressed) {
                             // 抬手：先收尾长按倍速；长按触发过则吞掉本次点击，避免又显隐控制栏。
                             val wasHold = endHold()
-                            // issue #81：单击延迟 220ms 显隐控制栏，双击命中则取消延迟改为播放/暂停。
-                            // 这样双击不会先闪一下控制栏再切全屏，而是干净地暂停/继续。
+                            // v154：单击「立即」显隐控制栏（去掉旧 220ms 延迟——那是「点好几下才有反应」
+                            // 的主因）。双击（300ms 内第二次）执行播放/暂停；由于第一次单击已翻转过
+                            // controls，双击时把控制栏恢复为显示，避免暂停后控制栏反而消失。
                             if (mode == 0 && !wasHold) {
                                 val now = android.os.SystemClock.elapsedRealtime()
                                 if (now - lastTap < 300L) {
-                                    singleTapJob?.cancel()
-                                    singleTapJob = null
                                     lastTap = 0L
-                                    if (player.isPlaying) player.pause() else player.play()
+                                    controls = true
+                                    togglePlay()
                                 } else {
                                     lastTap = now
-                                    singleTapJob?.cancel()
-                                    singleTapJob = scope.launch {
-                                        kotlinx.coroutines.delay(220L)
-                                        controls = !controls
-                                    }
+                                    controls = !controls
                                 }
                             }
                             break
@@ -1330,7 +1346,7 @@ fun PlayerPage(vm: AppViewModel) {
                             switchEpisode(-1)
                         }
                         RoundButton(icon = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, size = 72) {
-                            if (player.isPlaying) player.pause() else player.play()
+                            togglePlay()
                         }
                         RoundButton(icon = Icons.Default.SkipNext, size = 52, enabled = vod.episodes.isNotEmpty()) {
                             switchEpisode(1)
@@ -1404,13 +1420,11 @@ fun PlayerPage(vm: AppViewModel) {
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        BarAction(icon = Icons.AutoMirrored.Filled.List, label = "选集", compact = barCompact,
-                            onClick = { showEpisodes = true })
                         BarAction(icon = Icons.Default.SkipPrevious, label = "上一集", compact = barCompact,
                             onClick = { switchEpisode(-1) })
                         BarAction(icon = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                             label = if (playing) "暂停" else "播放", compact = barCompact,
-                            onClick = { if (player.isPlaying) player.pause() else player.play() })
+                            onClick = { togglePlay() })
                         BarAction(icon = Icons.Default.SkipNext, label = "下一集", compact = barCompact,
                             onClick = { switchEpisode(1) })
                         // issue #81：倍速常驻按钮，点一次升一档、到 3x 循环回 0.5x，无需再进设置面板。
@@ -1422,9 +1436,6 @@ fun PlayerPage(vm: AppViewModel) {
                                 player.setPlaybackSpeed(next)
                                 vm.repo.prefs.playerSpeed = next
                             })
-                        BarAction(icon = if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                            label = if (fullscreen) "退出全屏" else "全屏", compact = barCompact,
-                            onClick = { toggleFullscreen() })
                         BarAction(icon = Icons.Default.ChatBubbleOutline, label = "弹幕", compact = barCompact,
                             active = vm.danmakuSettings.enabled,
                             onClick = { showDanmakuSettings = true })
@@ -1453,6 +1464,10 @@ fun PlayerPage(vm: AppViewModel) {
                             onClick = { showKeyHelp = true })
                         BarAction(icon = Icons.Default.Tune, label = "设置", compact = barCompact,
                             onClick = { showSettings = true })
+                        // v154：用户要求「退出全屏/全屏」放到控制栏最后一位。
+                        BarAction(icon = if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            label = if (fullscreen) "退出全屏" else "全屏", compact = barCompact,
+                            onClick = { toggleFullscreen() })
                     }
                 }
             }
@@ -2311,11 +2326,12 @@ fun LivePlayerPage(vm: AppViewModel) {
                     }
                 }
                 .pointerInput(Unit) {
+                // v154：与点播页一致——单击立即显隐控制栏，去掉 220ms 延迟；requireUnconsumed=true
+                // 避免控制栏按钮点击被手势层重复处理。
                 var lastTap = 0L
-                var singleTapJob: kotlinx.coroutines.Job? = null
                 val halfWidthPx = context.resources.displayMetrics.widthPixels / 2f
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = true)
                     var totalDy = 0f
                     var mode = 0 // 0=未定 2=纵向(左半屏亮度/右半屏音量)
                     var lastY = down.position.y
@@ -2323,21 +2339,16 @@ fun LivePlayerPage(vm: AppViewModel) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
-                            // issue #81：双击播放/暂停（单击延迟显隐，避免双击先闪一下控制栏）。
+                            // v154：单击立即显隐；双击（300ms 内）播放/暂停并把控制栏保持显示。
                             if (mode == 0) {
                                 val now = android.os.SystemClock.elapsedRealtime()
                                 if (now - lastTap < 300L) {
-                                    singleTapJob?.cancel()
-                                    singleTapJob = null
                                     lastTap = 0L
+                                    controls = true
                                     if (player.isPlaying) player.pause() else player.play()
                                 } else {
                                     lastTap = now
-                                    singleTapJob?.cancel()
-                                    singleTapJob = scope.launch {
-                                        kotlinx.coroutines.delay(220L)
-                                        controls = !controls
-                                    }
+                                    controls = !controls
                                 }
                             }
                             break
