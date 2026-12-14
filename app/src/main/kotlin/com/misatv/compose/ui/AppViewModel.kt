@@ -458,14 +458,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         site = repo.sites.value.firstOrNull()
         repo.prefs.selectedSiteKey = site?.key.orEmpty()
         repo.cachedHome(site?.key)?.let { home = it }
+        // v155：对齐上游 warmup + stale-while-revalidate——导入后先立即加载首页，
+        // 缓存命中即秒显，不让用户干等加固壳首次 native 解包（真机日志实测 ~16 秒）。
+        // 之后解包放后台，就绪后再静默刷新（silent 不弹"后台更新"转圈）。
+        loadHome(force = false)
         if (!repo.shellAutoLoadBlocked() && site?.api?.startsWith("csp_") == true &&
             repo.prefs.remoteSpider && !repo.spiderReady()
         ) {
             spiderBusy = true
             runCatching { repo.ensureSpider() }
             spiderBusy = false
+            loadHome(force = true, silent = true)
         }
-        loadHome(force = true)
     }
 
     /** 首页「重试」：用户主动要求 = 解除屏蔽并重新解包（单次屏蔽期间也需要能恢复）。 */
