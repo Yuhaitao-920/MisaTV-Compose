@@ -1091,8 +1091,10 @@ fun PlayerPage(vm: AppViewModel) {
     // v154：统一播放/暂停切换，带运行日志便于真机核对按钮是否真的生效。
     fun togglePlay() {
         val wasPlaying = player.isPlaying
-        if (wasPlaying) player.pause() else player.play()
+        // v155：日志前置到动作之前——即使 pause/play 抛异常也能看到点击确实到达，
+        // 便于真机核对「中间按钮到底有没有响应」。
         com.misatv.compose.RuntimeLog.log("Play", "togglePlay wasPlaying=$wasPlaying -> ${if (wasPlaying) "暂停" else "播放"}")
+        if (wasPlaying) player.pause() else player.play()
     }
     fun toggleFullscreen() {
         val activity = context as? Activity ?: return
@@ -1148,8 +1150,8 @@ fun PlayerPage(vm: AppViewModel) {
                     } else false
                 }
                 .pointerInput(Unit) {
-                // v154：不再用 singleTapJob 延迟显隐控制栏（单击立即响应，见下方抬手处理）。
-                var lastTap = 0L
+                // v155：单击直接播放/暂停（对齐上游 player_page.dart 的 _handleTap），
+                // 不再用「双击才暂停」——真机日志证明双击逻辑让用户以为中间按钮没反应。
                 val halfWidthPx = context.resources.displayMetrics.widthPixels / 2f
                 awaitEachGesture {
                     // v154：requireUnconsumed=true —— 点击控制栏按钮时按钮已消费 down，
@@ -1189,19 +1191,14 @@ fun PlayerPage(vm: AppViewModel) {
                         if (!change.pressed) {
                             // 抬手：先收尾长按倍速；长按触发过则吞掉本次点击，避免又显隐控制栏。
                             val wasHold = endHold()
-                            // v154：单击「立即」显隐控制栏（去掉旧 220ms 延迟——那是「点好几下才有反应」
-                            // 的主因）。双击（300ms 内第二次）执行播放/暂停；由于第一次单击已翻转过
-                            // controls，双击时把控制栏恢复为显示，避免暂停后控制栏反而消失。
+                            // v155：单击画面 = 切换播放/暂停（并让控制栏重新显示 + 重置自动收起计时）。
+                            // 旧「单击显隐控制栏、双击才暂停」在控制栏自动隐藏后点一下只出控制栏不暂停，
+                            // 用户真实体感就是「中间按钮点了没反应」。对齐上游 player_page.dart：
+                            // 轻点画面即 play/pause，控制栏显隐交给自动收起，不再要求双击。
                             if (mode == 0 && !wasHold) {
-                                val now = android.os.SystemClock.elapsedRealtime()
-                                if (now - lastTap < 300L) {
-                                    lastTap = 0L
-                                    controls = true
-                                    togglePlay()
-                                } else {
-                                    lastTap = now
-                                    controls = !controls
-                                }
+                                controls = true
+                                chromeAutoHide.schedule()
+                                togglePlay()
                             }
                             break
                         }
@@ -2326,9 +2323,8 @@ fun LivePlayerPage(vm: AppViewModel) {
                     }
                 }
                 .pointerInput(Unit) {
-                // v154：与点播页一致——单击立即显隐控制栏，去掉 220ms 延迟；requireUnconsumed=true
-                // 避免控制栏按钮点击被手势层重复处理。
-                var lastTap = 0L
+                // v155：与点播页一致——单击直接播放/暂停（对齐上游 player_page.dart），
+                // 不再要求双击；requireUnconsumed=true 避免控制栏按钮点击被手势层重复处理。
                 val halfWidthPx = context.resources.displayMetrics.widthPixels / 2f
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = true)
@@ -2339,17 +2335,13 @@ fun LivePlayerPage(vm: AppViewModel) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
-                            // v154：单击立即显隐；双击（300ms 内）播放/暂停并把控制栏保持显示。
+                            // v155：单击画面 = 切换播放/暂停（对齐上游 player_page.dart）。
                             if (mode == 0) {
-                                val now = android.os.SystemClock.elapsedRealtime()
-                                if (now - lastTap < 300L) {
-                                    lastTap = 0L
-                                    controls = true
-                                    if (player.isPlaying) player.pause() else player.play()
-                                } else {
-                                    lastTap = now
-                                    controls = !controls
-                                }
+                                controls = true
+                                chromeAutoHide.schedule()
+                                val wasPlaying = player.isPlaying
+                                com.misatv.compose.RuntimeLog.log("Play", "直播画面单击 wasPlaying=$wasPlaying -> ${if (wasPlaying) "暂停" else "播放"}")
+                                if (wasPlaying) player.pause() else player.play()
                             }
                             break
                         }
