@@ -27,6 +27,15 @@ data class Site(
 ) {
     val displayName get() = name.ifBlank { key }
     val isJarSpider get() = spider.isNotBlank() || jar.isNotBlank()
+
+    /** 蜘蛛类全名：csp_Xxx → com.github.catvod.spider.Xxx（对齐上游 _className）。 */
+    val className: String
+        get() {
+            var a = api.substringBefore('?').trim()
+            if (a.startsWith("csp_")) return "com.github.catvod.spider." + a.substring(4)
+            if (a.contains('.')) return a
+            return "com.github.catvod.spider.$a"
+        }
 }
 
 /** 订阅对象包裹层（兼容 {"sites":[...]} / {"list":[...]} 等常见格式）。 */
@@ -160,4 +169,151 @@ class AppState {
             }
         }
     }
+
+    /**
+     * 调用蜘蛛方法。args[0] 固定传 ext（SpiderHost 里 init 消费），真实参数随后。
+     * 结果通过 onResult 回传（主线程由 Compose 负责切换）。
+     */
+    fun callSpider(
+        site: Site,
+        method: String,
+        vararg realArgs: String,
+        onResult: (Result<String>) -> Unit,
+    ) {
+        val b = bridge
+        if (b == null || !b.isAlive()) {
+            onResult(Result.failure(IllegalStateException("解析引擎未就绪")))
+            return
+        }
+        scope.launch {
+            val args = buildList { add(site.ext); addAll(realArgs) }
+            runCatching {
+                val reply = b.call(site.className, method, args, timeoutMs = 60_000)
+                if (!reply.ok) throw IllegalStateException(reply.data.take(200))
+                reply.data
+            }.also(onResult)
+        }
+    }
+
+    /** 拉取站点首页分类与视频列表。 */
+    fun loadHome(site: Site, onResult: (Result<HomeResult>) -> Unit) {
+        callSpider(site, "homeContent") { res ->
+            onResult(res.map { parseDesktopHome(it) })
+        }
+    }
+
+    /** 取链并调用本机播放器播放。返回诊断信息。 */
+    fun play(site: Site, flag: String, playId: String, title: String = "") {
+        callSpider(site, "playerContent", flag, playId, "") { res ->
+            res.onSuccess { raw ->
+                val pr = parseDesktopPlayResult(raw)
+                if (!pr.url.isNullOrBlank()) {
+                    DesktopPlayer.play(
+                        DesktopPlayer.PlayRequest(pr.url!!, pr.headers, title.ifBlank { site.displayName })
+                    ).onFailure { e ->
+                        DesktopLog.warn("AppState", "播放失败: ${e.message}")
+                    }
+                } else {
+                    DesktopLog.warn("AppState", "取链结果无可播地址: ${raw.take(120)}")
+                }
+            }.onFailure { e ->
+                DesktopLog.warn("AppState", "取链失败: ${e.message}")
+            }
+        }
+    }
+}
+
+/** 首页/搜索视频条目（对齐 TVBox vod_* 字段）。 */
+@Serializable
+data class VodBrief(
+    @kotlinx.serialization.SerialName("vod_id") val id: String = "",
+    @kotlinx.serialization.SerialName("vod_name") val name: String = "",
+    @kotlinx.serialization.SerialName("vod_pic") val pic: String = "",
+    @kotlinx.serialization.SerialName("vod_remarks") val remarks: String = "",
+    @kotlinx.serialization.SerialName("vod_play_from") val playFrom: String = "",
+    @kotlinx.serialization.SerialName("vod_play_url") val playUrl: String = "",
+) {
+    /** 首个播放源的 flag 与 playId（vod_play_url 形如 "集1$url1#集2$url2"）。 */
+    fun firstPlay(): Pair<String, String> {
+        val sep = Char(36).toString().repeat(3) // TVBox 三美元分隔符（$），避免字符串模板解析
+        val flags = playFrom.split(sep).filter { it.isNotBlank() }
+        val flag = flags.firstOrNull() ?: return "" to ""
+        val blocks = playUrl.split(sep)
+        val firstUrlBlock = blocks.firstOrNull().orEmpty()
+        val firstItem = firstUrlBlock.split('#').firstOrNull().orEmpty()
+        val playId = if ('$' in firstItem) firstItem.substringAfter('$') else firstItem
+        return flag to playId
+    }
+}
+
+/** 首页解析结果：视频列表 + 分类名。 */
+data class HomeResult(val vods: List<VodBrief>, val categories: List<String>)
+
+/** 解析 homeContent 返回 JSON（{"class":[...],"list":[...]}）。 */
+fun parseDesktopHome(raw: String): HomeResult = runCatching {
+    val obj = playJson.parseToJsonElement(raw.trim()) as? kotlinx.serialization.json.JsonObject
+        ?: return HomeResult(emptyList(), emptyList())
+    val cats = (obj["class"] as? kotlinx.serialization.json.JsonArray)
+        ?.mapNotNull { c ->
+            (c as? kotlinx.serialization.json.JsonObject)?.get("type_name")
+                ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+        }.orEmpty()
+    val vods = runCatching {
+        playJson.decodeFromString<List<VodBrief>>(obj["list"].toString())
+    }.getOrDefault(emptyList())
+    HomeResult(vods, cats)
+}.getOrDefault(HomeResult(emptyList(), emptyList()))
+
+/** 桌面版取链结果（从 playerContent 的 JSON 解析，对齐 Android PlayResult）。 */
+data class DesktopPlayResult(
+    val url: String?,
+    val headers: Map<String, String>,
+    val parse: Int,
+)
+
+private val playJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+fun parseDesktopPlayResult(raw: String): DesktopPlayResult {
+    val text = raw.trim()
+    if (!(text.startsWith("{") || text.startsWith("["))) {
+        // 纯 URL，可能带 @Referer= @User-Agent=
+        var url = text
+        val headers = mutableMapOf<String, String>()
+        Regex("""@([A-Za-z0-9-]+)=([^@]*)""").findAll(text).forEach { m ->
+            val k = m.groupValues[1].lowercase()
+            val v = m.groupValues[2].trim()
+            if (k == "referer" || k == "referrer") headers["Referer"] = v
+            if (k == "user-agent" || k == "ua") headers["User-Agent"] = v
+            if (k == "cookie") headers["Cookie"] = v
+        }
+        val at = Regex("""@[A-Za-z0-9-]+=""").find(text)
+        if (at != null && at.range.first > 0) url = text.substring(0, at.range.first)
+        return DesktopPlayResult(url.ifBlank { null }, headers, 0)
+    }
+    return runCatching {
+        val el = playJson.parseToJsonElement(text)
+        val obj = el as? kotlinx.serialization.json.JsonObject
+            ?: return DesktopPlayResult(null, emptyMap(), 0)
+        fun str(key: String) = (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
+        var url = str("url")
+        val headers = mutableMapOf<String, String>()
+        (obj["header"] as? kotlinx.serialization.json.JsonObject)?.let { h ->
+            h.forEach { (k, v) ->
+                (v as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { headers[k] = it }
+            }
+        }
+        // URL 内联头
+        val at = Regex("""@[A-Za-z0-9-]+=""").find(url)
+        if (at != null && at.range.first > 0) {
+            val tail = url.substring(at.range.first + 1)
+            url = url.substring(0, at.range.first)
+            Regex("""([A-Za-z0-9-]+)=([^@]*)""").findAll(tail).forEach { m ->
+                val k = m.groupValues[1].lowercase(); val v = m.groupValues[2].trim()
+                if (k == "referer") headers.putIfAbsent("Referer", v)
+                if (k == "user-agent" || k == "ua") headers.putIfAbsent("User-Agent", v)
+                if (k == "cookie") headers.putIfAbsent("Cookie", v)
+            }
+        }
+        DesktopPlayResult(url.ifBlank { null }, headers, str("parse").toIntOrNull() ?: 0)
+    }.getOrDefault(DesktopPlayResult(null, emptyMap(), 0))
 }

@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -105,6 +106,7 @@ private fun HomePage(appState: AppState) {
     val status by appState.status.collectAsState()
     val engine by appState.engine.collectAsState()
     var showImport by remember { mutableStateOf(false) }
+    var openSite by remember { mutableStateOf<Site?>(null) }
 
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 20.dp)) {
         // 品牌行
@@ -150,7 +152,7 @@ private fun HomePage(appState: AppState) {
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(sites) { site -> SiteCard(site) }
+                items(sites) { site -> SiteCard(site, onClick = { openSite = site }) }
             }
         }
     }
@@ -160,6 +162,9 @@ private fun HomePage(appState: AppState) {
             onDismiss = { showImport = false },
             onImport = { text -> appState.importSubscription(text); showImport = false },
         )
+    }
+    openSite?.let { site ->
+        SiteContentWindow(site = site, appState = appState, onClose = { openSite = null })
     }
 }
 
@@ -200,12 +205,13 @@ private fun EngineCard(engine: EngineState, status: String) {
 }
 
 @Composable
-private fun SiteCard(site: Site) {
+private fun SiteCard(site: Site, onClick: () -> Unit) {
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
             .background(AppColors.Card)
             .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
             .padding(14.dp),
     ) {
         Text(site.displayName, color = AppColors.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
@@ -214,6 +220,87 @@ private fun SiteCard(site: Site) {
             if (site.isJarSpider) "JAR 蜘蛛" else "在线源",
             color = AppColors.TextMuted, fontSize = 11.sp,
         )
+    }
+}
+
+/** 站点内容窗口：加载 homeContent，显示视频网格，点击播放。 */
+@Composable
+private fun SiteContentWindow(site: Site, appState: AppState, onClose: () -> Unit) {
+    var loading by remember { mutableStateOf(true) }
+    var vods by remember { mutableStateOf<List<VodBrief>>(emptyList()) }
+    var error by remember { mutableStateOf("") }
+    var searchText by remember { mutableStateOf("") }
+
+    fun refresh() {
+        loading = true; error = ""
+        appState.loadHome(site) { res ->
+            res.onSuccess { vods = it.vods; loading = false }
+                .onFailure { error = it.message?.take(120) ?: "加载失败"; loading = false }
+        }
+    }
+    LaunchedEffect(Unit) { refresh() }
+
+    Dialog(
+        onCloseRequest = onClose,
+        title = site.displayName,
+        state = rememberDialogState(width = 1100.dp, height = 760.dp),
+    ) {
+        Column(modifier = Modifier.fillMaxSize().background(AppColors.appBackground).padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${site.displayName} · 首页", color = AppColors.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.weight(1f))
+                Button(onClick = { refresh() }) { Text("刷新") }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = searchText, onValueChange = { searchText = it },
+                    label = { Text("搜索站内影片") }, singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = {
+                    if (searchText.isBlank()) return@Button
+                    loading = true
+                    appState.callSpider(site, "searchContent", searchText, "1") { res ->
+                        res.onSuccess { vods = parseDesktopHome("{\"list\":$it}").vods; loading = false }
+                            .onFailure { error = it.message?.take(120) ?: "搜索失败"; loading = false }
+                    }
+                }) { Text("搜索") }
+            }
+            Spacer(Modifier.height(12.dp))
+            when {
+                loading -> Text("加载中…", color = AppColors.TextMuted, fontSize = 13.sp)
+                error.isNotBlank() -> Text("错误: $error", color = AppColors.TextMuted, fontSize = 13.sp)
+                vods.isEmpty() -> Text("没有内容", color = AppColors.TextMuted, fontSize = 13.sp)
+                else -> LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 150.dp),
+                    modifier = Modifier.fillMaxSize().weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(vods) { vod ->
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(AppColors.Card)
+                                .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    val (flag, playId) = vod.firstPlay()
+                                    if (flag.isNotBlank() && playId.isNotBlank()) {
+                                        appState.play(site, flag, playId, vod.name)
+                                    }
+                                }
+                                .padding(10.dp),
+                        ) {
+                            Text(vod.name.ifBlank { "未命名" }, color = AppColors.Text, fontSize = 13.sp, maxLines = 2)
+                            Spacer(Modifier.height(6.dp))
+                            Text(vod.remarks.ifBlank { "·" }, color = AppColors.TextMuted, fontSize = 11.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
