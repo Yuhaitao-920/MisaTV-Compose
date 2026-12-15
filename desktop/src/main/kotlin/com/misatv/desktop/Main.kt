@@ -33,7 +33,10 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,7 +52,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberDialogState
 import androidx.compose.ui.window.rememberWindowState
 
 private enum class Tab(val label: String, val icon: ImageVector) {
@@ -62,26 +67,30 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 }
 
 fun main() = application {
+    val appState = remember { AppState() }
     val windowState = rememberWindowState(width = 1440.dp, height = 900.dp)
     Window(
-        onCloseRequest = ::exitApplication,
+        onCloseRequest = {
+            appState.bridge?.shutdown()
+            exitApplication()
+        },
         state = windowState,
         title = "MisaTV Desktop",
     ) {
         AppTheme {
-            AppShell()
+            AppShell(appState)
         }
     }
 }
 
 @Composable
-private fun AppShell() {
+private fun AppShell(appState: AppState) {
     var selected by remember { mutableStateOf(Tab.Home) }
 
     Box(modifier = Modifier.fillMaxSize().background(AppColors.appBackground)) {
         Column(modifier = Modifier.fillMaxSize()) {
             when (selected) {
-                Tab.Home -> HomePage()
+                Tab.Home -> HomePage(appState)
                 else -> PlaceholderPage(selected)
             }
             Spacer(modifier = Modifier.weight(1f))
@@ -91,11 +100,11 @@ private fun AppShell() {
 }
 
 @Composable
-private fun HomePage() {
-    val categories = listOf("电影", "剧集", "综艺", "动漫", "纪录片", "短剧")
-    val posters = remember {
-        listOf("精选", "热播", "最新", "经典", "高分", "推荐", "独家", "排行", "怀旧", "院线", "剧集", "综艺")
-    }
+private fun HomePage(appState: AppState) {
+    val sites by appState.sites.collectAsState()
+    val status by appState.status.collectAsState()
+    val engine by appState.engine.collectAsState()
+    var showImport by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 20.dp)) {
         // 品牌行
@@ -113,40 +122,124 @@ private fun HomePage() {
             Text("MisaTV", color = AppColors.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
             Text("  ·  桌面版", color = AppColors.TextMuted, fontSize = 13.sp)
             Spacer(Modifier.weight(1f))
-            SitePill("未导入订阅")
-        }
-
-        Spacer(Modifier.height(22.dp))
-
-        Text("今日精选", color = AppColors.Text, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        Text("导入订阅后即可看到海报与播放入口", color = AppColors.TextMuted, fontSize = 13.sp)
-
-        Spacer(Modifier.height(20.dp))
-
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(categories) { cat ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(AppColors.Glass)
-                        .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(20.dp))
-                        .padding(horizontal = 18.dp, vertical = 8.dp),
-                ) {
-                    Text(cat, color = AppColors.TextMuted, fontSize = 13.sp)
-                }
+            Box(modifier = Modifier.clip(RoundedCornerShape(20.dp)).clickable { showImport = true }) {
+                SitePill(if (sites.isEmpty()) "＋ 导入订阅" else status)
             }
         }
 
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(18.dp))
 
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 150.dp),
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            items(posters) { label -> PosterCard(label) }
+        // 引擎状态卡
+        EngineCard(engine, status)
+
+        Spacer(Modifier.height(20.dp))
+
+        if (sites.isEmpty()) {
+            Text("今日精选", color = AppColors.Text, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "点击右上角「导入订阅」粘贴订阅地址或 JSON，即可加载站点。",
+                color = AppColors.TextMuted, fontSize = 13.sp,
+            )
+        } else {
+            Text("已导入站点 · ${sites.size}", color = AppColors.Text, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(12.dp))
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 190.dp),
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(sites) { site -> SiteCard(site) }
+            }
+        }
+    }
+
+    if (showImport) {
+        ImportDialog(
+            onDismiss = { showImport = false },
+            onImport = { text -> appState.importSubscription(text); showImport = false },
+        )
+    }
+}
+
+@Composable
+private fun EngineCard(engine: EngineState, status: String) {
+    val (label, color) = when (engine) {
+        EngineState.Idle -> "引擎空闲" to AppColors.TextMuted
+        EngineState.Preparing -> "引擎准备中…" to AppColors.Primary
+        EngineState.Ready -> "解析引擎就绪" to AppColors.Primary
+        EngineState.Failed -> "引擎不可用（将用在线源兜底）" to AppColors.TextMuted
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(AppColors.Glass)
+            .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp))
+            .padding(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier.size(9.dp).clip(RoundedCornerShape(50))
+                    .background(if (engine == EngineState.Ready) AppColors.Primary else AppColors.TextMuted),
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(label, color = color, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(status, color = AppColors.TextMuted, fontSize = 12.sp)
+        if (engine == EngineState.Preparing) {
+            Spacer(Modifier.height(10.dp))
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                color = AppColors.Primary, trackColor = AppColors.GlassBorder,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SiteCard(site: Site) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(AppColors.Card)
+            .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(12.dp))
+            .padding(14.dp),
+    ) {
+        Text(site.displayName, color = AppColors.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            if (site.isJarSpider) "JAR 蜘蛛" else "在线源",
+            color = AppColors.TextMuted, fontSize = 11.sp,
+        )
+    }
+}
+
+@Composable
+private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    androidx.compose.ui.window.Dialog(
+        onCloseRequest = onDismiss,
+        title = "导入订阅",
+        state = rememberDialogState(width = 560.dp, height = 320.dp),
+    ) {
+        Column(modifier = Modifier.fillMaxSize().background(AppColors.appBackground).padding(20.dp)) {
+            Text("粘贴订阅地址或 JSON", color = AppColors.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = text, onValueChange = { text = it },
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                placeholder = { Text("https://... 或 {\"sites\":[...]}", color = AppColors.TextMuted) },
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = onDismiss) { Text("取消") }
+                Button(onClick = { if (text.isNotBlank()) onImport(text) }, enabled = text.isNotBlank()) {
+                    Text("导入")
+                }
+            }
         }
     }
 }
