@@ -115,6 +115,7 @@ import kotlinx.serialization.decodeFromString
 import com.misatv.compose.spider.DriveAuth
 import com.misatv.compose.data.ContentFilter
 import com.misatv.compose.data.ContentFilter.Settings
+import com.misatv.compose.data.DriveCookieInput
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 二级页面通用骨架
@@ -2603,23 +2604,39 @@ fun DriveLoginPage() {
                 }
             }
             } // end else (webview)
-            // 手动 Cookie 兜底
-            OutlinedTextField(manualCookie, { manualCookie = it }, label = { Text("或粘贴 ${cfg.name} Cookie") }, minLines = 2,
+            // 手动 Cookie / Token 兜底（v164 对齐上游 drive_cookie_input.dart：保存前清洗 + 完整性校验）
+            val manualIsToken = DriveCookieInput.isTokenDriveProvider(selected)
+            OutlinedTextField(manualCookie, { manualCookie = it },
+                label = { Text("或粘贴 ${cfg.name} ${if (manualIsToken) "Token" else "Cookie"}") }, minLines = 2,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp))
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = {
-                    if (manualCookie.isBlank()) { message = "请先粘贴 Cookie"; return@Button }
+                    if (manualCookie.isBlank()) { message = if (manualIsToken) "请先粘贴 Token" else "请先粘贴 Cookie"; return@Button }
                     if (loginHandled) return@Button
+                    // 上游口径：token 型去引号/Bearer/JSON 提取；cookie 型把 cURL/Cookie:/Set-Cookie/多行
+                    // 清洗成 a=b; c=d，再校验登录态字段是否齐全（115 需 UID+CID+SEID 三件套）。
+                    val normalized = if (manualIsToken)
+                        DriveCookieInput.normalizeTokenInput(manualCookie)
+                    else
+                        DriveCookieInput.normalizeCookieInput(manualCookie)
+                    if (normalized.isEmpty()) {
+                        message = if (manualIsToken) "Token 为空" else "请粘贴 Cookie，格式形如 a=b; c=d"
+                        return@Button
+                    }
+                    if (!manualIsToken && !DriveCookieInput.cookieIsComplete(selected, normalized)) {
+                        message = DriveCookieInput.missingHint(selected)
+                        return@Button
+                    }
                     loginHandled = true
-                    vm.repo.saveDriveCookie(selected, manualCookie)
+                    vm.repo.saveDriveCookie(selected, normalized)
                     actions.resumeAfterLogin()
                     polling = false
-                    message = "✅ ${cfg.name} Cookie 已保存并注入，正在返回继续播放…"
+                    message = "✅ ${cfg.name} ${if (manualIsToken) "Token" else "Cookie"} 已保存并注入，正在返回继续播放…"
                     loginScope.launch {
                         kotlinx.coroutines.delay(700)
                         actions.back()
                     }
-                }) { Text("保存 Cookie") }
+                }) { Text(if (manualIsToken) "保存 Token" else "保存 Cookie") }
                 Spacer(Modifier.width(10.dp))
                 if (saved[selected].isNullOrBlank().not()) {
                     TextButton(onClick = {
