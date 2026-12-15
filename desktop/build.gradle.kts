@@ -33,7 +33,7 @@ compose.desktop {
         // 启动快：jlink 裁剪运行时 + 只打当前 OS + 剥离无关本地库。
         // AppCDS 需要 1.13+，先用稳定版把地基跑通，后续再评估升级。
         nativeDistributions {
-            targetFormats(TargetFormat.Exe, TargetFormat.Msi, TargetFormat.Zip)
+            targetFormats(TargetFormat.AppImage, TargetFormat.Exe, TargetFormat.Msi)
             packageName = "MisaTV Desktop"
             packageVersion = "1.0.0"
             vendor = "MisaTV Compose"
