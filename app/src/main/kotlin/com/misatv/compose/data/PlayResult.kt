@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.util.Base64
 
 /**
  * 蜘蛛取链结果归一化（逐函数移植上游 `services/play_result_parser.dart`
@@ -40,6 +41,30 @@ private fun tryDecode(text: String): JsonElement? {
     val t = text.trim()
     if (!(t.startsWith("{") || t.startsWith("["))) return null
     return runCatching { playJson.parseToJsonElement(t) }.getOrNull()
+}
+
+/**
+ * thunder:// 迅雷链解码（v159 对齐上游 `source_service.dart::decodeThunder`）。
+ *
+ * 迅雷链是 `thunder://` + base64(base64 内容为 `AA<真实地址>ZZ`)。上游在
+ * `_resolvePlayInner` 里遇到 thunder:// 先解出内层地址再递归 resolvePlay；
+ * 本地此前缺这一步，thunder:// 会被 isPlayableMediaUrl 当普通 scheme 直链
+ * 塞给播放器 → 永远加载不出画面。这里逐函数移植，解码失败/非 thunder 返回空串。
+ * 用 MIME 无关的宽松 UTF-8 解码（等价 Dart `utf8.decode(allowMalformed: true)`）。
+ */
+fun decodeThunder(raw: String): String {
+    val s = raw.trim()
+    if (!s.startsWith("thunder://", ignoreCase = true)) return ""
+    val b64 = s.substring("thunder://".length).trim()
+    if (b64.isEmpty()) return ""
+    val inner = try {
+        String(Base64.getDecoder().decode(b64), Charsets.UTF_8)
+    } catch (_: Throwable) {
+        return ""
+    }
+    // 上游 ^AA([\s\S]*?)ZZ$：去掉首尾 AA/ZZ 包裹取中间真实地址。
+    val m = Regex("^AA([\\s\\S]*?)ZZ$").find(inner) ?: return ""
+    return m.groupValues[1].trim()
 }
 
 private fun jsonStr(el: JsonElement?, key: String): String =
@@ -126,6 +151,13 @@ fun isLikelyVideoPage(url: String): Boolean {
 fun normalizeSpiderPlay(text: String, flag: String = ""): PlayResult {
     val t = text.trim()
     if (t.isEmpty()) return PlayResult(flag = flag, message = "蜘蛛没有返回播放地址")
+    // v159 对齐上游 source_service.dart::_resolvePlayInner：thunder:// 先解出内层真实地址再递归解析。
+    // 不放行的话 thunder:// 会被 isPlayableMediaUrl 当 scheme 直链塞给播放器，永远加载不出画面。
+    if (t.startsWith("thunder://", ignoreCase = true)) {
+        val inner = decodeThunder(t)
+        if (inner.isEmpty()) return PlayResult(flag = flag, message = "thunder 链接解码失败")
+        return normalizeSpiderPlay(inner, flag)
+    }
     val decoded = tryDecode(t)
     if (decoded == null) {
         if (isLikelyVideoPage(t)) {
@@ -207,6 +239,12 @@ fun normalizeSpiderPlay(text: String, flag: String = ""): PlayResult {
         else -> {} // null / JsonArray：无显式头
     }
 
+    if (plain.startsWith("thunder://", ignoreCase = true)) {
+        // v159：JSON 内 url 也可能是 thunder://，解出内层地址后递归归一化（透传 parse 前的 msg 由内层自决）。
+        val inner = decodeThunder(plain)
+        if (inner.isEmpty()) return PlayResult(flag = flag, message = "thunder 链接解码失败")
+        return normalizeSpiderPlay(inner, flag)
+    }
     if (reMagnet.containsMatchIn(plain) || reEd2k.containsMatchIn(plain)) {
         // 磁力/电驴不是普通直链，交给上层内置 BT 引擎。
         return PlayResult(
@@ -248,6 +286,12 @@ fun normalizeSpiderPlay(text: String, flag: String = ""): PlayResult {
 }
 
 private fun directPlay(raw: String, flag: String, extraMessage: String = ""): PlayResult {
+    // v159：兜底拦截 thunder://（JSON 数组/原始串分支也会走到这里），解码后递归归一化。
+    if (raw.startsWith("thunder://", ignoreCase = true)) {
+        val inner = decodeThunder(raw)
+        if (inner.isEmpty()) return PlayResult(flag = flag, message = "thunder 链接解码失败")
+        return normalizeSpiderPlay(inner, flag)
+    }
     val (clean, headers) = splitPlayUrlHeaders(raw)
     return PlayResult(
         url = clean, flag = flag, headers = headers,
