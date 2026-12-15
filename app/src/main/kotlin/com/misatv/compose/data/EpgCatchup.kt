@@ -14,6 +14,7 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 
@@ -58,6 +59,60 @@ object EpgCatchup {
     }
 
     private val XMLTV_DATE = SimpleDateFormat("yyyyMMddHHmmss Z", Locale.getDefault())
+
+    private val reTzFull = Regex("^([+-])(\\d{2}):?(\\d{2})$")
+    private val reTzHour = Regex("^([+-])(\\d{2})$")
+
+    /**
+     * 对齐上游 epg.dart::parseTzOffset：
+     * `Z`/`z`→0，`±HH:mm`/`±HHmm`→分钟，`±HH`→小时*60，其它→null。
+     */
+    private fun parseTzOffset(offset: String): Int? {
+        val s = offset.trim()
+        if (s.equals("Z", ignoreCase = true)) return 0
+        reTzFull.matchEntire(s)?.let { m ->
+            val sign = if (m.groupValues[1] == "-") -1 else 1
+            return sign * (m.groupValues[2].toInt() * 60 + m.groupValues[3].toInt())
+        }
+        reTzHour.matchEntire(s)?.let { m ->
+            val sign = if (m.groupValues[1] == "-") -1 else 1
+            return sign * m.groupValues[2].toInt() * 60
+        }
+        return null
+    }
+
+    /**
+     * 对齐上游 epg.dart::parseXmltvEpoch：
+     * 前 14 位 `yyyyMMddHHmmss` 严格校验；其余为时区偏移（parseTzOffset），
+     * 带偏移按 UTC 基准减偏移；无偏移按本机时区解释（上游 DateTime(...) 语义）。
+     * 解析失败返回 0（上层按 start > 0 过滤）。
+     */
+    private fun parseXmltvEpoch(source: String): Long {
+        val s = source.trim()
+        if (s.length < 14) return 0L
+        val digits = s.substring(0, 14)
+        if (!digits.all { it in '0'..'9' }) return 0L
+        val y = digits.substring(0, 4).toIntOrNull() ?: return 0L
+        val mo = digits.substring(4, 6).toIntOrNull() ?: return 0L
+        val d = digits.substring(6, 8).toIntOrNull() ?: return 0L
+        val h = digits.substring(8, 10).toIntOrNull() ?: return 0L
+        val mi = digits.substring(10, 12).toIntOrNull() ?: return 0L
+        val sec = digits.substring(12, 14).toIntOrNull() ?: return 0L
+        if (mo !in 1..12 || d !in 1..31 || h > 23 || mi > 59 || sec > 59) return 0L
+        val rest = s.substring(14).trim()
+        return if (rest.isNotEmpty()) {
+            val offset = parseTzOffset(rest) ?: return 0L
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.getDefault())
+            cal.clear()
+            cal.set(y, mo - 1, d, h, mi, sec)
+            cal.timeInMillis - offset * 60_000L
+        } else {
+            val cal = Calendar.getInstance(Locale.getDefault())
+            cal.clear()
+            cal.set(y, mo - 1, d, h, mi, sec)
+            cal.timeInMillis
+        }
+    }
 
     /** 兼容旧调用：单个 XMLTV 地址 + 单个频道键。 */
     suspend fun fetch(url: String, channelKey: String): Result<List<Program>> =
@@ -180,9 +235,7 @@ object EpgCatchup {
             var evt = parser.eventType
             var start = 0L; var end = 0L; var ch = ""; var title = ""
             fun parseTime(s: String): Long = try {
-                val normalized = if (s.length >= 15 && s[14] == ' ') s else
-                    if (s.length == 14) "${s} +0000" else s
-                XMLTV_DATE.parse(normalized)?.time ?: 0L
+                parseXmltvEpoch(s)
             } catch (_: Throwable) { 0L }
 
             while (evt != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
