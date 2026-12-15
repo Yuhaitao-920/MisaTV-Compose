@@ -4,16 +4,23 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.buildJsonObject
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.BufferedReader
-import java.io.File
 import java.io.InputStreamReader
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+
+private fun escapeJson(s: String): String = buildString {
+    for (c in s) when (c) {
+        '\\' -> append("\\\\")
+        '"' -> append("\\\"")
+        '\n' -> append("\\n")
+        '\r' -> append("\\r")
+        '\t' -> append("\\t")
+        else -> append(c)
+    }
+}
 
 /**
  * 与上游 SpiderHost JVM 进程的 JSON-RPC 桥。
@@ -107,11 +114,13 @@ class SpiderHostBridge private constructor(
         if (t.isEmpty()) return
         try {
             val obj = json.parseToJsonElement(t) as? JsonObject ?: return
-            val id = obj["id"]?.jsonPrimitive?.content ?: return // 无 id 的事件行忽略
+            fun str(key: String): String? = obj.entries.firstOrNull { it.key == key }
+                ?.value?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
+            val id = str("id") ?: return // 无 id 的事件行忽略
             val d = pending[id] ?: return
-            val ok = obj["ok"]?.jsonPrimitive?.content?.equals("true", ignoreCase = true) ?: false
-            val data = obj["data"]?.jsonPrimitive?.content ?: ""
-            val pp = obj["pp"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+            val ok = str("ok")?.equals("true", ignoreCase = true) ?: false
+            val data = str("data") ?: ""
+            val pp = str("pp")?.toIntOrNull() ?: 0
             d.complete(Reply(ok, data, pp))
         } catch (e: Throwable) {
             DesktopLog.warn("Bridge", "信封解析失败: ${e.message} | ${t.take(200)}")
@@ -129,18 +138,14 @@ class SpiderHostBridge private constructor(
         val id = "r${seq.incrementAndGet()}"
         val deferred = CompletableDeferred<Reply>()
         pending[id] = deferred
-        val req = kotlinx.serialization.buildJsonObject {
-            put("id", id)
-            put("className", className)
-            put("method", method)
-            put("args", kotlinx.serialization.jsonArray {
-                args.forEach { add(it) }
-            })
-        }
+        // 手工拼 JSON（协议只有字符串字段），避开 kotlinx-serialization DSL 的 API 版本差异。
+        val argsJson = args.joinToString(",") { "\"" + escapeJson(it) + "\"" }
+        val req = "{\"id\":\"$id\",\"className\":\"${escapeJson(className)}\"," +
+            "\"method\":\"${escapeJson(method)}\",\"args\":[$argsJson]}"
         try {
             writeLock.withLock {
                 val out = stdin ?: throw BridgeException("stdin 已关闭")
-                out.write((req.toString() + "\n").toByteArray(Charsets.UTF_8))
+                out.write((req + "\n").toByteArray(Charsets.UTF_8))
                 out.flush()
             }
             return withTimeoutOrNull(timeoutMs) { deferred.await() }
