@@ -135,9 +135,9 @@ class AppState {
             _status.value = "正在准备解析引擎…"
             runCatching {
                 val sites = _sites.value
-                // 收集需要 JVM 的 jar：站点自带的 jar 文件名（先空实现，后续接 payload 解包）
-                val jarList = sites.mapNotNull { it.jar.ifBlank { null } }
-                    .distinct().joinToString(";")
+                // 第一版：SpiderHost 以空 jar 列表常驻（只验证桥链路 + 预热 env）。
+                // 站点具体 jar 需要走 payload 解包/下载后拼绝对路径，留待下一里程碑。
+                val jarList = ""
                 val bridge = SpiderHostBridge.create(jarList).getOrThrow()
                 bridge.start()
                 this@AppState.bridge = bridge
