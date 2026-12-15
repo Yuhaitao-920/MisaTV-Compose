@@ -4,9 +4,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.atomic.AtomicLong
@@ -109,21 +108,24 @@ class SpiderHostBridge private constructor(
         DesktopLog.log("Bridge", "ping ok=${reply.ok}")
     }
 
+    @Serializable
+    private data class Envelope(
+        val id: String = "",
+        val ok: Boolean = false,
+        val data: String = "",
+        val pp: Int = 0,
+    )
+
     private fun handleLine(line: String) {
         val t = line.trim()
         if (t.isEmpty()) return
         try {
-            val obj = json.parseToJsonElement(t) as? JsonObject ?: return
-            fun str(key: String): String? = obj.entries.firstOrNull { it.key == key }
-                ?.value?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
-            val id = str("id") ?: return // 无 id 的事件行忽略
+            val env = json.decodeFromString<Envelope>(t)
+            val id = env.id.ifEmpty { return } // 无 id 的事件行（dialogShown 等）忽略
             val d = pending[id] ?: return
-            val ok = str("ok")?.equals("true", ignoreCase = true) ?: false
-            val data = str("data") ?: ""
-            val pp = str("pp")?.toIntOrNull() ?: 0
-            d.complete(Reply(ok, data, pp))
-        } catch (e: Throwable) {
-            DesktopLog.warn("Bridge", "信封解析失败: ${e.message} | ${t.take(200)}")
+            d.complete(Reply(env.ok, env.data, env.pp))
+        } catch (_: Throwable) {
+            // 非信封行（SpiderLog 混入 stderr 之外的输出）忽略
         }
     }
 
