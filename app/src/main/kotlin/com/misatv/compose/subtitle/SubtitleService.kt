@@ -392,8 +392,13 @@ class SubtitleService(
         val choices = packageCache[key] ?: SubtitlePackageStore.read(key)?.also { packageCache[key] = it }
             ?: return null
         val hit = if (remembered.name.isNotBlank()) {
-            choices.firstOrNull { it.name == remembered.name } ?: choices.firstOrNull()
-        } else choices.firstOrNull()
+            // 上游 v83 SubtitleChoice.restoreFile：同一字幕包可能覆盖整季，
+            // 记忆项失效时绝不能用第一条顶上，否则会把别集字幕贴到本集。
+            choices.firstOrNull { it.name == remembered.name }
+        } else {
+            // 早期记忆没有文件名，维持原来的第一条兜底。
+            choices.firstOrNull()
+        }
         return hit?.toFile()
     }
 

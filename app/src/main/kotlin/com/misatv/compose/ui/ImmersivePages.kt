@@ -254,7 +254,8 @@ fun ImmersiveHomePage(vm: AppViewModel) {
                     ImmersiveShelf(title = "继续观看", trailing = "断点续播") {
                         continueHistory.take(8).forEach { h ->
                             WideCard(title = h.vod.name, subtitle = h.vod.episodes.getOrNull(h.episodeIndex)?.name ?: "正片",
-                                badge = "继续观看", progress = if (h.duration > 0) h.position.toFloat() / h.duration else 0f,
+                                poster = h.vod.pic, badge = "继续观看",
+                                progress = if (h.duration > 0) h.position.toFloat() / h.duration else 0f,
                                 onClick = { actions.openPlayer(h.vod, h.vod.episodes.getOrNull(h.episodeIndex)) })
                         }
                     }
@@ -458,7 +459,7 @@ private fun ImmersiveShelf(title: String, trailing: String? = null, content: @Co
 
 /** 竖版海报卡（聚焦放大 + 边框高亮）。 */
 @Composable
-private fun PosterShelfCard(vod: Vod, onClick: () -> Unit) {
+private fun PosterShelfCard(vod: Vod, onClick: () -> Unit, historyPoster: Boolean = false) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val hovered by interaction.collectIsHoveredAsState()
@@ -480,7 +481,14 @@ private fun PosterShelfCard(vod: Vod, onClick: () -> Unit) {
                 .clip(RoundedCornerShape(12.dp))
                 .border(if (active) 2.dp else 0.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)),
         ) {
-            if (vod.pic.isNotBlank()) {
+            if (historyPoster) {
+                // 历史条目按片名补图（对齐上游 immersive_history_page.dart 的 historyPoster: true）
+                HistoryPosterImage(vod.name, vod.pic, Modifier.fillMaxSize(), placeholder = {
+                    Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(start, end))), contentAlignment = Alignment.Center) {
+                        Text(vod.name.take(1), color = Color.White.copy(alpha = 0.75f), fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                    }
+                })
+            } else if (vod.pic.isNotBlank()) {
                 AsyncImage(vod.pic, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             } else {
                 Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(start, end))), contentAlignment = Alignment.Center) {
@@ -502,7 +510,7 @@ private fun PosterShelfCard(vod: Vod, onClick: () -> Unit) {
 
 /** 横版宽卡（继续观看）。 */
 @Composable
-private fun WideCard(title: String, subtitle: String, badge: String, progress: Float, onClick: () -> Unit) {
+private fun WideCard(title: String, subtitle: String, badge: String, progress: Float, onClick: () -> Unit, poster: String = "") {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val hovered by interaction.collectIsHoveredAsState()
@@ -517,10 +525,13 @@ private fun WideCard(title: String, subtitle: String, badge: String, progress: F
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp))
             .border(if (active) 2.dp else 0.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))) {
-            Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF2E5038), Color(0xFF131C19)))),
-                contentAlignment = Alignment.Center) {
-                Text(title.take(1), color = Color.White.copy(alpha = 0.7f), fontSize = 40.sp, fontWeight = FontWeight.Bold)
-            }
+            // 继续观看宽卡按片名补图（对齐上游 historyPoster: entry.resume）
+            HistoryPosterImage(title, poster, Modifier.fillMaxSize(), placeholder = {
+                Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF2E5038), Color(0xFF131C19)))),
+                    contentAlignment = Alignment.Center) {
+                    Text(title.take(1), color = Color.White.copy(alpha = 0.7f), fontSize = 40.sp, fontWeight = FontWeight.Bold)
+                }
+            })
             Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(6.dp),
                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
                 Text(badge, color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold,
@@ -662,7 +673,7 @@ fun ImmersiveLibraryPage(vm: AppViewModel) {
                 } else {
                     items(history.chunked(5)) { row ->
                         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            row.forEach { h -> Box(Modifier.weight(1f)) { PosterShelfCard(h.vod, { actions.openDetail(h.vod) }) } }
+                            row.forEach { h -> Box(Modifier.weight(1f)) { PosterShelfCard(h.vod, { actions.openDetail(h.vod) }, historyPoster = true) } }
                         }
                     }
                 }

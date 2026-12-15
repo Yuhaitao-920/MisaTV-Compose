@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -39,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.launch
@@ -62,6 +64,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.misatv.compose.data.Repository
 import com.misatv.compose.data.Vod
+import com.misatv.compose.spider.CoverResolver
 import com.misatv.compose.spider.ImageRelay
 import com.misatv.compose.spider.TmdbArtwork
 
@@ -242,6 +245,67 @@ private val posterGradients = listOf(
     Color(0xFF2B4A5C) to Color(0xFF111A1F),
     Color(0xFF5B3648) to Color(0xFF1D1219),
 )
+
+/**
+ * 历史 / 继续观看条目的海报（对齐上游 b0a7fcc `history_page.dart` /
+ * `immersive_widgets.dart` 的 PosterImage 用法）：
+ *   1. 先用记录里的 pic；
+ *   2. 为空或加载失败时按片名走 CoverResolver 补图（豆瓣 rexxar，缓存 + 并发闸门）；
+ *   3. 都不成功才显示占位。
+ *
+ * 关键点：上游同时移除了把「播放用 headers」传给海报站点的行为，这里同样不带任何
+ * 站点 Cookie / Referer（只给豆瓣中继补固定 Referer），避免凭据泄露到图片 CDN。
+ */
+@Composable
+fun HistoryPosterImage(
+    name: String,
+    url: String,
+    modifier: Modifier = Modifier,
+    placeholder: @Composable () -> Unit = {
+        Box(
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Default.Movie, null,
+                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                modifier = Modifier.size(30.dp),
+            )
+        }
+    },
+) {
+    // stage: 0=原图 1=片名补图 2=失败占位
+    var stage by remember(url, name) { mutableIntStateOf(if (url.isBlank()) 1 else 0) }
+    var fallback by remember(url, name) { mutableStateOf("") }
+    LaunchedEffect(stage, name, fallback) {
+        if (stage == 1 && fallback.isEmpty()) fallback = CoverResolver.resolve(name)
+    }
+    val candidate = when (stage) {
+        0 -> url
+        1 -> fallback
+        else -> ""
+    }
+    if (candidate.isBlank()) {
+        placeholder()
+    } else {
+        val context = LocalContext.current
+        val model = remember(candidate) {
+            val display = ImageRelay.wrap(candidate)
+            if (display != candidate) {
+                ImageRequest.Builder(context).data(display)
+                    .addHeader("Referer", "https://www.douban.com/")
+                    .build()
+            } else display
+        }
+        AsyncImage(
+            model = model,
+            contentDescription = name,
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+            onError = { stage = if (stage == 0) 1 else 2 },
+        )
+    }
+}
 
 /**
  * 海报卡片，1:1 对应上游 PosterCard：

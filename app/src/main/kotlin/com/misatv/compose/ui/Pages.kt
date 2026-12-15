@@ -205,15 +205,9 @@ private fun HistoryRecordCard(vm: AppViewModel, item: com.misatv.compose.data.Hi
         },
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            // 左侧海报
+            // 左侧海报：记录里的 pic 失效时按片名补图（对齐上游 b0a7fcc 历史页 PosterImage）
             Surface(shape = RoundedCornerShape(12.dp), modifier = Modifier.size(width = 78.dp, height = 104.dp)) {
-                if (item.vod.pic.isNotBlank()) {
-                    AsyncImage(item.vod.pic, item.vod.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                } else {
-                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.Movie, null, tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), modifier = Modifier.size(30.dp))
-                    }
-                }
+                HistoryPosterImage(item.vod.name, item.vod.pic, Modifier.fillMaxSize())
             }
             Spacer(Modifier.width(14.dp))
             // 标题 + 副标题 + 进度 + 状态
