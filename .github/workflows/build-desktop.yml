@@ -1,0 +1,85 @@
+name: Build MisaTV Desktop (Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/build-desktop.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Build Windows distribution
+        working-directory: desktop
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle createDistributions --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Report compile errors
+        if: failure()
+        working-directory: desktop
+        shell: bash
+        run: |
+          grep -E "^e: |error:|Unresolved reference|Compilation error|What went wrong|FAILURE: Build failed" build.log | head -80 | while IFS= read -r line; do
+            echo "::error::${line//$'\r'/}"
+          done
+          true
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-build-log
+          path: desktop/build.log
+          if-no-files-found: ignore
+
+      - name: Collect distributables
+        shell: bash
+        run: |
+          echo "=== 产物清单 ==="
+          find desktop/build/compose/binaries -maxdepth 3 -type f 2>/dev/null || true
+
+      - name: Upload EXE (portable)
+        uses: actions/upload-artifact@v4
+        with:
+          name: misatv-desktop-exe
+          path: desktop/build/compose/binaries/main/exe/*.exe
+          if-no-files-found: warn
+
+      - name: Upload MSI installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: misatv-desktop-msi
+          path: desktop/build/compose/binaries/main/msi/*.msi
+          if-no-files-found: warn
+
+      - name: Upload ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: misatv-desktop-zip
+          path: desktop/build/compose/binaries/main/zip/*.zip
+          if-no-files-found: warn
