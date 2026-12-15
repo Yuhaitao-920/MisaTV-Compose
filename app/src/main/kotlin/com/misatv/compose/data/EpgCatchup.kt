@@ -121,6 +121,8 @@ object EpgCatchup {
     /**
      * v134：对齐上游 epg_service.dart —— 多地址、多频道键，6h 内存/磁盘缓存，
      * gzip/GBK 解码，回源失败退回旧缓存（不阻断直播播放）。
+     * v165：对齐上游 buildEpgMap —— 增加 <channel id><display-name> 别名反查匹配 +
+     * 多文档 start|stop|title 去重，修复「programme 用 tvg-id、用户键是中文频道名」匹配失败/重复。
      */
     suspend fun fetch(
         urls: Collection<String>,
@@ -128,21 +130,63 @@ object EpgCatchup {
         refresh: Boolean = false,
     ): Result<List<Program>> = withContext(Dispatchers.IO) {
         runCatching {
-            val keys = channelKeys.map { it.trim().replace(" ", "") }.filter { it.isNotBlank() }.toSet()
+            val keys = channelKeys.map(::normChannelKey).filter { it.isNotBlank() }.toSet()
             val all = mutableListOf<Program>()
+            // 对齐上游 XmltvChannel：<channel id> -> <display-name> 列表，channel 属性匹配不上时反查。
+            val aliasById = mutableMapOf<String, List<String>>()
             for (u in urls.map { it.trim() }.filter { it.isNotBlank() }.distinct()) {
                 val xml = loadXml(u, refresh) ?: continue
                 all += parseXmltv(xml, "")
+                // 上游 putIfAbsent：多个文档同一 channel id 保留首个 display-name 列表。
+                for ((cid, names) in parseChannelAliases(xml)) aliasById.putIfAbsent(cid, names)
             }
-            if (keys.isEmpty()) {
-                all.sortedBy { it.startMs }
-            } else {
-                all.filter { p ->
-                    val chKey = p.channelId.trim().replace(" ", "")
-                    keys.any { k -> chKey.equals(k, true) }
-                }.sortedBy { it.startMs }
+            fun matches(ch: String): Boolean {
+                val norm = normChannelKey(ch)
+                if (norm.isEmpty()) return false
+                if (keys.any { it == norm }) return true
+                // 上游 buildEpgMap：programme.channel 命中不了时，用 <channel id=channel> 的 display-name 反查。
+                return aliasById[ch.trim()]?.any { name -> keys.any { it == normChannelKey(name) } } == true
             }
+            val picked = if (keys.isEmpty()) all else all.filter { matches(it.channelId) }
+            // 对齐上游 buildEpgMap 的 dedupe '$start|$stop|$title'：多份 EPG 重叠只保留一条。
+            val seen = HashSet<String>()
+            picked.filter { p -> seen.add("${p.startMs}|${p.endMs}|${p.title}") }
+                .sortedBy { it.startMs }
         }
+    }
+
+    /** 频道键/节目 channel 归一化：去空格 + 小写，用于忽略大小写与空格差异的匹配。 */
+    private fun normChannelKey(s: String): String = s.trim().replace(" ", "").lowercase()
+
+    /**
+     * 对齐上游 epg.dart::parseXmltv 的 XmltvChannel 部分：
+     * 解析 <channel id="x"><display-name>名1</display-name>...</channel>，
+     * 返回 channel-id -> display-name 列表，供 programme.channel 匹配不上时反查（兼容 tvg-id 订阅）。
+     */
+    private fun parseChannelAliases(xml: String): Map<String, List<String>> {
+        if (xml.isBlank()) return emptyMap()
+        val out = mutableMapOf<String, MutableList<String>>()
+        try {
+            val parser = org.xmlpull.v1.XmlPullParserFactory.newInstance().newPullParser()
+            parser.setInput(java.io.StringReader(xml))
+            var evt = parser.eventType
+            var id = ""
+            val names = mutableListOf<String>()
+            while (evt != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                if (evt == org.xmlpull.v1.XmlPullParser.START_TAG && parser.name == "channel") {
+                    id = parser.getAttributeValue(null, "id").orEmpty().trim()
+                    names.clear()
+                } else if (evt == org.xmlpull.v1.XmlPullParser.START_TAG && parser.name == "display-name") {
+                    val n = parser.nextText().orEmpty().trim()
+                    if (n.isNotEmpty() && !names.contains(n)) names += n
+                } else if (evt == org.xmlpull.v1.XmlPullParser.END_TAG && parser.name == "channel") {
+                    if (id.isNotEmpty() && names.isNotEmpty()) out.getOrPut(id) { mutableListOf() }.addAll(names)
+                    id = ""; names.clear()
+                }
+                evt = parser.next()
+            }
+        } catch (_: Throwable) { /* 解析失败返回已收集的部分 */ }
+        return out
     }
 
     /** 对齐上游 collectEpgUrls：线路级地址为先，频道级 epg 兜底；跳过模板/非 http/非 xml|gz。 */
