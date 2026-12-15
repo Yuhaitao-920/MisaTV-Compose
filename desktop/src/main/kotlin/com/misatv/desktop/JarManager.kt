@@ -228,7 +228,7 @@ object JarManager {
         return result
     }
 
-    /** 把原包的 assets/、*.so、*.guard、assets/*.bin 合并进 dex2jar 产物。 */
+    /** 把原包的 assets 目录、so、guard、assets 下的 bin 合并进 dex2jar 产物。 */
     private fun mergeAssets(raw: File, jar: File) {
         try {
             val existing = zipNames(jar).toHashSet()
