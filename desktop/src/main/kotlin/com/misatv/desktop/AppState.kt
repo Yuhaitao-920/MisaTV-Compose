@@ -6,6 +6,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -72,9 +75,16 @@ class AppState {
     private val _status = MutableStateFlow("未导入订阅")
     val status: StateFlow<String> = _status.asStateFlow()
 
+    // 蜘蛛原生对话框事件（扫码/配置弹窗）：UI 层收集后渲染，null 表示无弹窗。
+    private val _dialog = MutableStateFlow<DialogEvent?>(null)
+    val dialog: StateFlow<DialogEvent?> = _dialog.asStateFlow()
+
     // 订阅顶层 spider 字段（全局 JAR），prepareJar 时下载并交给引擎。
     @Volatile
     private var globalSpider = ""
+
+    // 已准备好的站点 JAR 绝对路径列表（--serve / --hold 共用）。
+    @Volatile private var preparedJarList = ""
 
     @Volatile
     var bridge: SpiderHostBridge? = null
@@ -156,9 +166,12 @@ class AppState {
                 val jarList = JarManager.prepareJarList(sites, globalSpider) { msg ->
                     _status.value = msg
                 }.getOrThrow()
+                preparedJarList = jarList
                 val bridge = SpiderHostBridge.create(jarList).getOrThrow()
                 bridge.start()
                 this@AppState.bridge = bridge
+                // 收集蜘蛛对话框事件：dialogShown → 弹窗，dialogDismissed → 关闭。
+                collectDialogEvents(bridge)
                 _engine.value = if (bridge.isAlive()) EngineState.Ready else EngineState.Failed
                 _status.value = if (bridge.isAlive()) "解析引擎就绪 · ${sites.size} 站" else "引擎启动失败"
                 DesktopLog.log("AppState", "引擎状态 ${_engine.value}, jarList=${jarList.take(120)}")
@@ -202,24 +215,85 @@ class AppState {
         }
     }
 
+    // 当前对话框宿主：常驻桥为主，扫码取链期间切到 PlaybackScanSession。
+    @Volatile private var scanSession: PlaybackScanSession? = null
+    private val dialogTarget: DialogCommandTarget? get() = scanSession ?: bridge
+
+    /** 把用户在蜘蛛对话框上的操作回传宿主（CoroutineScope 内发起，避免阻塞 UI）。 */
+    fun dialogClick(node: String) = scope.launch { dialogTarget?.sendUiCommand("click", node = node) }
+    fun dialogInput(node: String, text: String) = scope.launch { dialogTarget?.sendUiCommand("input", node = node, text = text) }
+    fun dialogCheck(node: String, checked: Boolean) = scope.launch { dialogTarget?.sendUiCommand("check", node = node, checked = checked) }
+    fun dialogButton(which: Int, dlg: String) = scope.launch { dialogTarget?.sendUiCommand("button", which = which, dlg = dlg) }
+    fun dialogDismiss(dlg: String) = scope.launch {
+        dialogTarget?.sendUiCommand(if (dialogCancelable) "cancel" else "dismiss", dlg = dlg)
+        _dialog.value = null
+    }
+
+    /** 当前对话框是否允许点外部关闭（来自 dialogShown 事件）。 */
+    private var dialogCancelable: Boolean = true
+
+    /** 是否需要交互式扫码取链（对齐上游 _usesWindowsNativePlaybackScan：夸克/夸父/UC 智选）。 */
+    private fun needsPlaybackScan(flag: String): Boolean {
+        val lower = flag.lowercase()
+        return flag.contains("夸父") || flag.contains("夸克") || lower.contains("quark") ||
+            Regex("(优汐|uc).*智", RegexOption.IGNORE_CASE).containsMatchIn(flag)
+    }
+
+    /** 订阅扫码会话事件（复用常驻桥的事件收集逻辑）。 */
+    private fun collectDialogEvents(target: DialogCommandTarget) {
+        scope.launch {
+            target.events.onEach { ev ->
+                if (ev.ev == "dialogShown") {
+                    dialogCancelable = ev.cancelable
+                    _dialog.value = ev
+                } else if (ev.ev == "dialogDismissed" && _dialog.value?.id == ev.id) {
+                    _dialog.value = null
+                }
+            }.catch { e -> DesktopLog.warn("AppState", "对话框事件流异常: ${e.message}") }.collect()
+        }
+    }
+
     /** 取链并调用本机播放器播放。返回诊断信息。 */
     fun play(site: Site, flag: String, playId: String, title: String = "") {
-        callSpider(site, "playerContent", flag, playId, "") { res ->
+        val onResult: (Result<String>) -> Unit = { res ->
             res.onSuccess { raw ->
                 val pr = parseDesktopPlayResult(raw)
                 if (!pr.url.isNullOrBlank()) {
                     DesktopPlayer.play(
                         DesktopPlayer.PlayRequest(pr.url!!, pr.headers, title.ifBlank { site.displayName })
-                    ).onFailure { e ->
-                        DesktopLog.warn("AppState", "播放失败: ${e.message}")
-                    }
+                    ).onFailure { e -> DesktopLog.warn("AppState", "播放失败: ${e.message}") }
                 } else {
                     DesktopLog.warn("AppState", "取链结果无可播地址: ${raw.take(120)}")
                 }
-            }.onFailure { e ->
-                DesktopLog.warn("AppState", "取链失败: ${e.message}")
-            }
+            }.onFailure { e -> DesktopLog.warn("AppState", "取链失败: ${e.message}") }
         }
+        if (needsPlaybackScan(flag)) {
+            // 交互式扫码：单独 --hold 会话（常驻桥同步执行会与 UI 命令读竞争死锁）。
+            scope.launch {
+                _status.value = "正在准备扫码取链…"
+                val session = PlaybackScanSession.create(
+                    preparedJarList, site.className, site.ext, flag, playId,
+                ).getOrElse { e ->
+                    onResult(Result.failure(e)); return@launch
+                }
+                scanSession = session
+                session.start()
+                collectDialogEvents(session)
+                val result = runCatching { session.awaitResult().getOrThrow() }
+                _status.value = "扫码取链完成"
+                onResult(result)
+                // 注意：不立即 close —— /chunk 取流服务活在该 JVM 内，需等播放结束。
+            }
+        } else {
+            callSpider(site, "playerContent", flag, playId, "", onResult)
+        }
+    }
+
+    /** 播放结束/切换时关闭扫码会话（释放壳内取流服务）。 */
+    fun closeScanSession() {
+        scanSession?.close()
+        scanSession = null
+        _dialog.value = null
     }
 }
 

@@ -72,6 +72,7 @@ fun main() = application {
     val windowState = rememberWindowState(width = 1440.dp, height = 900.dp)
     Window(
         onCloseRequest = {
+            appState.closeScanSession()
             appState.bridge?.shutdown()
             exitApplication()
         },
@@ -97,6 +98,8 @@ private fun AppShell(appState: AppState) {
             Spacer(modifier = Modifier.weight(1f))
             BottomBar(selected = selected, onSelect = { selected = it })
         }
+        // 蜘蛛原生对话框（扫码登录/配置中心）：事件到来自行弹窗。
+        SpiderDialogHost(appState)
     }
 }
 

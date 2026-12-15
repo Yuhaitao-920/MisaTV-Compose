@@ -1,6 +1,8 @@
 package com.misatv.desktop
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -27,18 +29,24 @@ private fun escapeJson(s: String): String = buildString {
  * 协议（与 assets/jvm/src/SpiderHost.java 的 serve() 对齐）：
  *   → stdin : {"id":"r0","className":"com.github.catvod.spider.Xxx","method":"home","args":["ext"]}
  *   ← stdout: {"id":"r0","ok":true,"data":"<结果字符串>","pp":<代理端口>}
- * 另有无 id 的事件行 {"ev":"dialogShown",...}，忽略即可。
+ * 主动事件行（无对应请求）：{"ev":"dialogShown",...} / {"ev":"dialogDismissed","id":...}
+ *   —— 经 events 流推给 UI 渲染二维码/配置对话框；用户操作经 sendUiCommand 回传。
+ * UI 命令：→ stdin {"cmd":"click","node":"..."} 等，宿主按 cmd 字段识别、无应答。
  */
 class SpiderHostBridge private constructor(
     private val javaExe: String,
     private val classPath: String,
     private val jarList: String,
-) {
+) : DialogCommandTarget {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val seq = AtomicLong(0)
     private val pending = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Reply>>()
     private val writeLock = Mutex()
     private val stateLock = Any()
+
+    private val _events = MutableSharedFlow<DialogEvent>(extraBufferCapacity = 64)
+    /** 对话框事件流：dialogShown / dialogDismissed（UI 层收集后渲染/关闭二维码弹窗）。 */
+    override val events: SharedFlow<DialogEvent> = _events
 
     @Volatile
     private var process: Process? = null
@@ -126,8 +134,18 @@ class SpiderHostBridge private constructor(
         val t = line.trim()
         if (t.isEmpty()) return
         try {
+            // 先探测 ev 字段：带 ev 的行是主动事件，不是 RPC 应答。
+            // 只转发对话框事件；playResult 等其它事件带 id，绝不能误配给 pending。
+            if (t.contains("\"ev\":")) {
+                val de = json.decodeFromString<DialogEvent>(t)
+                if (de.ev == "dialogShown" || de.ev == "dialogDismissed") {
+                    DesktopLog.log("Bridge", "对话框事件 ${de.ev} id=${de.id} img=${de.image.length} tree=${de.tree != null}")
+                    _events.tryEmit(de)
+                }
+                return
+            }
             val env = json.decodeFromString<Envelope>(t)
-            val id = env.id.ifEmpty { return } // 无 id 的事件行（dialogShown 等）忽略
+            val id = env.id.ifEmpty { return }
             val d = pending[id] ?: return
             d.complete(Reply(env.ok, env.data, env.pp))
         } catch (_: Throwable) {
@@ -161,6 +179,40 @@ class SpiderHostBridge private constructor(
         } finally {
             pending.remove(id)
         }
+    }
+
+    /**
+     * 回传 UI 命令给 SpiderHost 的 handleUiCommand（serve 主循环按 "cmd" 字段识别，无应答）。
+     * 与 RPC 共用 stdin，靠 writeLock 串行化写入；不注册 pending，因为宿主不回信封。
+     *
+     * @param cmd   click / input / check / button / dismiss / cancel
+     * @param node  视图树节点 id（click/input/check 用）
+     * @param text  input 的文本
+     * @param which AlertDialog 按钮序号（button 用）
+     * @param dlg   对话框 id（button/dismiss/cancel 用）
+     */
+    override suspend fun sendUiCommand(
+        cmd: String,
+        node: String = "",
+        text: String = "",
+        checked: Boolean? = null,
+        which: Int? = null,
+        dlg: String = "",
+    ) {
+        if (!alive) throw BridgeException("JVM 桥未启动")
+        val parts = mutableListOf("\"cmd\":\"${escapeJson(cmd)}\"")
+        if (node.isNotEmpty()) parts += "\"node\":\"${escapeJson(node)}\""
+        if (cmd == "input") parts += "\"text\":\"${escapeJson(text)}\""
+        if (checked != null) parts += "\"checked\":$checked"
+        if (which != null) parts += "\"which\":$which"
+        if (dlg.isNotEmpty()) parts += "\"dlg\":\"${escapeJson(dlg)}\""
+        val req = "{" + parts.joinToString(",") + "}"
+        writeLock.withLock {
+            val out = stdin ?: throw BridgeException("stdin 已关闭")
+            out.write((req + "\n").toByteArray(Charsets.UTF_8))
+            out.flush()
+        }
+        DesktopLog.log("Bridge", "UI 命令 $req")
     }
 
     fun isAlive(): Boolean = alive && (process?.isAlive == true)
