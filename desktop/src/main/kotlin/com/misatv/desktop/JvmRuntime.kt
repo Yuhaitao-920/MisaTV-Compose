@@ -24,6 +24,19 @@ object JvmRuntime {
         "go-proxy-shim.jar",
     )
 
+    // unidbg 0.9.9 运行期（对齐上游 arm_bridge_runtime.dart 的 _jarPaths，共 18 个，约 39MB）。
+    // 用于首次解包加固壳 ARM .so：native-bridge.jar 仿真执行 + ASM 改写 DexNative。
+    private val NATIVE_JARS = listOf(
+        "unidbg-android-0.9.9.jar", "unidbg-api-0.9.9.jar",
+        "unidbg-unicorn2-0.9.9.jar", "unidbg-dynarmic-0.9.9.jar",
+        "unicorn-1.0.15.jar", "capstone-3.1.8.jar", "keystone-0.9.7.jar",
+        "demumble-1.0.4.jar", "commons-codec-1.21.0.jar",
+        "commons-collections4-4.5.0.jar", "commons-io-2.21.0.jar",
+        "fastjson-1.2.83.jar", "apk-parser-2.6.10.jar", "jna-5.10.0.jar",
+        "native-lib-loader-2.3.5.jar", "asm-9.7.jar",
+        "slf4j-api-2.0.16.jar", "slf4j-simple-2.0.16.jar",
+    )
+
     @Volatile
     private var prepared = false
 
@@ -43,6 +56,25 @@ object JvmRuntime {
         }
         prepared = true
         DesktopLog.log("JvmRuntime", "shims 就绪: ${out.absolutePath} (${SHIM_JARS.size} jars)")
+        out
+    }
+
+    /** 把内置 unidbg 运行期释放到 data/native/（首次约 39MB，之后按大小跳过）。 */
+    fun prepareNative(): Result<File> = runCatching {
+        val out = DesktopPaths.nativeDir()
+        val cl = JvmRuntime::class.java.classLoader
+        var written = 0
+        for (name in NATIVE_JARS) {
+            val target = File(out, name)
+            val stream = cl.getResourceAsStream("jvm/native/$name")
+                ?: throw IllegalStateException("内置资源缺失: jvm/native/$name")
+            val bytes = stream.use { it.readBytes() }
+            if (!target.exists() || target.length() != bytes.size.toLong()) {
+                FileOutputStream(target).use { it.write(bytes) }
+                written++
+            }
+        }
+        DesktopLog.log("JvmRuntime", "unidbg 就绪: ${out.absolutePath} (${NATIVE_JARS.size} jars, 新写 $written)")
         out
     }
 
@@ -96,6 +128,9 @@ object JvmRuntime {
         val parts = mutableListOf<String>()
         // shim jar 全部加入
         shimsDir.listFiles { _, n -> n.endsWith(".jar") }?.forEach { parts += it.absolutePath }
+        // unidbg 运行期（解包加固壳用）
+        val nativeDir = DesktopPaths.nativeDir()
+        nativeDir.listFiles { _, n -> n.endsWith(".jar") }?.forEach { parts += it.absolutePath }
         // SpiderHost 依赖：gson / json / okhttp / okio / jsoup / slf4j / bcprov / sqlite
         val mavenDir = File(DesktopPaths.root(), "maven")
         val released = releaseMavenJars(mavenDir)

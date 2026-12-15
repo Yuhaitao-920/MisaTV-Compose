@@ -31,6 +31,10 @@ object DesktopPaths {
     fun spiderCacheDir(): File = File(root(), "spider_cache").apply { mkdirs() }
     fun logsDir(): File = File(root(), "logs").apply { mkdirs() }
     fun payloadsDir(): File = File(spiderCacheDir(), "payloads").apply { mkdirs() }
+    /** unidbg 运行期目录（对应上游 <data>/jvm/native/unidbg-0.9.9） */
+    fun nativeDir(): File = File(root(), "native").apply { mkdirs() }
+    /** 站点 JAR 缓存目录（上游 <cache>/jars/） */
+    fun jarsDir(): File = File(spiderCacheDir(), "jars").apply { mkdirs() }
 
     fun configFile(): File = File(root(), "config.json")
     fun subscriptionFile(): File = File(root(), "subscription.json")

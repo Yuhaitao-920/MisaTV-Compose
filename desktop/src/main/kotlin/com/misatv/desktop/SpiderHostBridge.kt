@@ -54,6 +54,7 @@ class SpiderHostBridge private constructor(
         fun create(jarList: String): Result<SpiderHostBridge> = runCatching {
             val java = JvmRuntime.findJava().getOrThrow()
             val shims = JvmRuntime.prepareShims().getOrThrow()
+            JvmRuntime.prepareNative().getOrThrow()
             val cp = JvmRuntime.buildClassPath(shims)
             SpiderHostBridge(java, cp, jarList)
         }
@@ -63,12 +64,17 @@ class SpiderHostBridge private constructor(
     suspend fun start() = writeLock.withLock {
         if (alive) return@withLock
         val patchDir = DesktopPaths.payloadsDir().absolutePath
+        val workDir = DesktopPaths.spiderCacheDir().absolutePath
+        val cacheDir = DesktopPaths.spiderCacheDir().absolutePath
         val cmd = listOf(
             javaExe, "-cp", classPath,
             "-Dfile.encoding=UTF-8",
             "-Dtvbox.native.patch=$patchDir",
+            "-Dtvbox.native.work=$workDir",
+            "-Dtvbox.spiderCacheDir=$cacheDir",
             "-Dmisatv.spider.playbackScanDialogs=false",
-            "-Xmx768m",
+            "-Djna.nosys=true",
+            "-Xmx1024m",
             "SpiderHost", // 默认包（_up_SpiderHost.java 无 package 声明）
             "--serve", jarList,
         )

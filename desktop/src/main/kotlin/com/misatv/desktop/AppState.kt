@@ -36,6 +36,7 @@ data class SubscriptionWrapper(
     val list: List<Site> = emptyList(),
     val sources: List<Site> = emptyList(),
     val site: List<Site> = emptyList(),
+    val spider: String = "",
 ) {
     fun pick(): List<Site> = sites.ifEmpty { list.ifEmpty { sources.ifEmpty { site } } }
 }
@@ -62,6 +63,10 @@ class AppState {
     private val _status = MutableStateFlow("未导入订阅")
     val status: StateFlow<String> = _status.asStateFlow()
 
+    // 订阅顶层 spider 字段（全局 JAR），prepareJar 时下载并交给引擎。
+    @Volatile
+    private var globalSpider = ""
+
     @Volatile
     var bridge: SpiderHostBridge? = null
         private set
@@ -71,11 +76,14 @@ class AppState {
         val cached = DesktopPaths.subscriptionFile()
         if (cached.exists()) {
             runCatching {
-                val sites = parseSubscription(cached.readText())
+                val text = cached.readText()
+                val sites = parseSubscription(text)
+                globalSpider = parseGlobalSpider(text)
                 if (sites.isNotEmpty()) {
                     _sites.value = sites
-                    _status.value = "${sites.size} 个站点（缓存）"
+                    _status.value = "${sites.size} 个站点（缓存，准备引擎…）"
                     DesktopLog.log("AppState", "载入缓存订阅 ${sites.size} 站")
+                    startEngine() // 冷启动后台准备引擎（含 JAR 下载/转换，可能较慢）
                 }
             }.onFailure { DesktopLog.warn("AppState", "缓存订阅解析失败: ${it.message}") }
         }
@@ -94,6 +102,7 @@ class AppState {
                 val sites = parseSubscription(text)
                 if (sites.isEmpty()) throw IllegalStateException("未解析出站点")
                 DesktopPaths.subscriptionFile().writeText(text)
+                globalSpider = parseGlobalSpider(text)
                 _sites.value = sites
                 _status.value = "已导入 ${sites.size} 个站点"
                 DesktopLog.log("AppState", "导入订阅成功 ${sites.size} 站")
@@ -105,6 +114,13 @@ class AppState {
             }
         }
     }
+
+    /** 解析订阅顶层 spider 字段（全局 JAR spec）。 */
+    private fun parseGlobalSpider(text: String): String = runCatching {
+        val raw = text.trim()
+        if (raw.startsWith("[")) return@runCatching ""
+        json.decodeFromString<SubscriptionWrapper>(raw).spider
+    }.getOrDefault("")
 
     /** 解析订阅 JSON：用 @Serializable 直接 decode，兼容纯数组与常见包裹层。 */
     private fun parseSubscription(text: String): List<Site> {
@@ -126,15 +142,17 @@ class AppState {
             _status.value = "正在准备解析引擎…"
             runCatching {
                 val sites = _sites.value
-                // 第一版：SpiderHost 以空 jar 列表常驻（只验证桥链路 + 预热 env）。
-                // 站点具体 jar 需要走 payload 解包/下载后拼绝对路径，留待下一里程碑。
-                val jarList = ""
+                // 下载订阅声明的 JAR → dex2jar 转换 → 合并 assets → 拼绝对路径。
+                // 加固壳 ARM .so 由 SpiderHost 内的 native-bridge + unidbg 首次解包。
+                val jarList = JarManager.prepareJarList(sites, globalSpider) { msg ->
+                    _status.value = msg
+                }.getOrThrow()
                 val bridge = SpiderHostBridge.create(jarList).getOrThrow()
                 bridge.start()
                 this@AppState.bridge = bridge
                 _engine.value = if (bridge.isAlive()) EngineState.Ready else EngineState.Failed
                 _status.value = if (bridge.isAlive()) "解析引擎就绪 · ${sites.size} 站" else "引擎启动失败"
-                DesktopLog.log("AppState", "引擎状态 ${_engine.value}")
+                DesktopLog.log("AppState", "引擎状态 ${_engine.value}, jarList=${jarList.take(120)}")
             }.onFailure { e ->
                 _engine.value = EngineState.Failed
                 _status.value = "引擎失败: ${e.message?.take(40)}"
