@@ -93,7 +93,14 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
   - compose('坐标') 字符串形式在 1.8.2 不支持，依赖用 implementation(...)。
   - 推送：git push https 常 300s 超时、connector GitHub 工具写 403，均走 git credential fill 取 token + Contents API PUT 提交。
 - 播放/加载提速：Media3 ExoPlayer 是 Android 专用，桌面需换内核（VLCJ/mpv）；加固壳 native .so 是 ARM，Windows x86 跑不了，播片链路适配是能否「真能用」的最大风险，留待平台抽象层阶段处理。
-- 与 Android 版关系：桌面模块完全独立，不影响 Android APK（v155 仍是最新的 Android 交付）。
+- 与 Android 版关系：桌面模块完全独立，不影响 And- **里程碑2（2026-12-15，run `49480253110` success，产物 portable 111.9MB）**：内置上游 JVM 蜘蛛桥，打通「导入订阅→站点列表→引擎就绪」链路。
+  - 决定性发现：上游桌面版跑加固壳不靠 Android `DexClassLoader`/ARM `.so`，而是每个 JAR 源起独立 JVM 进程。`assets/jvm/src/SpiderHost.java`（72KB）是 stdin/stdout JSON-RPC 常驻服务：`--serve <jars>` + `URLClassLoader` + stubs.jar 搭 Android 桩环境。请求 `{"id","className","method","args"}`，应答信封 `{"id","ok","data","pp"}`。
+  - 已复用上游 `assets/jvm/` 全部 10 个 shim jar（stubs/spider-host/shell-shim/native-bridge 等，共 <600KB）+ 9 个 maven 依赖（gson/json/okhttp/jsoup/bcprov/sqlite 等），放在 `desktop/src/main/resources/jvm/`，运行时释放到 `data/shims/` 和 `data/maven/`。**JRE 必须 17**（class 版本 61）。
+  - 新增 Kotlin 类：`DesktopPaths`（便携数据目录）、`DesktopLog`（按天日志）、`JvmRuntime`（释放 jar + 定位 java + 拼 classpath，含 `-Dtvbox.native.patch`、`-Dmisatv.spider.playbackScanDialogs=false`）、`SpiderHostBridge`（起 `SpiderHost --serve` 子进程 + JSON-RPC 桥 + ping 预热）、`AppState`（订阅 decode/fromString + 站点列表 StateFlow + 引擎生命周期）。
+  - UI：首页从占位改为真实状态驱动——引擎状态卡、站点网格、订阅导入对话框（URL 或 JSON）。@Serializable decode 订阅，兼容纯数组与 sites/list/sources 包裹。
+  - **避坑（换电脑必读）**：kotlinx-serialization-json 用 1.7.3（1.8.0 的 `JsonObject.get`/`entries`/`buildJsonObject` DSL 签名全变，编译报 No get operator / Unresolved）；订阅与信封解析一律用 `@Serializable` + `Json.decodeFromString`，别用 JsonObject 成员 API。`SpiderHost` 主类在默认包（无 package 声明）。
+  - **下一步（里程碑3）**：站点 jar 接入——实现 payload 解包/下载后拼绝对路径传给 `--serve`，打通首页/详情/搜索真实数据；播放器换桌面内核（VLCJ/mpv）。当前桥以空 jarList 常驻，仅验证链路，尚未能加载站点数据。
+roid APK（v155 仍是最新的 Android 交付）。
 
 ### 当前交付状态
 - **最新 v155（单击画面即播放/暂停，修复中间按钮没反应；导入订阅缓存秒显+后台预热；代码 head commit `f971ed9a19` / run `49198529286` success）**：APK `MisaTV-Compose-v155.apk`（arm64）24,764,574 bytes，MD5 `12a055780d935ff37ae4915ef46e86e1`，SHA256 `1b9777b2137236b12b953d4b3ad7d43a3f3ac6ce17bdd85b4e6e0141dcce3883`，778 entries / 11 dex / zip OK，新标志（togglePlay wasPlaying / 直播画面单击 wasPlaying）命中 dex，一次构建过。本轮用户发 10:09:43 运行日志反馈「订阅加载慢、上游加载快；屏幕中间三个按钮的中间按钮依然没反应」。
