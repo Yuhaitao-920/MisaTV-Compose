@@ -131,13 +131,23 @@ private fun hasMediaExtension(url: String): Boolean {
 
 /** 网页播放页（需要解析）：腾讯/爱奇艺/优酷/芒果/B站等域名，或明显非媒体的 HTML 页。 */
 fun isLikelyVideoPage(url: String): Boolean {
-    val u = url.trim().lowercase()
+    // v161 对齐上游 vod.dart::isLikelyVideoPage：先剥掉 URL 内联头（地址@Referer=..）。
+    val u = splitPlayUrlHeaders(url).first.trim().lowercase()
     if (!u.startsWith("http")) return false
+    // 上游：带媒体扩展名的（含 query）仍是直链，先豁免，不当网页播放页。
+    // 本地原来只在这段之后的 .html 兜底里用 hasMediaExtension，host 判定前没有豁免，
+    // 会把 `v.qq.com/x/movie.mp4` 这类带扩展名的 CDN 直链误判成网页 → 走解析接口。
+    if (Regex("""\.(m3u8|mp4|flv|ts|mkv|webm|mov|avi|mp3|m4a|m4v|mpd)($|\?)""").containsMatchIn(u)) {
+        return false
+    }
     // 已知视频站播放页 —— 这些链接必须走解析接口，不能直接给播放器。
+    // v161：补齐上游 hosts 里本地缺的 qiyi.com（爱奇艺备用域）/1905.com/wasu.cn/
+    // tudou.com/ruyi.tv/migu.cn（咪咕）；保留本地额外域名（letv/快手/头条/微博）。
     val pageHosts = listOf(
-        "v.qq.com", "iqiyi.com", "youku.com", "mgtv.com", "bilibili.com",
-        "sohu.com", "le.com", "letv.com", "pptv.com", "acfun.cn", "ixigua.com",
-        "douyin.com", "kuaishou.com", "toutiao.com", "weibo.com",
+        "v.qq.com", "iqiyi.com", "qiyi.com", "youku.com", "mgtv.com", "bilibili.com",
+        "sohu.com", "le.com", "letv.com", "pptv.com", "1905.com", "wasu.cn",
+        "ixigua.com", "douyin.com", "acfun.cn", "tudou.com", "ruyi.tv", "migu.cn",
+        "kuaishou.com", "toutiao.com", "weibo.com",
     )
     if (pageHosts.any { u.contains(it) }) return true
     // 以 .html/.htm 结尾且不是已知媒体扩展 → 视为网页播放页
