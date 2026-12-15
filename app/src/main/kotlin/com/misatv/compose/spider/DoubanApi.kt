@@ -43,6 +43,10 @@ object DoubanApi {
     private val extraCache = mutableMapOf<String, Pair<Long, DetailExtra?>>()
     private var blockedUntil = 0L
     private var blockStreak = 0
+    // v157：HTML 搜索兜底的独立冷却/缓存（对齐上游 htmlSearchSubject）。403/429 只短路自己，
+    // 不参与全局熔断，避免把仍然可用的 rexxar 接口一起停掉。
+    private var htmlBlockedUntil = 0L
+    private val htmlSubjectCache = mutableMapOf<String, Pair<Long, Subject?>>()
 
     data class Subject(
         val id: String,
@@ -196,8 +200,19 @@ object DoubanApi {
                 }
             }
         }
+        // v157：上游 htmlSearchSubject 兜底——rexxar + suggest 都 miss 时，从
+        // search.douban.com/movie/subject_search 的 window.__DATA__ 里补条目。该页未登录可用，
+        // 比被限流的 suggest 稳定；清洗名更接近豆瓣正式标题（资源站常带 3D/第X季 后缀）。
+        val htmlSub = htmlSearchSubject(clean, year)
+        if (htmlSub != null) {
+            com.misatv.compose.RuntimeLog.log(
+                "DoubanApi", "findSubject html: ${htmlSub.id}/${htmlSub.mediaType} ${htmlSub.title} ${htmlSub.year} (q=$clean)",
+            )
+            subjectCache[key] = System.currentTimeMillis() to htmlSub
+            return htmlSub
+        }
         com.misatv.compose.RuntimeLog.warn(
-            "DoubanApi", "findSubject miss: name=$name clean=$clean year=$year rexxar=$lastRx suggest=$lastSug",
+            "DoubanApi", "findSubject miss: name=$name clean=$clean year=$year rexxar=$lastRx suggest=$lastSug html=miss",
         )
         // v154：缓存 miss（短 TTL），避免重组/再进首页对同一片名重复发两次网络请求。
         subjectCache[key] = System.currentTimeMillis() to null
@@ -238,13 +253,16 @@ object DoubanApi {
         }
         fun asSubject(row: JSONObject) = Subject(
             id = row.optString("id"),
-            mediaType = row.optString("type"),
+            mediaType = if (doubanRowIsTv(row)) "tv" else row.optString("type"),
             title = row.optString("title").trim(),
             year = row.optString("year").trim(),
         ).let { it.copy(coverUrl = row.optString("cover_url", "").trim()) }
         fun titleKeys(row: JSONObject): List<String> {
             val raw = row.optString("title")
-            return listOf(normalize(raw), normalize(doubanLeadCjk(raw))).filter { it.isNotEmpty() }.distinct()
+            // v157：多给一个剥季号的匹配键（对齐上游 doubanMatchTitle），
+            // 兼容「庆余年」→「庆余年 第一季」这类资源站/豆瓣写法差异。
+            return listOf(normalize(raw), normalize(doubanLeadCjk(raw)), normalize(doubanMatchTitle(raw)))
+                .filter { it.isNotEmpty() }.distinct()
         }
         fun sameTitle(row: JSONObject) = titleKeys(row).contains(want)
 
@@ -421,5 +439,146 @@ object DoubanApi {
         is Number -> v.toDouble()
         is String -> v.toDoubleOrNull()
         else -> null
+    }
+
+    // ── v157：HTML 搜索兜底（对齐上游 discover_service.dart）──────────────────
+
+    /**
+     * search.douban.com/movie/subject_search 的 HTML 搜索兜底：解析页面里的
+     * `window.__DATA__ = {…}`，取 items[] 的 id/类型/年份/封面，转成 Subject。
+     * 403/429 是固定风控，只短路自己 10 分钟、不参与全局熔断；失败返回 null。
+     */
+    private fun htmlSearchSubject(name: String, year: String): Subject? {
+        val n = name.trim()
+        if (n.isEmpty() || breakerOpen()) return null
+        if (System.currentTimeMillis() < htmlBlockedUntil) return null
+        val hkey = "$n|$year|html"
+        htmlSubjectCache[hkey]?.let { (at, cached) ->
+            if (System.currentTimeMillis() - at < TTL) return cached
+        }
+        val resp = get(
+            "https://search.douban.com/movie/subject_search?search_text=" +
+                java.net.URLEncoder.encode(n, "UTF-8") + "&cat=1002",
+            PC_UA,
+            mapOf(
+                "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Referer" to "https://search.douban.com/movie/",
+            ),
+        )
+        if (resp.status == 403 || resp.status == 429) {
+            htmlBlockedUntil = System.currentTimeMillis() + 10 * 60 * 1000L
+            htmlSubjectCache[hkey] = System.currentTimeMillis() to null
+            return null
+        }
+        if (resp.status != 200) return null
+        val rows = parseDoubanSearchHtml(resp.body)
+        val subject = pickSubject(rows, n, year)
+        htmlSubjectCache[hkey] = System.currentTimeMillis() to subject
+        return subject
+    }
+
+    /** 解析 `window.__DATA__` 里的 JSON（跳过字符串内花括号），取 items 转成与 pickSubject 同口径的 JSONArray。 */
+    private fun parseDoubanSearchHtml(html: String): JSONArray {
+        val out = JSONArray()
+        val marker = html.indexOf("window.__DATA__")
+        if (marker < 0) return out
+        val start = html.indexOf('{', marker)
+        if (start < 0) return out
+        val end = jsonObjectEnd(html, start)
+        if (end < 0) return out
+        val decoded = runCatching { JSONObject(html.substring(start, end)) }.getOrNull() ?: return out
+        val items = decoded.optJSONArray("items") ?: return out
+        for (i in 0 until items.length()) {
+            val raw = items.optJSONObject(i) ?: continue
+            val url = raw.optString("url")
+            var id = raw.optString("id").trim()
+            if (!id.matches(Regex("^\\d{5,}$"))) {
+                id = Regex("/subject/(\\d+)").find(url)?.groupValues?.get(1).orEmpty()
+            }
+            if (!id.matches(Regex("^\\d{5,}$"))) continue
+            val rawTitle = raw.optString("title")
+            val title = cleanDoubanSearchTitle(rawTitle)
+            if (title.isEmpty()) continue
+            val more = raw.optString("more_url")
+            var isTv = more.contains("is_tv:'1'") || more.contains("is_tv: \"1\"")
+            if (!isTv) {
+                val labels = raw.optJSONArray("labels")
+                if (labels != null) {
+                    for (j in 0 until labels.length()) {
+                        val label = labels.optJSONObject(j) ?: continue
+                        val text = label.optString("text")
+                        if (text.contains("剧集") || text.contains("综艺")) { isTv = true; break }
+                    }
+                }
+            }
+            val yearMatch = Regex("((?:19|20)\\d{2})\\s*\\)\\s*$").find(rawTitle)?.groupValues?.get(1).orEmpty()
+            out.put(
+                JSONObject()
+                    .put("id", id)
+                    .put("type", if (isTv) "tv" else "movie")
+                    .put("title", title)
+                    .put("year", yearMatch)
+                    .put("cover_url", largeDoubanPoster(raw.optString("cover_url"))),
+            )
+        }
+        return out
+    }
+
+    /** 从 `{` 起找配对的右花括号（跳过字符串与转义），失败返回 -1。 */
+    private fun jsonObjectEnd(text: String, start: Int): Int {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in start until text.length) {
+            val c = text[i]
+            if (inString) {
+                if (escaped) { escaped = false; continue }
+                if (c == '\\') { escaped = true; continue }
+                if (c == '"') inString = false
+                continue
+            }
+            when (c) {
+                '"' -> inString = true
+                '{' -> depth++
+                '}' -> { depth--; if (depth == 0) return i + 1 }
+            }
+        }
+        return -1
+    }
+
+    /** HTML 搜索标题带方向标记与年份后缀：`漫长的季节‎ (2023)` → `漫长的季节`。 */
+    private fun cleanDoubanSearchTitle(raw: String): String {
+        var text = raw.replace(Regex("[\\u200e\\u200f\\u200b]"), "").trim()
+        text = text.replace(Regex("\\s*\\(\\s*(?:19|20)\\d{2}\\s*\\)\\s*$"), "")
+        return text.trim()
+    }
+
+    /** 豆瓣海报缩略图换大图：`/view/photo/s_ratio_poster/public/p1.jpg` → `/view/photo/l/public/p1.jpg`。 */
+    private fun largeDoubanPoster(raw: String): String {
+        val url = raw.trim()
+        if (url.isEmpty()) return url
+        val m = Regex("/view/photo/[^/]+/public/(p\\d+\\.jpg)").find(url) ?: return url
+        return "https://img3.doubanio.com/view/photo/l/public/${m.groupValues[1]}"
+    }
+
+    /**
+     * 匹配用片名：去方向标记/年份，再剥「第一季 / season 2 / S2」后缀。
+     * 资源站常写「庆余年」，豆瓣写「庆余年 第一季」，不剥季号会直接匹配失败。
+     */
+    private fun doubanMatchTitle(raw: String): String {
+        var text = cleanDoubanSearchTitle(raw)
+        text = text.replace(Regex("\\s*第\\s*[0-9一二三四五六七八九十两]+\\s*[季部]\\s*$"), "")
+        text = text.replace(Regex("(?i)\\s*(?:season|series)\\s*\\d{1,2}\\s*$"), "")
+        text = text.replace(Regex("(?i)\\s*S\\d{1,2}\\s*$"), "")
+        return text.trim()
+    }
+
+    /** 条目真实类型：suggest 恒把剧集写成 movie，真类型藏在 episode/uri 里。 */
+    private fun doubanRowIsTv(row: JSONObject): Boolean {
+        if (row.optString("type") == "tv") return true
+        val episode = row.optString("episode").trim()
+        if (episode.isNotEmpty() && episode != "0") return true
+        val uri = row.optString("uri", row.optString("url", ""))
+        return uri.contains("/tv/")
     }
 }
