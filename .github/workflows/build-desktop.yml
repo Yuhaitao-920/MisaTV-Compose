@@ -57,13 +57,30 @@ jobs:
           path: desktop/build.log
           if-no-files-found: ignore
 
-      - name: Collect distributables
+      - name: Pack portable ZIP from AppImage
         shell: bash
         run: |
           echo "=== 产物清单 ==="
           find desktop/build/compose/binaries -maxdepth 3 -type f 2>/dev/null || true
+          APP_DIR="$GITHUB_WORKSPACE/desktop/build/compose/binaries/main/app"
+          OUT="$GITHUB_WORKSPACE/misatv-desktop-portable.zip"
+          if [ -d "$APP_DIR" ]; then
+            powershell -NoProfile -Command "Compress-Archive -Path '$APP_DIR\\*' -DestinationPath '$OUT' -Force"
+            ls -lh "$OUT"
+          else
+            echo "::warning::AppImage dir not found: $APP_DIR"
+          fi
 
-      - name: Upload EXE (portable)
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: misatv-desktop-portable
+          path: |
+            misatv-desktop-portable.zip
+            desktop/misatv-desktop-portable.zip
+          if-no-files-found: warn
+
+      - name: Upload EXE installer
         uses: actions/upload-artifact@v4
         with:
           name: misatv-desktop-exe
@@ -75,11 +92,4 @@ jobs:
         with:
           name: misatv-desktop-msi
           path: desktop/build/compose/binaries/main/msi/*.msi
-          if-no-files-found: warn
-
-      - name: Upload ZIP
-        uses: actions/upload-artifact@v4
-        with:
-          name: misatv-desktop-zip
-          path: desktop/build/compose/binaries/main/zip/*.zip
           if-no-files-found: warn
