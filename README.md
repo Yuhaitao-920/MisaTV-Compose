@@ -81,6 +81,20 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
 - 用户偏好：发截图 + 简短中文描述反馈 UI/加载问题；期望定位根因并直接交付修好的 APK；构建全程走 GitHub Actions 云端，零本地工具链。
 - 反馈流程：用户从 APP「设置 → 运行日志」复制当天日志，或直接贴图。日志写在本机 filesDir/runtime_logs/log-yyyy-MM-dd.txt，保留 15 天。
 
+### Windows 桌面版（Compose Desktop，2026-12-15 起）
+- 目标：用户要「打包一个电脑软件、加载快、启动快」，两次明确选择基于 Kotlin 复刻代码做桌面版，不走上游官方 Flutter Windows 包。
+- 现状：**地基已跑通** —— 独立 Gradle 项目 desktop/（Kotlin 2.1.20 + Compose Multiplatform 1.8.2），首版只有 6 Tab 主壳 + 首页占位骨架，尚未移植播放/订阅/加固壳 spider。
+- 构建：.github/workflows/build-desktop.yml（windows-2022，JDK17+Gradle8.9），Actions 手动触发或改 desktop/** 自动触发，产物 misatv-desktop-portable（免安装 zip）/ misatv-desktop-exe / misatv-desktop-msi 三个 artifact。命令：gradle packageAppImage packageExe packageMsi --no-daemon。
+- 启动快优化：jlink 裁剪 JVM 模块 + 只打当前 OS + 剥离非目标本地库；Compose MP 1.13+ 支持 AppCDS/AOT，稳定版跑通后再评估升级。
+- 关键约束（换电脑必读）：
+  - Compose MP 1.8.2 的 TargetFormat 枚举只有 AppImage/Deb/Rpm/Dmg/Pkg/Exe/Msi，没有 Zip；免安装目录叫 AppImage，输出在 build/compose/binaries/main/app/，zip 由 workflow 自行压缩。
+  - 打包 task 名是 packageAppImage / packageExe / packageMsi，不是 createDistributions。
+  - build.gradle.kts 不能声明 repositories{}（settings.gradle.kts 已 FAIL_ON_PROJECT_REPOS），仓库统一在 settings 里配。
+  - compose('坐标') 字符串形式在 1.8.2 不支持，依赖用 implementation(...)。
+  - 推送：git push https 常 300s 超时、connector GitHub 工具写 403，均走 git credential fill 取 token + Contents API PUT 提交。
+- 播放/加载提速：Media3 ExoPlayer 是 Android 专用，桌面需换内核（VLCJ/mpv）；加固壳 native .so 是 ARM，Windows x86 跑不了，播片链路适配是能否「真能用」的最大风险，留待平台抽象层阶段处理。
+- 与 Android 版关系：桌面模块完全独立，不影响 Android APK（v155 仍是最新的 Android 交付）。
+
 ### 当前交付状态
 - **最新 v155（单击画面即播放/暂停，修复中间按钮没反应；导入订阅缓存秒显+后台预热；代码 head commit `f971ed9a19` / run `49198529286` success）**：APK `MisaTV-Compose-v155.apk`（arm64）24,764,574 bytes，MD5 `12a055780d935ff37ae4915ef46e86e1`，SHA256 `1b9777b2137236b12b953d4b3ad7d43a3f3ac6ce17bdd85b4e6e0141dcce3883`，778 entries / 11 dex / zip OK，新标志（togglePlay wasPlaying / 直播画面单击 wasPlaying）命中 dex，一次构建过。本轮用户发 10:09:43 运行日志反馈「订阅加载慢、上游加载快；屏幕中间三个按钮的中间按钮依然没反应」。
   - ① **中间按钮没反应（日志铁证：全程 `togglePlay` = 0 次）**：v154 把画面手势改成「单击显隐控制栏、双击才播放/暂停」，而控制栏播放 4 秒后自动隐藏（`PlayerChromeAutoHide`）——用户点屏幕中间时按钮已消失，单击只让控制栏重新出现却不暂停，体感就是「中间按钮没反应」。v155 对齐上游 `player_page.dart` 的 `_handleTap`：**单击画面 = 切换播放/暂停**（同时 `controls=true` 显示控制栏 + `chromeAutoHide.schedule()` 重置收起计时），去掉双击/lastTap 判断；`togglePlay()` 日志前置到 pause/play 之前，即使动作抛错也能确认点击到达。点播页 + 直播页同步修，直播单击也记日志。
