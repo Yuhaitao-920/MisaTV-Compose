@@ -29,6 +29,33 @@ internal object ImageRelay {
     private const val TAG = "ImageRelay"
     const val PORT = 18188
 
+    /**
+     * 上游 poster_image.dart 的 `_embedded` 分支：小雅等目录源把站点图标作为
+     * `data:image/...` 内嵌封面返回，这类图不是真片名海报，优先级应低于网络图和片名补图。
+     */
+    fun isDataImage(raw: String): Boolean = raw.trim().startsWith("data:", ignoreCase = true)
+
+    /**
+     * `data:` URI → Bitmap（对齐上游 `UriData.parse` + `contentAsBytes` + `MemoryImage`）。
+     * Coil 对 data URI 支持不稳定，这里显式解码成 Bitmap 再交给 Coil，保证一定能显示。
+     * 非 image/ MIME、非 base64 的 percent-encoding 内容、解码失败都返回 null 安全降级。
+     */
+    fun decodeDataImage(raw: String): android.graphics.Bitmap? = runCatching {
+        val src = raw.trim()
+        val comma = src.indexOf(',')
+        if (comma <= 0) return@runCatching null
+        val meta = src.substring(0, comma)
+        if (!meta.startsWith("data:image/", ignoreCase = true)) return@runCatching null
+        val payload = src.substring(comma + 1)
+        val bytes = if (meta.contains(";base64", ignoreCase = true)) {
+            android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+        } else {
+            URLDecoder.decode(payload, "UTF-8").toByteArray(Charsets.UTF_8)
+        }
+        if (bytes.isEmpty()) return@runCatching null
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }.getOrNull()
+
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)

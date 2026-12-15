@@ -256,6 +256,18 @@ private val posterGradients = listOf(
  * 关键点：上游同时移除了把「播放用 headers」传给海报站点的行为，这里同样不带任何
  * 站点 Cookie / Referer（只给豆瓣中继补固定 Referer），避免凭据泄露到图片 CDN。
  */
+/**
+ * 目录源常在片名前挂一个拼音首字母（如「L兰香如故」）。上游 PosterImage 在原名补图
+ * 失败后再试去掉首字母的片名（仅当形如 `^[A-Z][一-龥]`）。返回 null 表示不适用。
+ */
+private fun stripPinyinInitial(name: String): String? {
+    val t = name.trim()
+    if (t.length < 2) return null
+    if (t[0] !in 'A'..'Z') return null
+    if (t[1] !in '\u4e00'..'\u9fff') return null
+    return t.substring(1)
+}
+
 @Composable
 fun HistoryPosterImage(
     name: String,
@@ -274,35 +286,48 @@ fun HistoryPosterImage(
         }
     },
 ) {
-    // stage: 0=原图 1=片名补图 2=失败占位
-    var stage by remember(url, name) { mutableIntStateOf(if (url.isBlank()) 1 else 0) }
-    var fallback by remember(url, name) { mutableStateOf("") }
-    LaunchedEffect(stage, name, fallback) {
-        if (stage == 1 && fallback.isEmpty()) fallback = CoverResolver.resolve(name)
+    // 对齐上游 poster_image.dart 的候选顺序：网络图 → 片名补图(原名 → 去拼音首字母) → data URI → 占位。
+    // data:image 内嵌图是小雅等目录源的站点图标，不是真海报，优先级最低；Coil 直连不稳，显式解码成 Bitmap。
+    val isData = ImageRelay.isDataImage(url)
+    val stripped = remember(name) { stripPinyinInitial(name) }
+    // 候选列表在后台一次性算好（含两次按片名补图），UI 用索引逐个尝试，onError 推进 —— 避免多 effect 竞态。
+    var candidates by remember(url, name) { mutableStateOf<List<String>>(emptyList()) }
+    var attempt by remember(url, name) { mutableIntStateOf(0) }
+    LaunchedEffect(url, name) {
+        val list = mutableListOf<String>()
+        if (url.isNotBlank() && !isData) list.add(url)
+        var fill = runCatching { CoverResolver.resolve(name) }.getOrDefault("")
+        if (fill.isBlank() && stripped != null) {
+            fill = runCatching { CoverResolver.resolve(stripped) }.getOrDefault("")
+        }
+        if (fill.isNotBlank()) list.add(fill)
+        if (isData && url.isNotBlank()) list.add(url)
+        candidates = list
+        attempt = 0
     }
-    val candidate = when (stage) {
-        0 -> url
-        1 -> fallback
-        else -> ""
-    }
+    val candidate = candidates.getOrNull(attempt).orEmpty()
     if (candidate.isBlank()) {
         placeholder()
     } else {
         val context = LocalContext.current
         val model = remember(candidate) {
-            val display = ImageRelay.wrap(candidate)
-            if (display != candidate) {
-                ImageRequest.Builder(context).data(display)
-                    .addHeader("Referer", "https://www.douban.com/")
-                    .build()
-            } else display
+            if (ImageRelay.isDataImage(candidate)) {
+                ImageRelay.decodeDataImage(candidate) ?: candidate
+            } else {
+                val display = ImageRelay.wrap(candidate)
+                if (display != candidate) {
+                    ImageRequest.Builder(context).data(display)
+                        .addHeader("Referer", "https://www.douban.com/")
+                        .build()
+                } else display
+            }
         }
         AsyncImage(
             model = model,
             contentDescription = name,
             contentScale = ContentScale.Crop,
             modifier = modifier,
-            onError = { stage = if (stage == 0) 1 else 2 },
+            onError = { attempt++ },
         )
     }
 }
@@ -325,31 +350,46 @@ fun PosterCard(
     // 豆瓣图片有防盗链（无 Referer 返回 418）：统一改写到本机 /img 中继补 Referer + UA，
     // 覆盖实时解析、持久缓存（旧原始 URL）、豆瓣推荐等所有来源；非豆瓣原样加载。
     val context = LocalContext.current
+    // 上游 poster_image.dart：data:image 内嵌图（目录源站点图标）优先级低于片名补图。
+    // 因此 pic 为空或是 data URI 时都先按片名补图，补不到才回落到内嵌图。
+    val picIsData = ImageRelay.isDataImage(vod.pic)
     var imageFailed by remember(vod.pic) { mutableStateOf(false) }
-    // 站点无海报（pic 为空）时按片名补图：v132 豆瓣兜底（无需凭据）→ v124 TMDB（需用户配置凭据）。
+    // 站点无海报（pic 为空或 data URI）时按片名补图：v132 豆瓣兜底（无需凭据）→ v124 TMDB（需用户配置凭据）。
     var fallbackPoster by remember(vod.pic, vod.name) { mutableStateOf("") }
     LaunchedEffect(vod.pic, vod.name) {
-        if (vod.pic.isNotBlank()) return@LaunchedEffect
+        if (vod.pic.isNotBlank() && !picIsData) return@LaunchedEffect
         val year = Regex("(19|20)\\d{2}").find(vod.name)?.value.orEmpty()
         // v132：先试豆瓣（对齐上游 cover_images.dart，按片名补图、缓存 + 3 并发闸门防风控）。
-        val douban = com.misatv.compose.spider.CoverResolver.resolve(vod.name, year)
+        var douban = runCatching { com.misatv.compose.spider.CoverResolver.resolve(vod.name, year) }.getOrDefault("")
+        // 对齐上游 PostImage：目录源首字拼音（如「L兰香如故」）补不到时再试去掉首字母。
+        if (douban.isBlank()) stripPinyinInitial(vod.name)?.let {
+            douban = runCatching { com.misatv.compose.spider.CoverResolver.resolve(it, year) }.getOrDefault("")
+        }
         if (douban.isNotBlank()) { fallbackPoster = douban; imageFailed = false; return@LaunchedEffect }
         val prefs = Repository.get(context).prefs
         if (!TmdbArtwork.isConfigured(prefs.tmdbApiKey, prefs.tmdbReadToken)) return@LaunchedEffect
         val url = TmdbArtwork.poster(vod.name, year, prefs.tmdbApiKey, prefs.tmdbReadToken)
         if (url.isNotBlank()) { fallbackPoster = url; imageFailed = false }
     }
-    val effectivePic = if (vod.pic.isNotBlank()) vod.pic else fallbackPoster
+    val effectivePic = when {
+        fallbackPoster.isNotBlank() -> fallbackPoster
+        vod.pic.isNotBlank() -> vod.pic  // 含 data URI：补图失败后的最后兜底
+        else -> ""
+    }
     val imageModel = remember(effectivePic) {
-        val displayUrl = ImageRelay.wrap(effectivePic)
-        if (displayUrl != effectivePic) {
-            // 已被改写到中继：中继负责 Referer；这里再补一份 header 作双保险。
-            ImageRequest.Builder(context)
-                .data(displayUrl)
-                .addHeader("Referer", "https://www.douban.com/")
-                .build()
+        if (ImageRelay.isDataImage(effectivePic)) {
+            ImageRelay.decodeDataImage(effectivePic) ?: effectivePic
         } else {
-            effectivePic
+            val displayUrl = ImageRelay.wrap(effectivePic)
+            if (displayUrl != effectivePic) {
+                // 已被改写到中继：中继负责 Referer；这里再补一份 header 作双保险。
+                ImageRequest.Builder(context)
+                    .data(displayUrl)
+                    .addHeader("Referer", "https://www.douban.com/")
+                    .build()
+            } else {
+                effectivePic
+            }
         }
     }
     val interactionSource = remember { MutableInteractionSource() }
