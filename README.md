@@ -110,7 +110,13 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
   - 新增 `DesktopPlayer.kt`：外部进程播放（探测本机 VLC/mpv，或读 `data/player-path.txt` 自定义路径，含上游 mpv-Yaozhi 整合包目录），headers 转成 `--http-header-fields`（mpv）/ `--http-headers`（VLC）。**不随包内置 libVLC**（那会 +200MB 拖慢启动），保持"启动快"诉求——对齐上游"mpv 扩展按需下载、外部播放"思路。
   - `AppState` 新增 `callSpider`（className 推导 csp_→全包名、args[0]=ext 由 SpiderHost init 消费）、`loadHome`、`play`（playerContent→解析 url/headers→调播放器）、`parseDesktopHome`/`parseDesktopPlayResult`。
   - UI：站点卡片可点开独立内容窗口，加载 homeContent 显示视频网格，支持站内搜索（searchContent），点影片取链后用本机播放器播放。
-  - **下一步（里程碑5）**：真机验证——导入真实订阅确认 JAR 下载/dex2jar/unidbg 解包全链路、加固壳首次解包耗时；播放页需登录站点（扫码对话框事件）在桌面 bridge 里尚未处理（事件行被忽略，取链会失败但不崩）；可评估 VLCJ 内嵌播放作为可选项。
+  - **里程碑5（2026-12-15）**：扫码登录对话框链路落地——bridge 事件解析 + Compose 渲染 + --hold 会话取链。
+  - 根因定位：上游 serve() 主循环**同步**执行 RPC（注释明确「请求在主线程顺序执行」），playerContent 弹二维码等待扫码时主线程阻塞，读不到回传的 UI 命令会死锁；上游因此对扫码站点单独起 `--hold` 进程 + 专用 stdin 命令读取线程。
+  - `SpiderHostBridge` 扩展：`handleLine` 先探测 `ev` 字段，`dialogShown`/`dialogDismissed` 转发到 `events: SharedFlow<DialogEvent>`（其它带 id 的 ev 如 playResult 绝不误配 pending）；新增 `sendUiCommand`（click/input/check/button/dismiss/cancel），与 RPC 共用 stdin 靠 `cmd` 字段区分、无应答。
+  - 新增 `SpiderDialog.kt`（对齐上游 models/spider_dialog.dart 的 @Serializable 模型 + DialogCommandTarget 统一接口）、`SpiderDialogWindow.kt`（Compose 渲染：base64 二维码 PNG→ImageBitmap、EditText/Switch/TextView 视图树递归、底部按钮，操作回传宿主）。
+  - 新增 `PlaybackScanSession.kt`：按 flag 判断需扫码（夸克/夸父/UC 智选，对齐 _usesWindowsNativePlaybackScan）时起 `SpiderHost --hold <jars> <class> playerContent <ext> <flag> <id> <vips>`，加 `-Dmisatv.spider.playbackScanDialogs=true`；stdout 首行非事件=取链结果、事件行转发 UI；**进程在取链后不关闭**——网盘流地址 `http://127.0.0.1:<shellPort>/chunk` 服务活在该 JVM 内，退出/下次扫码时才 close。
+  - **避坑**：①override 方法不能重复声明默认参数值（Kotlin 编译错误），默认值只在接口声明；②`callSpider(site, method, vararg args, onResult)` 的尾 lambda 会被吞进 vararg，必须写 `onResult = onResult` 命名参数。本轮踩过，run `49493046626` failed，修复后重跑。
+  - **下一步（里程碑6）**：真机验证——导入真实订阅确认 JAR 下载/dex2jar/unidbg 解包全链路、加固壳首次解包耗时；本机无 Windows 运行环境，扫码对话框与 /chunk 取流需真机走一遍；可评估 VLCJ 内嵌播放作为可选项。
 
 ### 当前交付状态
 - **最新 v155（单击画面即播放/暂停，修复中间按钮没反应；导入订阅缓存秒显+后台预热；代码 head commit `f971ed9a19` / run `49198529286` success）**：APK `MisaTV-Compose-v155.apk`（arm64）24,764,574 bytes，MD5 `12a055780d935ff37ae4915ef46e86e1`，SHA256 `1b9777b2137236b12b953d4b3ad7d43a3f3ac6ce17bdd85b4e6e0141dcce3883`，778 entries / 11 dex / zip OK，新标志（togglePlay wasPlaying / 直播画面单击 wasPlaying）命中 dex，一次构建过。本轮用户发 10:09:43 运行日志反馈「订阅加载慢、上游加载快；屏幕中间三个按钮的中间按钮依然没反应」。
