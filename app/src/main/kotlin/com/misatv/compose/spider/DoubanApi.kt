@@ -581,4 +581,33 @@ object DoubanApi {
         val uri = row.optString("uri", row.optString("url", ""))
         return uri.contains("/tv/")
     }
+
+    // ===== v166：对齐上游 discover_models.dart 的源演员字段清洗（detail_page 兜底在用） =====
+
+    /** 保守过滤：明显是职务 / 角色说明 / 纯数字 / 超长文本的片段不当作演员名。 */
+    fun looksLikeCastName(raw: String): Boolean {
+        val name = raw.trim()
+        if (name.isEmpty() || name.length > 20) return false
+        if (Regex("^\\d+$").matches(name)) return false
+        if (Regex("导演|编剧|监制|出品|制片|主演|演员|饰|配音|原著|改编|摄影|美术|剪辑|特效|统筹|策划|嘉宾|主持|友情|特别|联合|执行|总导演")
+                .containsMatchIn(name)) return false
+        return true
+    }
+
+    /**
+     * 从源演员字段的单个片段里提取人名。
+     * `孟子义(饰暮晚摇)` → `孟子义`；`导演 张三` / `饰 王响` → null。
+     */
+    fun castNameFromToken(raw: String): String? {
+        var name = raw.trim()
+        if (name.isEmpty()) return null
+        val roleIndex = name.indexOf('饰')
+        if (roleIndex >= 0) {
+            if (roleIndex == 0) return null
+            name = name.substring(0, roleIndex).replace(Regex("[（(：:\\s]+$"), "").trim()
+        }
+        name = name.replaceFirst(Regex("^主演\\s*[:：]?\\s*"), "").trim()
+        if (name.isEmpty() || !looksLikeCastName(name)) return null
+        return name
+    }
 }

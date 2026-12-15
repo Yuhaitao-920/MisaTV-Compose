@@ -404,8 +404,16 @@ fun DetailPage(vm: AppViewModel) {
                 if (doubanCast.isNotEmpty()) {
                     doubanCast.take(12)
                 } else {
-                    val directors = vod.director.split("，", ",", "/", "、").map { it.trim() }.filter { it.isNotBlank() }
-                    val actors = vod.actor.split("，", ",", "/", "、").map { it.trim() }.filter { it.isNotBlank() }
+                    // v166：对齐上游 detail_page.dart::_castMembers —— 源字段按 [,，/、;；|] 切开，
+                    // 逐个走 castNameFromToken 清洗（"孟子义(饰暮晚摇)"→"孟子义"，职务/角色片段丢弃），去重。
+                    // 保留本地导演/演员两组展示结构，但两组都清洗，避免角色后缀和职务词刷进演员列表。
+                    val sep = Regex("[,，/、;；|]")
+                    val seen = HashSet<String>()
+                    fun clean(field: String): List<String> = field.split(sep)
+                        .mapNotNull { com.misatv.compose.spider.DoubanApi.castNameFromToken(it) }
+                        .filter { seen.add(it) }
+                    val directors = clean(vod.director)
+                    val actors = clean(vod.actor)
                     (directors.map { com.misatv.compose.spider.DoubanApi.CastMember(it, "", "导演", "导演") } +
                         actors.map { com.misatv.compose.spider.DoubanApi.CastMember(it, "", "演员", "演员") }).take(12)
                 }
