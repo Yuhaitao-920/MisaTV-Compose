@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          gradle createDistributions --no-daemon --stacktrace 2>&1 | tee build.log
+          gradle packageAppImage packageExe packageMsi --no-daemon --stacktrace 2>&1 | tee build.log
 
       - name: Report compile errors
         if: failure()
