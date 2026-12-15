@@ -76,6 +76,8 @@ object LiveParser {
         var tvgId = ""
         var tvgName = ""
         var tvgChno = ""
+        /** v160：#EXTINF 行末段的真实频道名（对齐上游 _Channel.name = extractM3uName）。 */
+        var name = ""
         var parse: Int? = null
         var catchupType = ""
         var catchupSource = ""
@@ -235,8 +237,13 @@ object LiveParser {
             if (line.startsWith("#EXTINF", true) || line.contains("#EXTINF")) {
                 currentGroup = normGroup(attr(line, "group-title")).ifBlank { currentGroup }
                 val ch = Meta()
+                // v160：对齐上游 live_parser.dart::extractM3uName —— 频道名取 #EXTINF
+                // 最后一个逗号后的显示名（兼容属性引号内逗号），此前本地传空名一律兜底「直播」。
+                ch.name = extractM3uName(line)
                 ch.merge(m3uMeta(line))
                 ch.copyFrom(pending)
+                // 上游 _Channel.name 已由 EXTINF 末段确定；m3uMeta 的 tvg-name 只作为 epg 兜底，
+                // copyFrom 不会覆盖已赋值的 name（Meta 的 name 不参与 copyFrom），故这里保持 extract 结果。
                 pending = ch
                 continue
             }
@@ -248,7 +255,7 @@ object LiveParser {
                 // 上游 _parseHeaderString：url|K=V 全部作为请求头，不当作 ua/origin 字段。
                 parseKv(parts[1]).forEach { (k, v) -> pending.header.putIfAbsent(k, v) }
             }
-            out += pending.channel("", url, currentGroup)
+            out += pending.channel(pending.name, url, currentGroup)
             pending = Meta()
         }
         return out
@@ -289,6 +296,28 @@ object LiveParser {
     }
 
     private fun normGroup(s: String): String = s.trim().trim('"')
+
+    /** 频道名正则：最后一个逗号后的显示名（对齐上游 _epName = r'\s*,\s*(.+?)\s*$'）。 */
+    private val reEpName = Regex("""\s*,\s*(.+?)\s*${'$'}""")
+
+    /**
+     * v160：取 #EXTINF 行末段的频道名，兼容属性引号内逗号。
+     * 对齐上游 core/utils/text_utils.dart::extractM3uName：
+     *  - 引号成对闭合时，用正则取最后一个逗号后的显示名（正则引擎从左到右匹配，
+     *    `.+?` 配合 `$` 锚点自然落到最后一个逗号）。
+     *  - 引号未闭合（属性里带了奇数个引号）时，按最后一个 `",` 之后截取，避免把
+     *    `tvg-name="央视,综合"` 这类引号内逗号误当分隔符。
+     */
+    private fun extractM3uName(line: String): String {
+        var inQuote = false
+        for (c in line) if (c == '"') inQuote = !inQuote
+        if (!inQuote) {
+            return reEpName.find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        }
+        val idx = line.lastIndexOf("\",")
+        if (idx >= 0) return line.substring(idx + 2).trim()
+        return reEpName.find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    }
 
     /** 对齐上游 m3uMeta：EXTINF 里的 tvg-* / ua / catchup 三段。 */
     private fun m3uMeta(line: String): Map<String, String> {
