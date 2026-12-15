@@ -285,7 +285,7 @@ class AppState {
                 // 注意：不立即 close —— /chunk 取流服务活在该 JVM 内，需等播放结束。
             }
         } else {
-            callSpider(site, "playerContent", flag, playId, "", onResult)
+            callSpider(site, "playerContent", flag, playId, "", onResult = onResult)
         }
     }
 

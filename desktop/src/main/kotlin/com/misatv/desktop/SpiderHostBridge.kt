@@ -193,11 +193,11 @@ class SpiderHostBridge private constructor(
      */
     override suspend fun sendUiCommand(
         cmd: String,
-        node: String = "",
-        text: String = "",
-        checked: Boolean? = null,
-        which: Int? = null,
-        dlg: String = "",
+        node: String,
+        text: String,
+        checked: Boolean?,
+        which: Int?,
+        dlg: String,
     ) {
         if (!alive) throw BridgeException("JVM 桥未启动")
         val parts = mutableListOf("\"cmd\":\"${escapeJson(cmd)}\"")

@@ -117,8 +117,8 @@ class PlaybackScanSession private constructor(
 
     /** 回传 UI 命令（与 --hold 的专用命令线程通信，无应答）。 */
     override suspend fun sendUiCommand(
-        cmd: String, node: String = "", text: String = "", checked: Boolean? = null,
-        which: Int? = null, dlg: String = "",
+        cmd: String, node: String, text: String, checked: Boolean?,
+        which: Int?, dlg: String,
     ) {
         if (closed) return
         val parts = mutableListOf("\"cmd\":\"${escapeJson(cmd)}\"")
