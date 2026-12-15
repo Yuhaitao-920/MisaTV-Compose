@@ -295,7 +295,15 @@ object LiveParser {
         return out
     }
 
-    private fun normGroup(s: String): String = s.trim().trim('"')
+    /**
+     * 对齐上游 text_utils.dart::normalizeGroupName：trim + 去引号，
+     * legacy 默认组名 "Ungrouped"（忽略大小写）归一为本地默认组名。
+     * 空值由各调用点的 ifBlank 兜底为 DEFAULT_GROUP。
+     */
+    private fun normGroup(s: String): String {
+        val t = s.trim().trim('"')
+        return if (t.equals("Ungrouped", ignoreCase = true)) DEFAULT_GROUP else t
+    }
 
     /** 频道名正则：最后一个逗号后的显示名（对齐上游 _epName = r'\s*,\s*(.+?)\s*$'）。 */
     private val reEpName = Regex("""\s*,\s*(.+?)\s*${'$'}""")
