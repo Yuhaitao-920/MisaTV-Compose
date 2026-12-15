@@ -12,8 +12,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -102,22 +100,28 @@ class AppState {
     }
 
     /** 解析订阅 JSON：兼容数组、{sites:[]}、{list:[]}、catvod 的 0 个包裹层。 */
+    /** 用 entries 遍历取字段，避开 JsonObject.get 操作符的 API 版本差异。 */
+    private fun field(obj: JsonObject, key: String): String =
+        obj.entries.firstOrNull { it.key == key }?.value?.let { v ->
+            runCatching { v.jsonPrimitive.content }.getOrNull()
+        } ?: ""
+
     private fun parseSubscription(text: String): List<Site> {
         val trimmed = text.substringAfter("{").substringBeforeLast("}")
         var element: JsonElement = json.parseToJsonElement(trimmed)
         // 若有 "sites"/"list"/"sources" 包裹，取其中数组
         if (element is JsonObject) {
             for (key in arrayOf("sites", "list", "sources", "site")) {
-                val arr = element[key]
+                val arr = element.entries.firstOrNull { it.key == key }?.value
                 if (arr is JsonArray) { element = arr; break }
             }
         }
         val arr = element as? JsonArray ?: throw IllegalStateException("订阅不是数组")
         return arr.mapNotNull { el ->
             runCatching {
-                val o = el.jsonObject
-                fun s(k: String) = runCatching { o[k]?.jsonPrimitive?.content }.getOrNull() ?: ""
-                fun i(k: String) = runCatching { o[k]?.jsonPrimitive?.content?.toIntOrNull() }.getOrNull() ?: 0
+                val o = el as? JsonObject ?: return@runCatching null
+                fun s(k: String) = field(o, k)
+                fun i(k: String) = s(k).toIntOrNull() ?: 0
                 Site(
                     key = s("key"), name = s("name"), api = s("api"), ext = s("ext"),
                     type = i("type"), searchable = if (i("searchable") == 0) 0 else 1,
