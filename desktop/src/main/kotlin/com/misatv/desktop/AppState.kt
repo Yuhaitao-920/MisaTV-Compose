@@ -9,10 +9,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -31,6 +27,17 @@ data class Site(
 ) {
     val displayName get() = name.ifBlank { key }
     val isJarSpider get() = spider.isNotBlank() || jar.isNotBlank()
+}
+
+/** 订阅对象包裹层（兼容 {"sites":[...]} / {"list":[...]} 等常见格式）。 */
+@Serializable
+data class SubscriptionWrapper(
+    val sites: List<Site> = emptyList(),
+    val list: List<Site> = emptyList(),
+    val sources: List<Site> = emptyList(),
+    val site: List<Site> = emptyList(),
+) {
+    fun pick(): List<Site> = sites.ifEmpty { list.ifEmpty { sources.ifEmpty { site } } }
 }
 
 /** 引擎状态：决定 UI 显示骨架还是真实内容。 */
@@ -99,36 +106,16 @@ class AppState {
         }
     }
 
-    /** 解析订阅 JSON：兼容数组、{sites:[]}、{list:[]}、catvod 的 0 个包裹层。 */
-    /** 用 entries 遍历取字段，避开 JsonObject.get 操作符的 API 版本差异。 */
-    private fun field(obj: JsonObject, key: String): String =
-        obj.entries.firstOrNull { it.key == key }?.value?.let { v ->
-            runCatching { v.jsonPrimitive.content }.getOrNull()
-        } ?: ""
-
+    /** 解析订阅 JSON：用 @Serializable 直接 decode，兼容纯数组与常见包裹层。 */
     private fun parseSubscription(text: String): List<Site> {
-        val trimmed = text.substringAfter("{").substringBeforeLast("}")
-        var element: JsonElement = json.parseToJsonElement(trimmed)
-        // 若有 "sites"/"list"/"sources" 包裹，取其中数组
-        if (element is JsonObject) {
-            for (key in arrayOf("sites", "list", "sources", "site")) {
-                val arr = element.entries.firstOrNull { it.key == key }?.value
-                if (arr is JsonArray) { element = arr; break }
-            }
-        }
-        val arr = element as? JsonArray ?: throw IllegalStateException("订阅不是数组")
-        return arr.mapNotNull { el ->
-            runCatching {
-                val o = el as? JsonObject ?: return@runCatching null
-                fun s(k: String) = field(o, k)
-                fun i(k: String) = s(k).toIntOrNull() ?: 0
-                Site(
-                    key = s("key"), name = s("name"), api = s("api"), ext = s("ext"),
-                    type = i("type"), searchable = if (i("searchable") == 0) 0 else 1,
-                    jar = s("jar"), spider = s("spider"),
-                )
-            }.getOrNull()
-        }.filter { it.key.isNotBlank() }
+        val raw = text.trim()
+        val parsed = runCatching { json.decodeFromString<List<Site>>(raw).filter { it.key.isNotBlank() } }
+            .getOrNull()
+        if (parsed != null && parsed.isNotEmpty()) return parsed
+        val wrapped = json.decodeFromString<SubscriptionWrapper>(raw).pick()
+            .filter { it.key.isNotBlank() }
+        if (wrapped.isEmpty()) throw IllegalStateException("未解析出站点")
+        return wrapped
     }
 
     /** 启动 JVM 桥：把站点的 jar 拼成 classpath 交给 SpiderHost --serve。 */
