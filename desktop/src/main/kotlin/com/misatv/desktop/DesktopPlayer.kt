@@ -87,14 +87,22 @@ object DesktopPlayer {
     fun buildCommand(player: Player, req: PlayRequest): List<String> {
         // mpv / VLC 都用逗号分隔多个头（形如 "Referer: x,User-Agent: y"）。
         val headerString = req.headers.entries.joinToString(",") { "${it.key}: ${it.value}" }
-        val titleArgs = if (req.title.isNotBlank()) listOf("--title", req.title) else emptyList()
+        // VLC 用 "--title <值>" 两参数形式（其选项解析容忍空格分隔）。
+        val vlcTitleArgs = if (req.title.isNotBlank()) listOf("--title", req.title) else emptyList()
+        // mpv 必须用 "--title=<值>" 单参数形式：标题常含空格与中文标点，用空格分隔的
+        // "--title <值>" 时 ProcessBuilder 会因标题中的空格把它拆开，mpv 读到 --title 后
+        // 紧跟的是下一个 flag，判定 "option requires parameter" 直接 Fatal error 退出
+        // （code=1）→ 命名管道从不建立 → IPC 一直连不上、进度条停 0:00。
+        // mpv 自身的报错也明确提示 "use '--title=value' instead of '--title value'"。
+        // 本仓库其它 mpv 参数（--input-ipc-server= / --http-header-fields= 等）均为等号形式。
+        val mpvTitleArgs = if (req.title.isNotBlank()) listOf("--title=${req.title}") else emptyList()
         return when (player.kind) {
             Player.Kind.VLC -> buildList {
                 add(player.path)
                 add("--no-video-title-show")
                 add("--playlist-autostart")
                 if (headerString.isNotBlank()) add("--http-headers=$headerString")
-                addAll(titleArgs)
+                addAll(vlcTitleArgs)
                 add(req.url)
             }
             Player.Kind.MPV -> buildList {
@@ -122,7 +130,7 @@ object DesktopPlayer {
                     it.key.equals("Referer", true)
                 }?.value
                 if (!ref.isNullOrBlank()) add("--referrer=$ref")
-                addAll(titleArgs)
+                addAll(mpvTitleArgs)
                 add("--force-window=yes")
                 add(req.url)
             }
