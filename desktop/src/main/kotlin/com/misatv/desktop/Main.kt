@@ -157,6 +157,7 @@ private fun HomePage(
     val sites by appState.sites.collectAsState()
     val active by appState.activeSite.collectAsState()
     val status by appState.status.collectAsState()
+    val engine by appState.engine.collectAsState()
 
     var data by remember { mutableStateOf(HomeResult(emptyList(), emptyList())) }
     var selectedCat by remember { mutableStateOf<CategoryItem?>(null) }
@@ -187,10 +188,16 @@ private fun HomePage(
         }
     }
 
-    LaunchedEffect(active?.key) {
+    // 引擎是后台异步启动的（下载/转换 JAR 可能几十秒），必须等它 Ready 再加载，
+    // 否则 callSpider 会直接回「解析引擎未就绪」，而 effect 只依赖 active key 时
+    // 引擎变 Ready 也不会重跑，首页就永远卡在「加载失败」。
+    LaunchedEffect(active?.key, engine) {
         selectedCat = null; page = 1; filters = emptyMap(); error = ""
-        if (active != null) load(null, 1, emptyMap())
-        else data = HomeResult(emptyList(), emptyList())
+        when (engine) {
+            EngineState.Ready -> if (active != null) load(null, 1, emptyMap())
+            EngineState.Failed -> error = "解析引擎启动失败，请查看 data/logs 日志"
+            else -> data = HomeResult(emptyList(), emptyList()) // Idle/Preparing：等引擎就绪
+        }
     }
     LaunchedEffect(Unit) {
         while (true) {
@@ -248,13 +255,21 @@ private fun HomePage(
             ) {
                 Button(onClick = onImportRequest) { Text("导入配置") }
             }
+        } else if (engine == EngineState.Preparing || engine == EngineState.Idle) {
+            // 引擎后台准备中（下载/转换 JAR、解包加固壳），给明确提示而不是假“加载失败”。
+            UpstreamLoadingBanner(active!!.displayName, status.ifBlank { "正在准备解析引擎…" }, onPickSource = { showSourcePicker = true })
+            Spacer(Modifier.height(8.dp))
+            UpstreamSkeletonGrid()
         } else if (loading && data.vods.isEmpty()) {
             UpstreamLoadingBanner(active!!.displayName, status, onPickSource = { showSourcePicker = true })
             Spacer(Modifier.height(8.dp))
             UpstreamSkeletonGrid()
         } else if (error.isNotBlank()) {
             UpstreamEmptyState(title = "加载失败", message = error) {
-                Button(onClick = { load(selectedCat, page, filters) }) { Text("重试") }
+                Button(onClick = {
+                    if (engine == EngineState.Failed) appState.startEngine()
+                    else load(selectedCat, page, filters)
+                }) { Text("重试") }
             }
         } else if (data.vods.isEmpty()) {
             UpstreamEmptyState(
