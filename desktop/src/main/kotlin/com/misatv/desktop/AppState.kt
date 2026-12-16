@@ -156,6 +156,16 @@ class AppState {
     private val _liveSources = MutableStateFlow<List<LiveSource>>(emptyList())
     val liveSources: StateFlow<List<LiveSource>> = _liveSources.asStateFlow()
 
+    // —— 页面导航栈：空=主 Tab 根页面；非空=压入的二/三/四级页面（栈顶即当前显示）——
+    private val _nav = MutableStateFlow<List<NavRoute>>(emptyList())
+    val nav: StateFlow<List<NavRoute>> = _nav.asStateFlow()
+    fun pushRoute(route: NavRoute) { _nav.value = _nav.value + route }
+    fun popRoute() { if (_nav.value.isNotEmpty()) _nav.value = _nav.value.dropLast(1) }
+    fun replaceTop(route: NavRoute) {
+        _nav.value = if (_nav.value.isEmpty()) listOf(route) else _nav.value.dropLast(1) + route
+    }
+    fun popToRoot() { _nav.value = emptyList() }
+
     // 订阅顶层 spider 字段（全局 JAR），prepareJar 时下载并交给引擎。
     @Volatile
     private var globalSpider = ""
@@ -301,6 +311,30 @@ class AppState {
         }
     }
 
+    /** 拉取分类内容（二级页：categoryContent(tid, page, extend)）。 */
+    fun loadCategory(site: Site, categoryId: String, page: String = "1", filters: String = "", onResult: (Result<HomeResult>) -> Unit) {
+        callSpider(site, "categoryContent", categoryId, page, filters) { res ->
+            onResult(res.map { parseDesktopHome(it) })
+        }
+    }
+
+    /** 拉取筛选配置（对齐上游 homeContent 的 filters 字段，供分类页筛选项用）。 */
+    fun loadHomeWithFilters(site: Site, onResult: (Result<HomeResult>) -> Unit) {
+        callSpider(site, "homeContent") { res -> onResult(res.map { parseDesktopHome(it) }) }
+    }
+
+    /**
+     * 拉取影片详情（二级详情页）：detailContent(id)。
+     * 对齐 Android AppViewModel.loadDetail —— 用详情返回的完整 Vod 覆盖列表里的简版条目。
+     */
+    fun loadDetail(site: Site, vod: VodBrief, onResult: (Result<VodBrief>) -> Unit) {
+        callSpider(site, "detailContent", vod.id) { res ->
+            onResult(res.map { raw ->
+                parseDesktopDetail(raw, site.key).firstOrNull() ?: vod
+            })
+        }
+    }
+
     // 当前对话框宿主：常驻桥为主，扫码取链期间切到 PlaybackScanSession。
     @Volatile private var scanSession: PlaybackScanSession? = null
     private val dialogTarget: DialogCommandTarget? get() = scanSession ?: bridge
@@ -373,6 +407,46 @@ class AppState {
             }
         } else {
             callSpider(site, "playerContent", flag, playId, "", onResult = onResult)
+        }
+    }
+
+    /**
+     * 播放器页专用：取链 + 启动带 IPC 的播放器，返回 controller 供 UI 控制进度/暂停/选集。
+     * 取链失败或非 mpv 时返回 null（外部播放器仍可能独立播放）。
+     */
+    fun playWithControl(
+        site: Site, flag: String, playId: String, title: String,
+        onResult: (Result<MpvController?>) -> Unit,
+    ) {
+        val pipe = MpvController.newPipeName()
+        val finish: (Result<String>) -> Unit = { res ->
+            res.onSuccess { raw ->
+                val pr = parseDesktopPlayResult(raw)
+                if (!pr.url.isNullOrBlank()) {
+                    val started = DesktopPlayer.play(
+                        DesktopPlayer.PlayRequest(pr.url!!, pr.headers, title, ipcPipe = pipe)
+                    )
+                    started.onSuccess {
+                        val ctrl = MpvController.attach(pipe)
+                        ctrl.connect()
+                        ctrl.startReader()
+                        onResult(Result.success(ctrl))
+                    }.onFailure { e -> onResult(Result.failure(e)) }
+                } else {
+                    onResult(Result.failure(IllegalStateException("无可播地址: ${raw.take(100)}")))
+                }
+            }.onFailure { e -> onResult(Result.failure(e)) }
+        }
+        if (needsPlaybackScan(flag)) {
+            scope.launch {
+                _status.value = "正在准备扫码取链…"
+                val session = PlaybackScanSession.create(preparedJarList, site.className, site.ext, flag, playId)
+                    .getOrElse { onResult(Result.failure(it)); return@launch }
+                scanSession = session; session.start(); collectDialogEvents(session)
+                finish(session.awaitResult())
+            }
+        } else {
+            callSpider(site, "playerContent", flag, playId, "", onResult = finish)
         }
     }
 
@@ -566,9 +640,37 @@ class AppState {
             DesktopPlayer.PlayRequest(ch.url, headers, title.ifBlank { ch.name })
         ).onFailure { e -> DesktopLog.warn("Live", "直播播放失败: ${e.message}") }
     }
+
+    /** 直播播放页专用：带 IPC 控制的频道播放。 */
+    fun playLiveWithControl(ch: LiveChannel, title: String, onResult: (Result<MpvController?>) -> Unit) {
+        val headers = ch.header.toMutableMap()
+        if (ch.ua.isNotBlank()) headers.putIfAbsent("User-Agent", ch.ua)
+        if (ch.referer.isNotBlank()) headers.putIfAbsent("Referer", ch.referer)
+        val globalUa = _settings.value.liveUaGlobal.trim()
+        if (globalUa.isNotBlank()) headers.putIfAbsent("User-Agent", globalUa)
+        val pipe = MpvController.newPipeName()
+        DesktopPlayer.play(DesktopPlayer.PlayRequest(ch.url, headers, title, ipcPipe = pipe))
+            .onSuccess {
+                val ctrl = MpvController.attach(pipe); ctrl.connect(); ctrl.startReader()
+                onResult(Result.success(ctrl))
+            }
+            .onFailure { onResult(Result.failure(it)) }
+    }
 }
 
-/** 首页/搜索视频条目（对齐 TVBox vod_* 字段）。 */
+/** 剧集条目（对齐 Android data.Episode / 上游 VodPlayUrl）。 */
+@Serializable
+data class Episode(
+    val name: String = "",
+    val url: String = "",
+    val flag: String = "",
+    val headers: Map<String, String> = emptyMap(),
+)
+
+/**
+ * 视频条目（对齐 Android data.Vod / 上游 VodItem）。
+ * 新增字段均带默认值，兼容历史/收藏旧 JSON 反序列化。
+ */
 @Serializable
 data class VodBrief(
     @kotlinx.serialization.SerialName("vod_id") val id: String = "",
@@ -577,11 +679,24 @@ data class VodBrief(
     @kotlinx.serialization.SerialName("vod_remarks") val remarks: String = "",
     @kotlinx.serialization.SerialName("vod_play_from") val playFrom: String = "",
     @kotlinx.serialization.SerialName("vod_play_url") val playUrl: String = "",
+    @kotlinx.serialization.SerialName("vod_type") val type: String = "",
+    @kotlinx.serialization.SerialName("vod_year") val year: String = "",
+    @kotlinx.serialization.SerialName("vod_area") val area: String = "",
+    @kotlinx.serialization.SerialName("vod_actor") val actor: String = "",
+    @kotlinx.serialization.SerialName("vod_director") val director: String = "",
+    @kotlinx.serialization.SerialName("vod_content") val description: String = "",
+    @kotlinx.serialization.SerialName("type_id") val categoryId: String = "",
+    @kotlinx.serialization.SerialName("vod_tag") val vodTag: String = "",
+    val episodes: List<Episode> = emptyList(),
+    val isFolder: Boolean = false,
+    val action: String = "",
 ) {
     /** 首个播放源的 flag 与 playId（vod_play_url 形如 "集1$url1#集2$url2"）。 */
     fun firstPlay(): Pair<String, String> {
+        val ep = episodes.firstOrNull()
+        if (ep != null && ep.url.isNotBlank()) return ep.flag.ifBlank { flags().firstOrNull() ?: "播放" } to ep.url
         val sep = Char(36).toString().repeat(3) // TVBox 三美元分隔符（$），避免字符串模板解析
-        val flags = playFrom.split(sep).filter { it.isNotBlank() }
+        val flags = flags()
         val flag = flags.firstOrNull() ?: return "" to ""
         val blocks = playUrl.split(sep)
         val firstUrlBlock = blocks.firstOrNull().orEmpty()
@@ -589,25 +704,133 @@ data class VodBrief(
         val playId = if ('$' in firstItem) firstItem.substringAfter('$') else firstItem
         return flag to playId
     }
+
+    fun flags(): List<String> =
+        playFrom.split(Char(36).toString().repeat(3)).filter { it.isNotBlank() }
+            .ifEmpty { episodes.map { it.flag }.distinct().filter { it.isNotBlank() } }
+
+    val score get() = remarks.ifBlank { "暂无评分" }
 }
 
-/** 首页解析结果：视频列表 + 分类名。 */
-data class HomeResult(val vods: List<VodBrief>, val categories: List<String>)
+/** 筛选组（对齐上游 filters）。 */
+data class FilterGroup(val name: String, val values: List<String>)
+
+/** 首页解析结果：视频列表 + 分类名 + 筛选项 + 总页数。 */
+data class HomeResult(
+    val vods: List<VodBrief>,
+    val categories: List<String>,
+    val filterGroups: List<FilterGroup> = emptyList(),
+    val pageCount: Int = 1,
+)
 
 /** 解析 homeContent 返回 JSON（{"class":[...],"list":[...]}）。 */
 fun parseDesktopHome(raw: String): HomeResult = runCatching {
     val obj = playJson.parseToJsonElement(raw.trim()) as? kotlinx.serialization.json.JsonObject
         ?: return HomeResult(emptyList(), emptyList())
-    val cats = (obj["class"] as? kotlinx.serialization.json.JsonArray)
-        ?.mapNotNull { c ->
-            (c as? kotlinx.serialization.json.JsonObject)?.get("type_name")
+    // 分类支持数组与对象两种形态（对齐 Android VodParser.parseCategories）
+    val cats = when (val c = obj["class"] ?: obj["classes"]) {
+        is kotlinx.serialization.json.JsonArray -> c.mapNotNull { el ->
+            (el as? kotlinx.serialization.json.JsonObject)?.get("type_name")
                 ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
-        }.orEmpty()
+        }
+        is kotlinx.serialization.json.JsonObject -> c.entries.mapNotNull { (_, v) ->
+            when (v) {
+                is kotlinx.serialization.json.JsonPrimitive -> v.content
+                is kotlinx.serialization.json.JsonObject ->
+                    (v["type_name"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                else -> null
+            }
+        }
+        else -> emptyList()
+    }.filter { it.isNotBlank() }
     val vods = runCatching {
         playJson.decodeFromString<List<VodBrief>>(obj["list"].toString())
     }.getOrDefault(emptyList())
-    HomeResult(vods, cats)
+    // 筛选项（{"filters":{"1":{"key":"类型","type":[["1","动作"],...]}},"class":[...]}}）
+    val filters = (obj["filters"] as? kotlinx.serialization.json.JsonObject)?.entries?.mapNotNull { (_, gv) ->
+        val g = gv as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+        val name = (g["key"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return@mapNotNull null
+        val values = mutableListOf<String>()
+        g.entries.forEach { (k, v) ->
+            if (k == "key") return@forEach
+            (v as? kotlinx.serialization.json.JsonArray)?.forEach { pair ->
+                (pair as? kotlinx.serialization.json.JsonArray)?.getOrNull(1)?.let {
+                    (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.let(values::add)
+                }
+            }
+        }
+        if (values.isNotEmpty()) FilterGroup(name, values) else null
+    }.orEmpty()
+    val pageCount = (obj["pagecount"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+    HomeResult(vods, cats, filters, pageCount)
 }.getOrDefault(HomeResult(emptyList(), emptyList()))
+
+/**
+ * 解析 detailContent 返回 JSON（{"list":[{vod_*,vod_play_from,vod_play_url,vod_play_list}]}）。
+ * 对齐 Android VodParser.parseDetail/parseVod/parseEpisodes。
+ */
+fun parseDesktopDetail(raw: String, siteKey: String = ""): List<VodBrief> = runCatching {
+    val obj = playJson.parseToJsonElement(raw.trim()) as? kotlinx.serialization.json.JsonObject
+        ?: return emptyList()
+    val list = (obj["list"] as? kotlinx.serialization.json.JsonArray)
+        ?: (obj["detail"] as? kotlinx.serialization.json.JsonArray)
+        ?: return emptyList()
+    list.mapNotNull { el ->
+        runCatching {
+            val o = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+            fun s(key: String, alt: String = ""): String =
+                (o[key] ?: o[alt])?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }?.trim().orEmpty()
+            val episodes = parseDesktopEpisodes(o)
+            val tag = s("vod_tag")
+            VodBrief(
+                id = s("vod_id"), name = s("vod_name", "name").ifBlank { "未命名" },
+                pic = s("vod_pic", "pic"), remarks = s("vod_remarks"),
+                playFrom = s("vod_play_from", "play_from"), playUrl = s("vod_play_url", "play_url"),
+                type = s("vod_type"), year = s("vod_year"), area = s("vod_area"),
+                actor = s("vod_actor"), director = s("vod_director"), description = s("vod_content"),
+                categoryId = s("type_id"), vodTag = tag, episodes = episodes,
+                isFolder = tag == "1" || tag.equals("folder", true) || s("vod_class").equals("folder", true),
+                action = s("action"),
+            )
+        }.getOrNull()
+    }
+}.getOrDefault(emptyList())
+
+/** 解析剧集：优先结构化 vod_play_list，其次 vod_play_url（$$$ 分线路、# 分集、单 $ 分集名与地址）。 */
+private fun parseDesktopEpisodes(o: kotlinx.serialization.json.JsonObject): List<Episode> {
+    val d = Char(36)
+    val fromList = (o["vod_play_list"] as? kotlinx.serialization.json.JsonArray)?.flatMap { group ->
+        val g = group as? kotlinx.serialization.json.JsonObject ?: return@flatMap emptyList()
+        val flag = ((g["flag"] ?: g["name"]) as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "播放"
+        val urls = g["urls"] as? kotlinx.serialization.json.JsonArray ?: return@flatMap emptyList()
+        urls.mapNotNull { u ->
+            val ue = u as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+            fun us(k: String) = (ue[k] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+            Episode(us("name").ifBlank { "播放" }, us("url"), flag)
+        }
+    }.orEmpty()
+    if (fromList.isNotEmpty()) return fromList
+
+    val from = ((o["vod_play_from"] ?: o["play_from"]) as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+    val raw = ((o["vod_play_url"] ?: o["play_url"]) as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+    if (raw.isBlank()) return emptyList()
+    val sep = "$d$d$d"
+    val flags = from.split(sep)
+    val blocks = raw.split(sep)
+    val result = mutableListOf<Episode>()
+    for (i in blocks.indices) {
+        val flag = flags.getOrNull(i)?.trim()?.takeIf { it.isNotBlank() } ?: "播放"
+        for (seg in blocks[i].split('#')) {
+            if (seg.isBlank()) continue
+            val idx = seg.indexOf(d)
+            val name = (if (idx >= 0) seg.substring(0, idx) else seg).trim()
+            val url = (if (idx >= 0) seg.substring(idx + 1) else "").trim()
+            if (name.isEmpty() && url.isEmpty()) continue
+            result += Episode(if (name.isEmpty()) "第${result.size + 1}集" else name, url, flag)
+        }
+    }
+    return result
+}
 
 /** 桌面版取链结果（从 playerContent 的 JSON 解析，对齐 Android PlayResult）。 */
 data class DesktopPlayResult(

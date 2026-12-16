@@ -167,10 +167,7 @@ private fun SearchHitCard(appState: AppState, hit: AppState.SearchHit) {
         modifier = Modifier.clip(RoundedCornerShape(10.dp))
             .background(AppColors.Card)
             .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(10.dp))
-            .clickable {
-                val (flag, id) = hit.vod.firstPlay()
-                if (flag.isNotBlank() && id.isNotBlank()) appState.play(hit.site, flag, id, hit.vod.name, hit.vod)
-            }
+            .clickable { appState.pushRoute(NavRoute.Detail(hit.site, hit.vod)) }
             .padding(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -430,7 +427,104 @@ fun SettingsPage(appState: AppState, onImportRequest: () -> Unit) {
             }
             item {
                 FeatureCard(title = "查看运行日志", subtitle = "data/logs/ 目录下按天记录") {
-                    openLogsFolder()
+                    appState.pushRoute(NavRoute.Tool(ToolKind.Logs))
+                }
+            }
+
+            // —— 二级/三级页面入口（对齐上游 SettingsPage 的分组入口）——
+            item { SectionTitle("追片与内容") }
+            item {
+                FeatureCard(title = "观看历史", subtitle = "查看并管理播放记录") {
+                    appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.History))
+                }
+            }
+            item {
+                FeatureCard(title = "我的收藏", subtitle = "已收藏的影片") {
+                    appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.Favorites))
+                }
+            }
+            item {
+                FeatureCard(title = "站点管理", subtitle = "查看已导入站点与解析引擎") {
+                    appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.SiteManage))
+                }
+            }
+            item {
+                FeatureCard(title = "内容过滤", subtitle = "按关键词屏蔽片名") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.ContentFilter))
+                }
+            }
+            item {
+                FeatureCard(title = "订阅管理", subtitle = "查看订阅站点列表") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.Subscription))
+                }
+            }
+
+            item { SectionTitle("播放与直播") }
+            item {
+                FeatureCard(title = "播放设置", subtitle = "播放器路径、直播 UA") {
+                    appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.PlayerSettings))
+                }
+            }
+            item {
+                FeatureCard(title = "直播 UA 规则", subtitle = "为直播源统一设置 UA") {
+                    appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.LiveUa))
+                }
+            }
+            item {
+                FeatureCard(title = "EPG 节目单", subtitle = "直播频道节目信息") {
+                    appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.Epg))
+                }
+            }
+            item {
+                FeatureCard(title = "跳过片头片尾", subtitle = "播放偏好设置") {
+                    appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.SkipSegments))
+                }
+            }
+
+            item { SectionTitle("工具与高级") }
+            item {
+                FeatureCard(title = "本地媒体库", subtitle = "扫描并播放本机视频") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.MediaLibrary))
+                }
+            }
+            item {
+                FeatureCard(title = "下载任务", subtitle = "本地视频文件") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.Downloads))
+                }
+            }
+            item {
+                FeatureCard(title = "WebDAV 浏览", subtitle = "连接网盘/WebDAV 服务") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.DavBrowse))
+                }
+            }
+            item {
+                FeatureCard(title = "网盘登录", subtitle = "夸克/UC/百度扫码授权") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.DriveLogin))
+                }
+            }
+            item {
+                FeatureCard(title = "同步 / 一起看", subtitle = "多端同步与房间") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.Sync))
+                }
+            }
+            item {
+                FeatureCard(title = "分享推送", subtitle = "磁力/直链推送播放") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.SharePush))
+                }
+            }
+            item {
+                FeatureCard(title = "蜘蛛调试", subtitle = "引擎状态与 JAR 缓存") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.SpiderDebug))
+                }
+            }
+            item {
+                FeatureCard(title = "配置管理", subtitle = "数据目录与文件路径") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.Profiles))
+                }
+            }
+            item {
+                FeatureCard(title = "关于", subtitle = "版本与免责声明") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.About))
                 }
             }
         }

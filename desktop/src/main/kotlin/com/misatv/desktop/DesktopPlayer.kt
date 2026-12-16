@@ -16,6 +16,7 @@ object DesktopPlayer {
         val url: String,
         val headers: Map<String, String> = emptyMap(),
         val title: String = "",
+        val ipcPipe: String = "",
     )
 
     /** 探测到的播放器。 */
@@ -98,6 +99,9 @@ object DesktopPlayer {
             }
             Player.Kind.MPV -> buildList {
                 add(player.path)
+                if (req.ipcPipe.isNotBlank()) {
+                    add("--input-ipc-server=\\\\\\.\\pipe\\${req.ipcPipe}")
+                }
                 if (headerString.isNotBlank()) {
                     add("--http-header-fields=$headerString")
                 }

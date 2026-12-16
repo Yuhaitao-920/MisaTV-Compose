@@ -1,0 +1,220 @@
+package com.misatv.desktop
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+
+/**
+ * 播放器页：对齐上游 player_page.dart 的控制层。
+ * 视频由本机 mpv 窗口渲染，本页提供画面占位 + 完整控制（进度/暂停/跳转/音量/倍速/选集/线路）。
+ * mpv IPC 不可用时控制按钮降级为提示，不影响播放器独立播放。
+ */
+@Composable
+fun PlayerPage(appState: AppState, route: NavRoute.Player) {
+    val vod = route.vod
+    val flags = remember(vod) { vod.flags().ifEmpty { listOf(route.flag) } }
+    var selectedFlag by remember { mutableStateOf(route.flag.ifBlank { flags.firstOrNull() ?: "播放" }) }
+    var epIndex by remember { mutableIntStateOf(route.episodeIndex) }
+    val episodes = remember(vod, selectedFlag) {
+        val f = vod.episodes.filter { it.flag == selectedFlag }
+        if (f.isNotEmpty()) f else vod.episodes
+    }
+    var controller by remember { mutableStateOf<MpvController?>(null) }
+    var status by remember { mutableStateOf("正在取链…") }
+    var isPaused by remember { mutableStateOf(false) }
+    var position by remember { mutableFloatStateOf(0f) }
+    var duration by remember { mutableFloatStateOf(0f) }
+    var speed by remember { mutableFloatStateOf(1f) }
+    var volume by remember { mutableFloatStateOf(100f) }
+
+    // 当前集的地址：优先剧集 url，否则用 route.playId
+    fun currentPlayId(): String = episodes.getOrNull(epIndex)?.url?.ifBlank { null } ?: route.playId
+
+    fun startPlay() {
+        status = "正在取链…"
+        appState.playWithControl(route.site, selectedFlag, currentPlayId(), "${vod.name} · ${episodes.getOrNull(epIndex)?.name.orEmpty()}") { res ->
+            res.onSuccess { ctrl ->
+                if (ctrl != null) { controller = ctrl; status = "播放中（本机 mpv）" }
+                else status = "已交给本机播放器"
+            }.onFailure { e -> status = "取链失败: ${e.message?.take(40)}" }
+        }
+    }
+
+    LaunchedEffect(Unit) { startPlay() }
+
+    // 进度轮询
+    LaunchedEffect(controller) {
+        val c = controller ?: return@LaunchedEffect
+        while (true) {
+            val d = c.duration(); val p = c.timePos()
+            if (d > 0) { duration = d.toFloat(); position = p.toFloat().coerceIn(0f, d.toFloat()) }
+            isPaused = c.paused()
+            delay(500)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            controller?.send("quit")
+            appState.closeScanSession()
+        }
+    }
+
+    SubPageScaffold(
+        title = vod.name,
+        onBack = { appState.popRoute() },
+    ) {
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            item {
+                // 画面区：海报作为占位（真实画面在本机 mpv 窗口）
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(240.dp).background(androidx.compose.ui.graphics.Color.Black),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    NetImage(vod.pic, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    Box(modifier = Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f)))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        IconButton(onClick = {
+                            controller?.togglePause()
+                                ?: startPlay()
+                        }) {
+                            Icon(
+                                if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                                "播放/暂停", tint = AppColors.Primary, modifier = Modifier.size(48.dp),
+                            )
+                        }
+                        Text(status, color = AppColors.TextMuted, fontSize = 12.sp)
+                        Text("画面在本机 mpv 窗口播放 · 此处可控制", color = AppColors.TextMuted, fontSize = 11.sp)
+                    }
+                }
+            }
+
+            item {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Text("${vod.name} ${episodes.getOrNull(epIndex)?.name.orElseBlank()}",
+                        color = AppColors.Text, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(10.dp))
+                    // 进度条
+                    Slider(
+                        value = position, valueRange = 0f..(duration.coerceAtLeast(1f)),
+                        onValueChange = { position = it },
+                        onValueChangeFinished = { controller?.seek(position.toDouble()) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Text(fmt(position), color = AppColors.TextMuted, fontSize = 11.sp)
+                        Spacer(Modifier.weight(1f))
+                        Text(fmt(duration), color = AppColors.TextMuted, fontSize = 11.sp)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    // 控制按钮行
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { controller?.togglePause() ?: startPlay() }) {
+                            Icon(if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, "播放", tint = AppColors.Primary)
+                        }
+                        Text("音量", color = AppColors.TextMuted, fontSize = 12.sp)
+                        Slider(value = volume, valueRange = 0f..100f,
+                            onValueChange = { volume = it; controller?.setVolume(volume.toInt()) },
+                            modifier = Modifier.width(120.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Button(onClick = {
+                            speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; else -> 1f }
+                            controller?.send("set_property", "speed", speed.toDouble())
+                        }) { Text("${speed}x") }
+                        Spacer(Modifier.weight(1f))
+                        Button(onClick = { startPlay() }) { Text("重播") }
+                    }
+                }
+            }
+
+            // 线路
+            item {
+                SectionTitle("线路")
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                    flags.forEach { f ->
+                        val active = f == selectedFlag
+                        Box(modifier = Modifier.clip(RoundedCornerShape(16.dp))
+                            .background(if (active) AppColors.Primary else AppColors.Card)
+                            .clickable { selectedFlag = f; epIndex = 0 }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)) {
+                            Text(f, color = if (active) AppColors.OnPrimary else AppColors.Text, fontSize = 12.sp)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                    }
+                }
+            }
+
+            // 选集
+            item { SectionTitle("选集（${episodes.size}）") }
+            if (episodes.isNotEmpty()) {
+                items(episodes.chunked(5).size) { rowIdx ->
+                    val row = episodes.chunked(5)[rowIdx]
+                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                        row.forEach { ep ->
+                            val i = episodes.indexOf(ep)
+                            val active = i == epIndex
+                            Box(modifier = Modifier.weight(1f).height(38.dp).padding(2.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) AppColors.Primary else AppColors.Card)
+                                .border(0.5.dp, AppColors.GlassBorder, RoundedCornerShape(8.dp))
+                                .clickable { epIndex = i; startPlay() },
+                                contentAlignment = Alignment.Center) {
+                                Text(ep.name, color = if (active) AppColors.OnPrimary else AppColors.Text,
+                                    fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                            }
+                        }
+                        repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(20.dp)) }
+        }
+    }
+}
+
+private fun String.orElseBlank(): String = if (this.isBlank()) "" else "· $this"
+private fun fmt(seconds: Float): String {
+    val s = seconds.toInt(); return "${s / 60}:${(s % 60).toString().padStart(2, '0')}"
+}

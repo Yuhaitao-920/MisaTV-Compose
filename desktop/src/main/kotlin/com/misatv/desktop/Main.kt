@@ -89,6 +89,7 @@ fun main() = application {
 private fun AppShell(appState: AppState) {
     var selected by remember { mutableStateOf(Tab.Home) }
     var showImport by remember { mutableStateOf(false) }
+    val navStack by appState.nav.collectAsState()
 
     Box(modifier = Modifier.fillMaxSize().background(AppColors.appBackground)) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -110,8 +111,23 @@ private fun AppShell(appState: AppState) {
                 onImport = { text -> appState.importSubscription(text); showImport = false },
             )
         }
+        // 二/三/四级页面：压栈覆盖在主 Tab 之上，栈顶即当前显示。
+        navStack.lastOrNull()?.let { route -> RoutePage(appState, route) }
         // 蜘蛛原生对话框（扫码登录/配置中心）：事件到来自行弹窗。
         SpiderDialogHost(appState)
+    }
+}
+
+/** 根据路由渲染对应页面（二/三/四级）。 */
+@Composable
+private fun RoutePage(appState: AppState, route: NavRoute) {
+    when (route) {
+        is NavRoute.Detail -> DetailPage(appState, route)
+        is NavRoute.Category -> CategoryPage(appState, route)
+        is NavRoute.Player -> PlayerPage(appState, route)
+        is NavRoute.LivePlayer -> LivePlayerPage(appState, route)
+        is NavRoute.Tool -> ToolPage(appState, route)
+        is NavRoute.SettingsSub -> SettingsSubPage(appState, route)
     }
 }
 
@@ -236,14 +252,18 @@ private fun SiteCard(site: Site, onClick: () -> Unit) {
 private fun SiteContentWindow(site: Site, appState: AppState, onClose: () -> Unit) {
     var loading by remember { mutableStateOf(true) }
     var vods by remember { mutableStateOf<List<VodBrief>>(emptyList()) }
+    var categories by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var error by remember { mutableStateOf("") }
     var searchText by remember { mutableStateOf("") }
 
     fun refresh() {
         loading = true; error = ""
         appState.loadHome(site) { res ->
-            res.onSuccess { vods = it.vods; loading = false }
-                .onFailure { error = it.message?.take(120) ?: "加载失败"; loading = false }
+            res.onSuccess { r ->
+                vods = r.vods
+                categories = r.categories.map { it to it }
+                loading = false
+            }.onFailure { error = it.message?.take(120) ?: "加载失败"; loading = false }
         }
     }
     LaunchedEffect(Unit) { refresh() }
@@ -259,7 +279,22 @@ private fun SiteContentWindow(site: Site, appState: AppState, onClose: () -> Uni
                 Spacer(Modifier.weight(1f))
                 Button(onClick = { refresh() }) { Text("刷新") }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
+            // 分类条：进入二级分类浏览页
+            if (categories.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(categories) { (cid, cname) ->
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(14.dp))
+                                .background(AppColors.Glass)
+                                .border(0.5.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp))
+                                .clickable { appState.pushRoute(NavRoute.Category(site, cname, cid)) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) { Text(cname, color = AppColors.Text, fontSize = 12.sp) }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = searchText, onValueChange = { searchText = it },
@@ -293,12 +328,7 @@ private fun SiteContentWindow(site: Site, appState: AppState, onClose: () -> Uni
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(AppColors.Card)
                                 .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(10.dp))
-                                .clickable {
-                                    val (flag, playId) = vod.firstPlay()
-                                    if (flag.isNotBlank() && playId.isNotBlank()) {
-                                        appState.play(site, flag, playId, vod.name)
-                                    }
-                                }
+                                .clickable { appState.pushRoute(NavRoute.Detail(site, vod)) }
                                 .padding(10.dp),
                         ) {
                             Text(vod.name.ifBlank { "未命名" }, color = AppColors.Text, fontSize = 13.sp, maxLines = 2)
