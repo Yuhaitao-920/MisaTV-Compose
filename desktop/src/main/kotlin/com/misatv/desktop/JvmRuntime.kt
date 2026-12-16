@@ -80,13 +80,20 @@ object JvmRuntime {
 
     /**
      * 定位 java 可执行文件。优先级：
-     * 1) 程序自带 runtime/bin/java.exe（Compose jlink 出来的运行时——但它可能没含 compiler 模块）
-     * 2) 系统 PATH 里的 java（仅当版本 >= 17）
+     * 1) 程序自带 jre/bin/java.exe（CI 下载的完整 Temurin JRE 17，含 java.exe 与全部模块，
+     *    供 SpiderHost 独立 JVM 进程使用；Compose 自带的 runtime 是 jlink 精简版，只有 java.dll
+     *    没有 java.exe 启动器，不能直接拿来起子进程）
+     * 2) 程序自带 runtime/bin/java.exe（某些打包形态下 jlink 会带 launcher）
      * 3) JAVA_HOME/bin/java
+     * 4) 系统 PATH 里的 java（仅当版本 >= 17）
      */
     fun findJava(): Result<String> = runCatching {
         val candidates = mutableListOf<String>()
-        val bundled = File(System.getProperty("user.dir"), "runtime/bin/java.exe")
+        val base = System.getProperty("user.dir")
+        // 完整 JRE（CI 打包进便携包 app/jre/），这是 SpiderHost 的首选运行时。
+        val fullJre = File(base, "jre/bin/java.exe")
+        if (fullJre.exists()) candidates += fullJre.absolutePath
+        val bundled = File(base, "runtime/bin/java.exe")
         if (bundled.exists()) candidates += bundled.absolutePath
         System.getenv("JAVA_HOME")?.let { candidates += File(it, "bin/java.exe").absolutePath }
         candidates += "java"

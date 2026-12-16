@@ -99,23 +99,26 @@ private fun AppShell(appState: AppState) {
 
     Box(modifier = Modifier.fillMaxSize().background(AppColors.appBackground)) {
         Column(modifier = Modifier.fillMaxSize()) {
-            when (selected) {
-                Tab.Home -> HomePage(
-                    appState = appState,
-                    onImportRequest = { showImport = true },
-                    onSearchRequest = { q -> searchRequest = q; selected = Tab.Search },
-                )
-                Tab.Search -> SearchPage(
-                    appState = appState,
-                    initialQuery = searchRequest,
-                    onQueryConsumed = { searchRequest = null },
-                )
-                Tab.Live -> LivePage(appState)
-                Tab.Library -> LibraryPage(appState)
-                Tab.Features -> FeaturesPage(appState)
-                Tab.Settings -> SettingsPage(appState, onImportRequest = { showImport = true })
+            // 页面内容必须放在 weight(1f) 容器里：各 Tab 页内部用 fillMaxSize()，
+            // 若直接平铺会把整列高度吃满，导致底部导航栏被挤出屏幕。
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when (selected) {
+                    Tab.Home -> HomePage(
+                        appState = appState,
+                        onImportRequest = { showImport = true },
+                        onSearchRequest = { q -> searchRequest = q; selected = Tab.Search },
+                    )
+                    Tab.Search -> SearchPage(
+                        appState = appState,
+                        initialQuery = searchRequest,
+                        onQueryConsumed = { searchRequest = null },
+                    )
+                    Tab.Live -> LivePage(appState)
+                    Tab.Library -> LibraryPage(appState)
+                    Tab.Features -> FeaturesPage(appState)
+                    Tab.Settings -> SettingsPage(appState, onImportRequest = { showImport = true })
+                }
             }
-            Spacer(modifier = Modifier.weight(1f))
             BottomBar(selected = selected, onSelect = { selected = it })
         }
         // 订阅导入对话框（首页与设置页共用）。
