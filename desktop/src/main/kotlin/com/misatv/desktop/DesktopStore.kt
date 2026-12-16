@@ -60,6 +60,7 @@ object DesktopStore {
     private fun favFile() = File(DesktopPaths.root(), "favorites.json")
     private fun searchFile() = File(DesktopPaths.root(), "search_history.json")
     private fun settingsFile() = File(DesktopPaths.root(), "settings.json")
+    private fun activeSiteFile() = File(DesktopPaths.root(), "active_site.txt")
 
     private inline fun <reified T> read(file: File, fallback: T): T = runCatching {
         if (!file.exists()) return fallback
@@ -84,6 +85,16 @@ object DesktopStore {
 
     fun loadSettings(): DesktopSettings = read(settingsFile(), DesktopSettings())
     fun saveSettings(s: DesktopSettings) = write(settingsFile(), s)
+
+    /** 主页固定站点：保存/读取选中的站点 key，重启后仍固定在同一站点。 */
+    fun loadActiveSiteKey(): String = runCatching {
+        if (activeSiteFile().exists()) activeSiteFile().readText().trim() else ""
+    }.getOrDefault("")
+
+    fun saveActiveSiteKey(key: String) {
+        runCatching { activeSiteFile().writeText(key) }
+            .onFailure { DesktopLog.warn("DesktopStore", "保存固定站点失败: ${it.message}") }
+    }
 
     /** 同步/备份：把关键 JSON 文件打成一个包，便于导出到 WebDAV 或另一台电脑。 */
     fun exportBundle(target: File) {

@@ -153,6 +153,8 @@ private fun AppShell(appState: AppState) {
         navStack.lastOrNull()?.let { route -> RoutePage(appState, route) }
         // 蜘蛛原生对话框（扫码登录/配置中心）：事件到来自行弹窗。
         SpiderDialogHost(appState)
+        // 应用内夸克扫码登录（播放鉴权失败时自动弹出 / 功能页入口）。
+        QrLoginDialog(appState)
     }
 }
 

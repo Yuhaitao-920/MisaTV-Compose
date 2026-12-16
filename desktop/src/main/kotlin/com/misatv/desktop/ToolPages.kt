@@ -250,6 +250,8 @@ private fun DriveLoginPage(appState: AppState, back: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(16.dp))
+            Button(onClick = { appState.startQrLogin() }) { Text("夸克网盘扫码登录（推荐）") }
+            Spacer(Modifier.height(8.dp))
             Button(onClick = {
                 DriveLogin.sync(accounts, "")
                 DesktopLog.log("DriveLogin", "手动重新同步全部凭据")

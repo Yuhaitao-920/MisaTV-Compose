@@ -139,11 +139,19 @@ class AppState {
     // 当前站点：对齐上游 AppScope.activeSite，首页直接浏览它的内容，而不是先点开站点弹窗。
     private val _activeSite = MutableStateFlow<Site?>(null)
     val activeSite: StateFlow<Site?> = _activeSite.asStateFlow()
-    fun selectSite(site: Site?) { _activeSite.value = site }
+    fun selectSite(site: Site?) {
+        _activeSite.value = site
+        // 主页固定站点：记住用户选择，重启后恢复。
+        DesktopStore.saveActiveSiteKey(site?.key.orEmpty())
+    }
     private fun ensureActiveSite(list: List<Site>) {
         if (list.isEmpty()) { _activeSite.value = null; return }
-        if (_activeSite.value == null || list.none { it.key == _activeSite.value?.key }) {
-            _activeSite.value = list.first()
+        val fixedKey = DesktopStore.loadActiveSiteKey()
+        val fixed = if (fixedKey.isNotBlank()) list.firstOrNull { it.key == fixedKey } else null
+        when {
+            fixed != null -> _activeSite.value = fixed              // 固定站点仍存在 → 保持固定
+            _activeSite.value == null || list.none { it.key == _activeSite.value?.key } ->
+                _activeSite.value = list.first()                 // 固定站点失效 → 回落第一个
         }
     }
 
@@ -172,6 +180,13 @@ class AppState {
     // —— 网盘登录凭据（对齐上游 drive 配置中心 + spider_env 文件通道）——
     private val _driveAccounts = MutableStateFlow<List<DriveAccount>>(DriveLogin.load())
     val driveAccounts: StateFlow<List<DriveAccount>> = _driveAccounts.asStateFlow()
+
+    // —— 应用内夸克扫码登录会话（播放鉴权失败时自动弹出）——
+    private val _qrLogin = MutableStateFlow<QrLoginUiState?>(null)
+    val qrLogin: StateFlow<QrLoginUiState?> = _qrLogin.asStateFlow()
+    @Volatile private var qrSession: QuarkQrLogin.Session? = null
+    /** 扫码成功后要重播的上下文（播放鉴权失败时暂存）。 */
+    @Volatile private var pendingReplay: (() -> Unit)? = null
 
     // —— 直播线路（订阅 lives 字段）——
     private val _liveSources = MutableStateFlow<List<LiveSource>>(emptyList())
@@ -258,6 +273,91 @@ class AppState {
 
     fun driveCookie(provider: String): String =
         _driveAccounts.value.firstOrNull { it.provider.equals(provider, true) }?.cookie.orEmpty()
+
+    // ==================== 应用内扫码登录（夸克）====================
+
+    /** 手动打开扫码登录（功能页入口）。 */
+    fun startQrLogin(onLoggedIn: (() -> Unit)? = null) {
+        pendingReplay = onLoggedIn
+        _qrLogin.value = QrLoginUiState()
+        scope.launch {
+            when (val r = QuarkQrLogin.start()) {
+                is QuarkQrLogin.StartResult.Ok -> {
+                    qrSession = r.session
+                    currentQrPng = r.png
+                    _qrLogin.value = QrLoginUiState(message = "请用夸克 App 扫码登录", qrPng = r.png)
+                    pollQrLoop(r.session)
+                }
+                is QuarkQrLogin.StartResult.Fail -> {
+                    _qrLogin.value = QrLoginUiState(message = r.message, expired = true)
+                }
+            }
+        }
+    }
+
+    private suspend fun pollQrLoop(session: QuarkQrLogin.Session) {
+        var ticks = 0
+        val maxTicks = 150 // 2s * 150 = 5 分钟
+        while (ticks++ < maxTicks && qrSession === session) {
+            kotlinx.coroutines.delay(2000)
+            when (val r = QuarkQrLogin.poll(session)) {
+                is QuarkQrLogin.Result.Progress -> {
+                    _qrLogin.value = QrLoginUiState(message = r.message, qrPng = currentQrPng)
+                }
+                is QuarkQrLogin.Result.LoggedIn -> {
+                    saveDriveCookie("quark", r.cookie)
+                    _qrLogin.value = QrLoginUiState(message = "登录成功，正在加载…", loggedIn = true)
+                    kotlinx.coroutines.delay(600)
+                    closeQrLogin(launchReplay = true)
+                    return
+                }
+                is QuarkQrLogin.Result.Expired -> {
+                    _qrLogin.value = QrLoginUiState(message = r.message, expired = true)
+                    return
+                }
+                is QuarkQrLogin.Result.Failed -> {
+                    _qrLogin.value = QrLoginUiState(message = r.message, expired = true)
+                    return
+                }
+            }
+        }
+    }
+
+    /** 缓存当前二维码 PNG，轮询刷新文案时保留图片。 */
+    @Volatile private var currentQrPng: ByteArray? = null
+
+    /** 二维码过期后刷新。 */
+    fun refreshQrLogin() {
+        val replay = pendingReplay
+        startQrLogin(replay)
+    }
+
+    fun closeQrLogin(launchReplay: Boolean = false) {
+        qrSession?.close()
+        qrSession = null
+        currentQrPng = null
+        _qrLogin.value = null
+        val replay = pendingReplay
+        pendingReplay = null
+        if (launchReplay) replay?.invoke()
+    }
+
+    /** 取链结果是否为网盘鉴权失败（需要登录）。 */
+    private fun isAuthRequired(raw: String): Boolean {
+        val lower = raw.lowercase()
+        return (lower.contains("auth") || lower.contains("cookie") || lower.contains("配置中心") ||
+            lower.contains("登录")) && (lower.contains("quark") || lower.contains("夸克") ||
+            lower.contains("uc") || lower.contains("baidu") || lower.contains("百度") ||
+            lower.contains("115") || lower.contains("bili") || lower.contains("cookie"))
+    }
+
+    /** 检测到鉴权失败时弹出扫码框，登录成功后重播。返回 true 表示已拦截。 */
+    fun maybePromptLoginOnAuthFailure(raw: String, replay: (() -> Unit)?): Boolean {
+        if (!isAuthRequired(raw)) return false
+        DesktopLog.log("DriveLogin", "检测到网盘鉴权失败，弹出扫码登录：$raw".take(160))
+        startQrLogin(replay)
+        return true
+    }
 
     // 老板键：由 AppShell 的全局按键处理切换，隐藏后主界面显示空白。
     private val _bossHidden = MutableStateFlow(false)
@@ -471,6 +571,11 @@ class AppState {
                     ).onFailure { e -> DesktopLog.warn("AppState", "播放失败: ${e.message}") }
                 } else {
                     DesktopLog.warn("AppState", "取链结果无可播地址: ${raw.take(120)}")
+                    // 网盘鉴权失败 → 自动弹扫码登录，成功后重播当前剧集。
+                    val replay = { play(site, flag, playId, title, vod) }
+                    if (!maybePromptLoginOnAuthFailure(raw, replay)) {
+                        DesktopLog.warn("AppState", "取链失败（非鉴权）: ${raw.take(120)}")
+                    }
                 }
             }.onFailure { e -> DesktopLog.warn("AppState", "取链失败: ${e.message}") }
         }
@@ -519,7 +624,11 @@ class AppState {
                         onResult(Result.success(ctrl))
                     }.onFailure { e -> onResult(Result.failure(e)) }
                 } else {
-                    onResult(Result.failure(IllegalStateException("无可播地址: ${raw.take(100)}")))
+                    // 网盘鉴权失败 → 弹扫码登录，成功后重播（复用同一 onResult）。
+                    val replay = { playWithControl(site, flag, playId, title, onResult) }
+                    if (!maybePromptLoginOnAuthFailure(raw, replay)) {
+                        onResult(Result.failure(IllegalStateException("无可播地址: ${raw.take(100)}")))
+                    }
                 }
             }.onFailure { e -> onResult(Result.failure(e)) }
         }

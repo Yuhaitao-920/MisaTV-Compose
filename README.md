@@ -182,6 +182,16 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
     - **避坑**：①`org.json` 只在 JVM 桥的资源 jar 里、不在 Kotlin 编译依赖，Kotlin 侧一律用 kotlinx-serialization + 手写 JSON escape；②Compose `KeyEvent.type/key` 是桌面扩展属性，需显式 import `type`/`key`；③离线 Gradle 缓存只有 9.3.1 且用 JDK21 会与 `compileJava` 的 17 目标冲突，本地编译需指定 JDK17。
     - 交付：`MisaTV-Desktop-便携版-v14.zip` 271,212,751 bytes，MD5 `bd61d385de3c899b0bbe9fcd360433ce`，SHA256 `aabb6cd8abc83887446646833f058b855c5a599546172e27b6364c091ab3882e`，525 条目，zip 完整；commit `30dc32b5` / run `49750164046` success。主 jar 内 `DriveLogin.class`(41,336 B，含 `NewWexFnw_preferences`/`.quarkcookie`/`Cloud-drive`)、`DownloadService`/`DavService`/`TvBusService`/`PartyService`/`EpgService`、`ExtraFeaturesKt` 系列页面类与 `jvm/mpv/mpv.exe`(123,703,808 B) 均已核验。下载时分片[4]初次 SHORT、SAS 链接过期，刷新链接补齐后完整性通过。
     - 真机验证口径：网盘登录页保存夸克 Cookie 后播放网盘线路不再提示「还没有配置 Cookie」；功能页 16 项与设置子页均可进入并有真实行为。
+  - **里程碑15（2026-12-16，用户贴 v14 截图+日志「[quark](auth) 还没有配置夸克 Cookie」+ 要求「详情点播放弹窗扫码登录网盘，主页固定站点」）**：
+    - 日志铁证：`ping ok=true`、原生解包「运行时 dex 载荷补丁就绪」、引擎 Ready 全部正常——不是桥接/解包问题。第 1 行 `[DriveLogin] 凭据已同步（空）` 证明 v14 从头到尾没有任何 Cookie 被保存；手动粘贴 Cookie 对普通用户不可用，取链因此回 `[quark](auth)`。
+    - 真正缺口：上游靠**应用内 WebView 扫码 + 播放鉴权失败自动弹登录框**（`promptDriveLogin`/`showDriveLoginDialog`），桌面版 v14 只有手动粘贴。本次把这条真正可用的路径补上：
+      - 新增 `QuarkQrLogin.kt`：移植 AList `drivers/quark_uc/qr_login.go` 的 CAS 流程（实测端点有效：`getTokenForQrcodeLogin` 返回 `status=2000000`+token）——打开 pan.quark.cn 取 ctoken → 申请二维码 token → zxing 渲染二维码 → 轮询 `getServiceTicketByQrcodeToken`（50004001 等待/50004002 过期/2000000 出票）→ `/account/info?st=&lw=scan` 换 `__pus/__puus/…` Cookie → 缺 `__puus` 时调 /config 补发。产物交 `DriveLogin.save` 同步到蜘蛛全部通道。
+      - `AppState`：`startQrLogin/pollQrLoop/refreshQrLogin/closeQrLogin`；`maybePromptLoginOnAuthFailure` 在 `play()` 与 `playWithControl()` 的取链失败回调里检测 auth/Cookie/配置中心关键词，自动弹扫码框，登录后重播当前剧集。新增 `QrLoginDialog`（SpiderDialogWindow.kt）渲染二维码并轮询。
+      - 功能页新增「夸克网盘扫码登录（推荐）」入口。
+      - **主页固定站点**：`selectSite` 把站点 key 写入 `data/active_site.txt`，`ensureActiveSite` 启动时优先恢复固定站点（失效才回落第一个），重启后主页不再重置。
+      - 新增依赖 `com.google.zxing:core:3.5.3`（纯 Java，无本地库）。
+      - 避坑：桌面 Kotlin 无 `org.json`，CAS JSON 一律用 kotlinx-serialization `JsonElement` 解析；OkHttp `dispatcher()`/`executorService()` 与 `HttpUrl.get` 已废弃，用属性形式与 `toHttpUrl()`。
+    - 交付：`MisaTV-Desktop-便携版-v15.zip`（run 号/MD5 构建后补）。真机验证口径：详情页点播放若未登录夸克，自动弹二维码；手机夸克 App 扫码确认后自动保存 Cookie 并重播，不再回 `[quark](auth)`；主页停留在上次固定的站点。
 
 ### 当前交付状态
 - **最新 v166（第二十三次排查补上游详情页演员 token 清洗缺口，代码 commit `af7dc2c06fc1` / run `49659380391` success）**：APK `MisaTV-Compose-v166.apk`（arm64）24,797,342 bytes，MD5 `1e92444fb70b0de2153c8a1e923fc6b6`，SHA256 `bdf2d47f3a84e3b7c2ad7f1e1d72faf9e840a564edd2b3bee511b0d99e0d0451`，778 entries / 11 dex / zip OK，改动标志 5/5 命中（`castNameFromToken`/`looksLikeCastName`/`主演`/`导演|编剧|监制|出品`/`^\d+$`；`孟子义` 为 KDoc 注释示例不进 dex，属预期）。一次构建过、无编译错误。本轮开始前上游 `yagami-hue/MisaTV` 无新提交（最新仍 12-15 的 `07ac3ae` merge #82/#83/#68，`pushed_at=12-15T02:49:59Z`；3 个开放 PR #86/#80/#79 均桌面/Windows 专用、未合并），本地 Android 侧 149/149 逐文件 SHA 对齐远端 v165 HEAD `c96fe8fc85`（远端独有 75 个 desktop/ 文件 + build-desktop.yml 均不参与 APK）。全量复查 414 Dart 模块与本地 Kotlin 差集，核心链路（网络/URL 镜像/TMDB 图床/字幕选条/搜索语法/EPG 别名匹配/网盘 Cookie 清洗均已确认等价覆盖），筛出 1 处上游 Android 详情页在用、本地真缺的纯逻辑缺口（详见下方）。

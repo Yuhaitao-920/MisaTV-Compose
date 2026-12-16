@@ -18,6 +18,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // 网盘扫码登录二维码渲染（纯 Java，无本地库）。
+    implementation("com.google.zxing:core:3.5.3")
 }
 
 compose.desktop {
