@@ -140,7 +140,11 @@ fun LivePage(appState: AppState) {
                         modifier = Modifier.clip(RoundedCornerShape(10.dp))
                             .background(AppColors.Card)
                             .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(10.dp))
-                            .clickable { appState.playLiveChannel(ch) }
+                            .clickable {
+                                val src = sources.getOrNull(selectedIndex)
+                                if (src != null) appState.pushRoute(NavRoute.LivePlayer(src, ch))
+                                else appState.playLiveChannel(ch)
+                            }
                             .padding(12.dp),
                     ) {
                         Text(ch.name.ifBlank { "未命名频道" }, color = AppColors.Text,

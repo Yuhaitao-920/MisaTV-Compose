@@ -129,7 +129,16 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
     - 搜索页：输入框 + 历史词 + 全站并发结果实时回填 + 来源筛选 + 卡片点播/收藏；追片页：历史/收藏分段 + 一键清空 + 点条目回源播放；功能页：无痕/JS并行/保温开关 + 清缓存 + 引擎状态；设置页：内容过滤词/直播全局UA/自定义播放器路径/订阅导入/日志目录。
     - 直播源来自订阅 `lives`/`live` 字段（含 type 数字宽松解码）；直播页线路选择 + 分组切换 + 频道网格点播。
   - **避坑（换电脑必读）**：①同包嵌套类也要 import——`AppState` 用 `LiveData.LiveChannel` 必须 `import com.misatv.desktop.LiveData.LiveChannel`，否则 Unresolved reference 连带属性全挂；②kotlinx-serialization 1.7.3 在 `inline <reified T>` 里 `json.encodeToString(value)` 编译报 `Cannot infer type`，须写 `json.encodeToString(serializer<T>(), value)` 并 `import kotlinx.serialization.serializer`；③git push https 仍 SSL EOF/CONNECT 502，改走 Git Data API（blob→tree→commit→ref）一次性提交多文件，只触发 1 个 run。
-  - **下一步（里程碑8）**：真机验证——导入含对象型 ext 的订阅不再报错、5 个新页面数据加载与交互、直播频道直连播放、历史/收藏跨重启保留。
+  - **里程碑8（2026-12-16，run `49705480605` success）**：按上游 1:1 完整补齐二/三/四级页面（不再有骨架）。
+  - **导航栈**：新增 `NavRoute.kt`（Detail/Category/Player/LivePlayer/Tool/SettingsSub 六类路由）+ `AppState.pushRoute/popRoute/replaceTop/popToRoot`，Main.kt 用 `navStack.lastOrNull()` 覆盖渲染，返回出栈。首页/搜索卡片点进详情页、直播频道点进直播播放页、设置页新增 20+ 页面入口。
+  - **完整数据模型**：`VodBrief` 补齐简介/演员/导演/年份/地区/剧集（对齐 Android data.Vod）；新增 `parseDesktopDetail`（detailContent）与 `parseDesktopEpisodes`（$$$ 分线路 / # 分集 / 单 $ 分集名与地址，兼容结构化 vod_play_list）；`HomeResult` 加 filterGroups/pageCount，分类支持对象形态。
+  - **二级页面**：详情页（背景大图/海报/元信息/简介展开/线路切换/选集网格/收藏/播放）、分类浏览页（分页）、播放器页（进度/暂停/跳转/音量/倍速/选集/线路，mpv JSON IPC 命名管道控制）、直播播放页（频道表/分组/音量/切换）。
+  - **mpv IPC**：新增 `MpvController.kt`（`--input-ipc-server=\\.\pipe\...`），`DesktopPlayer.PlayRequest` 加 ipcPipe；`AppState.playWithControl/playLiveWithControl` 取链后带 IPC 启动。非 mpv 自动降级，不影响独立播放。
+  - **工具页 16 个**（ToolPages.kt）：媒体库（真实扫描 Videos/Downloads）、下载、同步、一起看、WebDAV、网盘登录、订阅管理、内容过滤、运行日志（真实读取）、关于、文件夹浏览、分享推送、配置管理、网页嗅探、蜘蛛调试。
+  - **设置子页 11 个**：历史/收藏（真实数据+增删清空）、播放设置、外观、站点管理、直播UA、EPG、跳过片头、TvBus、老板键。
+  - **共享组件**：`CommonUI.kt` NetImage（okhttp+Skia 网络图，带 Referer）、SubPageScaffold/SectionTitle/InfoRow；统一返回栏。
+  - **避坑**：①Compose `fun String.orElseBlank()` 扩展接收者非空，`?.name.orElseBlank()` 编译报「nullable receiver」，须写 `(x?.name ?: "").orElseBlank()`；②`@Composable` lambda 里用 `IconButton` 必须先 import，否则连锁报「Unresolved reference」+「@Composable invocations only from @Composable context」。
+  - **下一步（里程碑9）**：真机验证——首页点影片进详情页并加载剧集、播放器页 mpv IPC 进度/暂停、直播频道进直播播放页、20+ 页面入口可达、历史/收藏跨重启保留。
 
 ### 当前交付状态
 - **最新 v166（第二十三次排查补上游详情页演员 token 清洗缺口，代码 commit `af7dc2c06fc1` / run `49659380391` success）**：APK `MisaTV-Compose-v166.apk`（arm64）24,797,342 bytes，MD5 `1e92444fb70b0de2153c8a1e923fc6b6`，SHA256 `bdf2d47f3a84e3b7c2ad7f1e1d72faf9e840a564edd2b3bee511b0d99e0d0451`，778 entries / 11 dex / zip OK，改动标志 5/5 命中（`castNameFromToken`/`looksLikeCastName`/`主演`/`导演|编剧|监制|出品`/`^\d+$`；`孟子义` 为 KDoc 注释示例不进 dex，属预期）。一次构建过、无编译错误。本轮开始前上游 `yagami-hue/MisaTV` 无新提交（最新仍 12-15 的 `07ac3ae` merge #82/#83/#68，`pushed_at=12-15T02:49:59Z`；3 个开放 PR #86/#80/#79 均桌面/Windows 专用、未合并），本地 Android 侧 149/149 逐文件 SHA 对齐远端 v165 HEAD `c96fe8fc85`（远端独有 75 个 desktop/ 文件 + build-desktop.yml 均不参与 APK）。全量复查 414 Dart 模块与本地 Kotlin 差集，核心链路（网络/URL 镜像/TMDB 图床/字幕选条/搜索语法/EPG 别名匹配/网盘 Cookie 清洗均已确认等价覆盖），筛出 1 处上游 Android 详情页在用、本地真缺的纯逻辑缺口（详见下方）。
