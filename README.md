@@ -162,6 +162,7 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
     - 根因修复：`start()` 把进程启动放进 `withLock`，`needStart` 出锁后再调用 `call()` 预热探针，消除锁嵌套。排查确认 `PlaybackScanSession`/`JarManager` 无同类锁嵌套。
     - 附带修复（首页时序，commit `471b301c`）：`HomePage` 的 `LaunchedEffect` 原先只依赖 `active?.key`，站点就绪即加载、不等引擎；引擎异步变 Ready 时依赖键不变不会重跑 → 卡在「加载失败」。现改为依赖 `(active?.key, engine)`：`Ready` 才加载，`Failed` 显示查日志，`Preparing/Idle` 显示骨架屏+「正在准备解析引擎」；重试按钮在 Failed 时重调 `startEngine()`。
     - 教训：**suspend 函数持锁时切勿调用同样会取该锁的下层函数**（Mutex 不可重入）；异步初始化态必须作为 UI effect 的触发键，否则初始化完成后不会重跑。两处叠加才会「JRE 明明就绪却永远解析引擎未就绪」。
+    - 交付：`MisaTV-Desktop-便携版-v12.zip` 270,858,932 bytes，MD5 `8d42e26b8c222b3f23ecd048865b1b0a`，525 条目，zip 完整；JRE 17.0.13、mpv（123,703,808 B）、更新后的 `SpiderHostBridge.class`(26,390 B)/`MainKt.class`(100,310 B) 均在位。
     - 待真机验证：首页能自动等到引擎 Ready 后加载出片库（日志出现 `ping ok=true`），不再停在「解析引擎未就绪」。
 
 ### 当前交付状态
