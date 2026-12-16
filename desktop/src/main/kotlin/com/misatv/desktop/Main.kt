@@ -216,13 +216,13 @@ private fun HomePage(
                 val site = active ?: return@UpstreamSiteBar
                 if (siteKeyword.isBlank()) return@UpstreamSiteBar
                 loading = true; error = ""
-                appState.callSpider(site, "searchContent", siteKeyword, "1") { res ->
+                appState.callSpider(site, "searchContent", siteKeyword, "1", onResult = { res ->
                     res.onSuccess { raw ->
                         data = parseDesktopHome("{\"list\":$raw}")
                         selectedCat = null
                         loading = false
                     }.onFailure { error = it.message?.take(160) ?: "搜索失败"; loading = false }
-                }
+                })
             },
         )
         Spacer(Modifier.height(12.dp))
