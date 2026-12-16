@@ -49,6 +49,8 @@ data class DesktopSettings(
     val bossKey: String = "B",
     // 外观：dark / light（默认深色玻璃）。
     val themeMode: String = "dark",
+    // assrt 外挂字幕 token（网络字幕源检索，对齐上游「配置 → 外挂字幕」）。
+    val assrtToken: String = "",
 ) {
     val blockedList: List<String>
         get() = blockedWords.split(',', '，', '\n').map { it.trim() }.filter { it.isNotEmpty() }

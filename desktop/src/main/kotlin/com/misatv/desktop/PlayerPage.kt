@@ -68,6 +68,7 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
     var speed by remember { mutableFloatStateOf(1f) }
     var volume by remember { mutableFloatStateOf(100f) }
     var subtitleName by remember { mutableStateOf("") }
+    var showSubtitleSearch by remember { mutableStateOf(false) }
 
     // 当前集的地址：优先剧集 url，否则用 route.playId
     fun currentPlayId(): String = episodes.getOrNull(epIndex)?.url?.ifBlank { null } ?: route.playId
@@ -200,6 +201,9 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
                                 }
                             }
                         }) { Text("字幕") }
+                        Spacer(Modifier.width(6.dp))
+                        // 网络字幕源（对齐上游 assrt / SubtitleCat）：搜片名→下载→sub-add。
+                        Button(onClick = { showSubtitleSearch = true }) { Text("搜字幕") }
                         if (subtitleName.isNotBlank()) {
                             Spacer(Modifier.width(6.dp))
                             Button(onClick = {
@@ -258,6 +262,23 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
             }
             item { Spacer(Modifier.height(20.dp)) }
         }
+    }
+
+    if (showSubtitleSearch) {
+        SubtitleSearchDialog(
+            defaultTitle = vod.name,
+            onDismiss = { showSubtitleSearch = false },
+            onPicked = { path ->
+                val c = controller
+                if (c != null && c.isConnected()) {
+                    if (c.subAdd(path)) {
+                        subtitleName = java.io.File(path).name
+                        status = "已加载网络字幕：${java.io.File(path).name}"
+                    } else status = "字幕加载失败：文件不可读或 IPC 异常"
+                } else status = "控制未连接，无法加载字幕（请等 mpv 连接或重播）"
+                showSubtitleSearch = false
+            },
+        )
     }
 }
 

@@ -34,6 +34,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -389,11 +391,47 @@ private fun LogsPage(appState: AppState, back: () -> Unit) {
 
 @Composable
 private fun AboutPage(appState: AppState, back: () -> Unit) {
+    var updateText by remember { mutableStateOf("") }
+    var updateInfo by remember { mutableStateOf<UpdateService.Release?>(null) }
+    val scope = rememberCoroutineScope()
     SubPageScaffold(title = "关于", onBack = back) {
         Column(modifier = Modifier.fillMaxSize().padding(24.dp).verticalScroll(rememberScrollState())) {
             Text("MisaTV Desktop", color = AppColors.Primary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
-            Text("版本 1.0.0 · Kotlin Compose Desktop 复刻版", color = AppColors.Text, fontSize = 14.sp)
+            Text("版本 ${UpdateService.LOCAL_VERSION} · Kotlin Compose Desktop 复刻版", color = AppColors.Text, fontSize = 14.sp)
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = {
+                updateText = "正在检查更新…"
+                scope.launch {
+                    try {
+                        val rel = UpdateService.check()
+                        if (rel != null) {
+                            updateInfo = rel
+                            updateText = "发现新版本 v${rel.version}"
+                        } else updateText = "已是最新版本"
+                    } catch (e: Exception) {
+                        updateText = "检查失败：${e.message?.take(40)}"
+                    }
+                }
+            }) { Text("检查更新") }
+            if (updateText.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(updateText, color = AppColors.TextMuted, fontSize = 12.sp)
+            }
+            val rel = updateInfo
+            if (rel != null) {
+                Spacer(Modifier.height(8.dp))
+                Text("下载：${rel.assetName.ifBlank { "发布页" }}", color = AppColors.Text, fontSize = 12.sp)
+                if (rel.notes.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(rel.notes.take(300), color = AppColors.TextMuted, fontSize = 11.sp)
+                }
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = {
+                    runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI(rel.openUrl)) }
+                        .onFailure { DesktopLog.warn("Update", "打开下载页失败: ${it.message}") }
+                }) { Text("打开下载页") }
+            }
             Spacer(Modifier.height(16.dp))
             InfoCard("数据源", "按上游 MisaTV 1:1 对齐的站点蜘蛛 + JVM 桥 + 内置 mpv 0.42.0。")
             InfoCard("免责声明", "本软件仅提供媒体聚合与播放能力，不存储任何内容，请遵守当地法律法规。")
@@ -523,6 +561,7 @@ private fun PlayerSettingsSub(appState: AppState, back: () -> Unit) {
     val settings by appState.settings.collectAsState()
     var path by remember(settings.playerPath) { mutableStateOf(settings.playerPath) }
     var ua by remember(settings.liveUaGlobal) { mutableStateOf(settings.liveUaGlobal) }
+    var assrtToken by remember(settings.assrtToken) { mutableStateOf(settings.assrtToken) }
     SubPageScaffold(title = "播放设置", onBack = back) {
         Column(modifier = Modifier.fillMaxSize().padding(20.dp).verticalScroll(rememberScrollState())) {
             Text("自定义播放器路径（留空用内置 mpv）", color = AppColors.TextMuted, fontSize = 12.sp)
@@ -530,8 +569,11 @@ private fun PlayerSettingsSub(appState: AppState, back: () -> Unit) {
             Spacer(Modifier.height(16.dp))
             Text("直播全局 UA", color = AppColors.TextMuted, fontSize = 12.sp)
             OutlinedTextField(value = ua, onValueChange = { ua = it }, label = { Text("User-Agent") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            Spacer(Modifier.height(16.dp))
+            Text("外挂字幕 token（assrt 伪射手，可选；SubtitleCat 免 token）", color = AppColors.TextMuted, fontSize = 12.sp)
+            OutlinedTextField(value = assrtToken, onValueChange = { assrtToken = it }, label = { Text("assrt token") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             Spacer(Modifier.height(12.dp))
-            Button(onClick = { appState.updateSettings { it.copy(playerPath = path, liveUaGlobal = ua) } }) { Text("保存") }
+            Button(onClick = { appState.updateSettings { it.copy(playerPath = path, liveUaGlobal = ua, assrtToken = assrtToken) } }) { Text("保存") }
         }
     }
 }
