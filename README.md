@@ -138,7 +138,17 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
   - **设置子页 11 个**：历史/收藏（真实数据+增删清空）、播放设置、外观、站点管理、直播UA、EPG、跳过片头、TvBus、老板键。
   - **共享组件**：`CommonUI.kt` NetImage（okhttp+Skia 网络图，带 Referer）、SubPageScaffold/SectionTitle/InfoRow；统一返回栏。
   - **避坑**：①Compose `fun String.orElseBlank()` 扩展接收者非空，`?.name.orElseBlank()` 编译报「nullable receiver」，须写 `(x?.name ?: "").orElseBlank()`；②`@Composable` lambda 里用 `IconButton` 必须先 import，否则连锁报「Unresolved reference」+「@Composable invocations only from @Composable context」。
-  - **下一步（里程碑9）**：真机验证——首页点影片进详情页并加载剧集、播放器页 mpv IPC 进度/暂停、直播频道进直播播放页、20+ 页面入口可达、历史/收藏跨重启保留。
+  - **里程碑9（2026-12-16，run `49706177703` success）**：v9 便携包 226,819,394 bytes / MD5 `836529df4d99407754d5a8f97d1815f2`，确认二/三/四级页面与内置 mpv 在位；待真机验证——首页点影片进详情页并加载剧集、播放器页 mpv IPC 进度/暂停、直播频道进直播播放页、20+ 页面入口可达、历史/收藏跨重启保留。
+  - **里程碑10（2026-12-16，用户反馈「不一样，一点都不一样完整复制」后重排常规 UI；最终 commit `6090026806e1790d1a275956153683ece3c5c5a0` / run `49713648233` success）**：
+    - 逐页对照上游 `03ed9207ed`（414 个 Dart 文件）与 Kotlin 实现，确认最大差异不是功能缺失，而是首页/搜索/追片的外观与信息架构完全不同：上游是「台词头 → 当前站点 chip → 分类条 → 188dp 海报网格 → 分页」，本地却是「站点九宫格 → 独立弹窗 → 纯文字卡」。
+    - 新增 `UpstreamUI.kt` 共享组件：台词轮换头、站点条/站点选择对话框、分类条/筛选对话框、188×292 海报卡（年份/评分/来源角标/悬浮播放层）、骨架网格、空状态、页码条、切换站点条。海报复用 `NetImage`（okhttp + Skia + Referer）。
+    - `Main.kt` 首页改为上游式直接浏览：`AppState.activeSite/selectSite`；点站点 chip 打开站点选择框，不再进独立窗口；首页内容由 `homeContent` 直接渲染，推荐/分类/筛选/分页均在同一页面；台词点击跳全源搜索；`UpstreamPageBar` 保留换页交互。
+    - `Pages.kt` 搜索页/追片页换成同一套海报网格；搜索来源筛选保留；详情页入口改为 `NavRoute.Detail`。`CategoryPage.kt` 二级分类页同步改成海报网格 + 上游式分页条。
+    - `AppState.kt` 新增 `CategoryItem`（保留 `type_id` 和可展示筛选项），`HomeResult` 增加 `categoryItems/pageCount`，`parseDesktopHome` 解析对象型 `class`、顶层 `filters` 与 `pagecount`，分类页可直接把筛选 JSON 作为 `extend` 传给 `categoryContent(tid,page,extend)`。
+    - 底部导航由通栏改为上游居中的 640dp 玻璃胶囊 + 滑动选中块；尺寸/字号与常规外壳一致。
+    - 构建踩坑：①`callSpider` 的回调显式写 `onResult =`，避免尾 lambda 被可变参数吞掉；②`UpstreamUI.kt` 初稿重复定义 `UpstreamEmptyState` 且大括号失衡，导致全文件编译失败并连带所有 `Unresolved reference`，重写为单一干净版本后通过；③`CategoryPage.kt` 补 `Modifier` import。
+    - 交付：`MisaTV-Desktop-便携版-v10.zip` 226,906,844 bytes，MD5 `3f411c28bf80e2eb4a93537fff4ccf5b`，208 条目，zip 完整；主 jar 含 `UpstreamUIKt.class`/`CategoryPageKt.class`/`MainKt.class` 与 `jvm/mpv/mpv.exe`（123,703,808 bytes）。
+    - 口径：本轮是 Kotlin Compose 对上游常规页面结构的重写对齐，不是 Flutter widget 的二进制/逐像素复制；沉浸模式、TV 精简版与少数仅在 Flutter 插件层存在的视觉效果仍不等价。
 
 ### 当前交付状态
 - **最新 v166（第二十三次排查补上游详情页演员 token 清洗缺口，代码 commit `af7dc2c06fc1` / run `49659380391` success）**：APK `MisaTV-Compose-v166.apk`（arm64）24,797,342 bytes，MD5 `1e92444fb70b0de2153c8a1e923fc6b6`，SHA256 `bdf2d47f3a84e3b7c2ad7f1e1d72faf9e840a564edd2b3bee511b0d99e0d0451`，778 entries / 11 dex / zip OK，改动标志 5/5 命中（`castNameFromToken`/`looksLikeCastName`/`主演`/`导演|编剧|监制|出品`/`^\d+$`；`孟子义` 为 KDoc 注释示例不进 dex，属预期）。一次构建过、无编译错误。本轮开始前上游 `yagami-hue/MisaTV` 无新提交（最新仍 12-15 的 `07ac3ae` merge #82/#83/#68，`pushed_at=12-15T02:49:59Z`；3 个开放 PR #86/#80/#79 均桌面/Windows 专用、未合并），本地 Android 侧 149/149 逐文件 SHA 对齐远端 v165 HEAD `c96fe8fc85`（远端独有 75 个 desktop/ 文件 + build-desktop.yml 均不参与 APK）。全量复查 414 Dart 模块与本地 Kotlin 差集，核心链路（网络/URL 镜像/TMDB 图床/字幕选条/搜索语法/EPG 别名匹配/网盘 Cookie 清洗均已确认等价覆盖），筛出 1 处上游 Android 详情页在用、本地真缺的纯逻辑缺口（详见下方）。
