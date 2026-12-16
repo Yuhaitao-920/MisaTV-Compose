@@ -1,6 +1,7 @@
 package com.misatv.desktop
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.serializer
 import kotlinx.serialization.json.Json
 import java.io.File
 
@@ -60,7 +61,7 @@ object DesktopStore {
     }.getOrDefault(fallback)
 
     private inline fun <reified T> write(file: File, value: T) {
-        runCatching { file.writeText(json.encodeToString(value)) }
+        runCatching { file.writeText(json.encodeToString(kotlinx.serialization.serializer<T>(), value)) }
             .onFailure { DesktopLog.warn("DesktopStore", "写入 ${file.name} 失败: ${it.message}") }
     }
 

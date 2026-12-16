@@ -1,5 +1,6 @@
 package com.misatv.desktop
 
+import com.misatv.desktop.LiveData.LiveChannel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
