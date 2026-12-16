@@ -20,6 +20,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // 网盘扫码登录二维码渲染（纯 Java，无本地库）。
     implementation("com.google.zxing:core:3.5.3")
+    // 内置播放器：取 AWT Canvas 的原生 HWND，把 mpv 画面嵌进应用窗口（对齐上游应用内渲染）。
+    implementation("net.java.dev.jna:jna:5.15.0")
 }
 
 compose.desktop {

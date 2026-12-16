@@ -17,6 +17,8 @@ object DesktopPlayer {
         val headers: Map<String, String> = emptyMap(),
         val title: String = "",
         val ipcPipe: String = "",
+        /** 非 0 时把 mpv 画面嵌进该原生窗口句柄（对齐上游「内置播放器」应用内渲染）。 */
+        val hwnd: Long = 0L,
     )
 
     /** 探测到的播放器。 */
@@ -131,7 +133,16 @@ object DesktopPlayer {
                 }?.value
                 if (!ref.isNullOrBlank()) add("--referrer=$ref")
                 addAll(mpvTitleArgs)
-                add("--force-window=yes")
+                if (req.hwnd != 0L) {
+                    // 内置播放器：把画面渲染进 Compose 内嵌的 AWT Canvas（上游 fvp/libmdk 等价）。
+                    // --wid 与 --force-window 互斥：内嵌时 mpv 不自建窗口。
+                    add("--wid=${req.hwnd}")
+                    // 内嵌画面由父容器控制尺寸，--autofit 用窗口初始尺寸。
+                    add("--autofit=100%x100%")
+                    add("--no-border")
+                } else {
+                    add("--force-window=yes")
+                }
                 add(req.url)
             }
         }

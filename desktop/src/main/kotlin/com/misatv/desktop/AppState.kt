@@ -687,6 +687,7 @@ class AppState {
      */
     fun playWithControl(
         site: Site, flag: String, playId: String, title: String,
+        hwnd: Long = 0L,
         onResult: (Result<MpvController?>) -> Unit,
     ) {
         val pipe = MpvController.newPipeName()
@@ -695,7 +696,7 @@ class AppState {
                 val pr = parseDesktopPlayResult(raw)
                 if (!pr.url.isNullOrBlank()) {
                     val started = DesktopPlayer.play(
-                        DesktopPlayer.PlayRequest(pr.url!!, pr.headers, title, ipcPipe = pipe)
+                        DesktopPlayer.PlayRequest(pr.url!!, pr.headers, title, ipcPipe = pipe, hwnd = hwnd)
                     )
                     started.onSuccess {
                         val ctrl = MpvController.attach(pipe)
@@ -709,7 +710,7 @@ class AppState {
                     }.onFailure { e -> onResult(Result.failure(e)) }
                 } else {
                     // 网盘鉴权失败 → 弹扫码登录，成功后重播（复用同一 onResult）。
-                    val replay = { playWithControl(site, flag, playId, title, onResult) }
+                    val replay = { playWithControl(site, flag, playId, title, hwnd, onResult) }
                     if (!maybePromptLoginOnAuthFailure(raw, replay)) {
                         onResult(Result.failure(IllegalStateException("无可播地址: ${raw.take(100)}")))
                     }
@@ -921,14 +922,14 @@ class AppState {
     }
 
     /** 直播播放页专用：带 IPC 控制的频道播放。 */
-    fun playLiveWithControl(ch: LiveChannel, title: String, onResult: (Result<MpvController?>) -> Unit) {
+    fun playLiveWithControl(ch: LiveChannel, title: String, hwnd: Long = 0L, onResult: (Result<MpvController?>) -> Unit) {
         val headers = ch.header.toMutableMap()
         if (ch.ua.isNotBlank()) headers.putIfAbsent("User-Agent", ch.ua)
         if (ch.referer.isNotBlank()) headers.putIfAbsent("Referer", ch.referer)
         val globalUa = _settings.value.liveUaGlobal.trim()
         if (globalUa.isNotBlank()) headers.putIfAbsent("User-Agent", globalUa)
         val pipe = MpvController.newPipeName()
-        DesktopPlayer.play(DesktopPlayer.PlayRequest(ch.url, headers, title, ipcPipe = pipe))
+        DesktopPlayer.play(DesktopPlayer.PlayRequest(ch.url, headers, title, ipcPipe = pipe, hwnd = hwnd))
             .onSuccess {
                 val ctrl = MpvController.attach(pipe)
                 Thread({

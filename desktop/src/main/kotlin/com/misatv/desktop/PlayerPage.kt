@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,9 +47,10 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 /**
- * 播放器页：对齐上游 player_page.dart 的控制层。
- * 视频由本机 mpv 窗口渲染，本页提供画面占位 + 完整控制（进度/暂停/跳转/音量/倍速/选集/线路）。
- * mpv IPC 不可用时控制按钮降级为提示，不影响播放器独立播放。
+ * 播放器页：对齐上游 player_page.dart 的内置播放器 + 控制层。
+ * 画面经 mpv --wid 内嵌进应用窗口（EmbeddedVideoSurface），控制层叠在画面上方
+ * （进度/暂停/跳转/音量/倍速/字幕/弹幕/选集/线路），全部通过 mpv JSON IPC。
+ * HWND 取不到时回退独立 mpv 窗口，画面区显示海报占位，控制仍可用。
  */
 @Composable
 fun PlayerPage(appState: AppState, route: NavRoute.Player) {
@@ -70,21 +72,34 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
     var subtitleName by remember { mutableStateOf("") }
     var showSubtitleSearch by remember { mutableStateOf(false) }
     var showDanmaku by remember { mutableStateOf(false) }
+    // 内置播放器：画布 HWND 就绪（非 0）才起播；取不到则 hwnd=0 回退独立窗口。
+    var embeddedHwnd by remember { mutableLongStateOf(0L) }
+    var playToken by remember { mutableIntStateOf(0) }
 
     // 当前集的地址：优先剧集 url，否则用 route.playId
     fun currentPlayId(): String = episodes.getOrNull(epIndex)?.url?.ifBlank { null } ?: route.playId
 
-    fun startPlay() {
+    fun startPlay(hwnd: Long = embeddedHwnd) {
         status = "正在取链…"
-        appState.playWithControl(route.site, selectedFlag, currentPlayId(), "${vod.name} · ${episodes.getOrNull(epIndex)?.name.orEmpty()}") { res ->
-            res.onSuccess { ctrl ->
-                if (ctrl != null) { controller = ctrl; status = "播放中（本机 mpv）" }
-                else status = "已交给本机播放器"
-            }.onFailure { e -> status = "取链失败: ${e.message?.take(40)}" }
-        }
+        appState.playWithControl(
+            route.site, selectedFlag, currentPlayId(),
+            "${vod.name} · ${episodes.getOrNull(epIndex)?.name.orEmpty()}",
+            hwnd = hwnd,
+            onResult = { res ->
+                res.onSuccess { ctrl ->
+                    if (ctrl != null) {
+                        controller = ctrl
+                        status = if (hwnd != 0L) "播放中（内置播放器）" else "播放中（本机 mpv）"
+                    } else status = "已交给本机播放器"
+                }.onFailure { e -> status = "取链失败: ${e.message?.take(40)}" }
+            },
+        )
     }
 
-    LaunchedEffect(Unit) { startPlay() }
+    // 画布首次拿到 HWND 后起播；换集/重播由 playToken 显式触发（此时用已缓存的 HWND）。
+    LaunchedEffect(embeddedHwnd, playToken) {
+        if (embeddedHwnd != 0L || playToken > 0) startPlay(embeddedHwnd)
+    }
 
     // 进度轮询
     LaunchedEffect(controller) {
@@ -98,9 +113,9 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
         val connectDeadline = System.currentTimeMillis() + 18_000
         while (true) {
             status = when {
-                c.isConnected() -> "播放中（本机 mpv）"
-                System.currentTimeMillis() > connectDeadline -> "控制未连接（本机 mpv 独立播放）"
-                else -> "本机 mpv 控制连接中…"
+                c.isConnected() -> if (embeddedHwnd != 0L) "播放中（内置播放器）" else "播放中（本机 mpv）"
+                System.currentTimeMillis() > connectDeadline -> "控制未连接（播放器仍在播放）"
+                else -> "播放器控制连接中…"
             }
             val d = c.duration(); val p = c.timePos()
             if (d > 0) { duration = d.toFloat(); position = p.toFloat().coerceIn(0f, d.toFloat()) }
@@ -133,25 +148,26 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
     ) {
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             item {
-                // 画面区：海报作为占位（真实画面在本机 mpv 窗口）
+                // 内置播放器画面区：mpv 画面渲染进应用窗口（对齐上游 fvp/libmdk 内嵌体验）。
+                // 未拿到 HWND（如非 Windows）时叠加海报占位与控制入口，绝不留黑屏。
                 Box(
-                    modifier = Modifier.fillMaxWidth().height(240.dp).background(androidx.compose.ui.graphics.Color.Black),
+                    modifier = Modifier.fillMaxWidth().height(300.dp).background(androidx.compose.ui.graphics.Color.Black),
                     contentAlignment = Alignment.Center,
                 ) {
-                    NetImage(vod.pic, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                    Box(modifier = Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f)))
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        IconButton(onClick = {
-                            controller?.togglePause()
-                                ?: startPlay()
-                        }) {
-                            Icon(
-                                if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                                "播放/暂停", tint = AppColors.Primary, modifier = Modifier.size(48.dp),
-                            )
+                    EmbeddedVideoSurface(
+                        modifier = Modifier.fillMaxSize(),
+                        onHwnd = { h -> if (h != 0L && embeddedHwnd != h) embeddedHwnd = h },
+                    )
+                    if (embeddedHwnd == 0L) {
+                        NetImage(vod.pic, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        Box(modifier = Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f)))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(onClick = { playToken += 1 }) {
+                                Icon(Icons.Filled.PlayArrow, "播放", tint = AppColors.Primary, modifier = Modifier.size(48.dp))
+                            }
+                            Text(status, color = AppColors.TextMuted, fontSize = 12.sp)
+                            Text("内嵌画面初始化中 · 稍后自动播放", color = AppColors.TextMuted, fontSize = 11.sp)
                         }
-                        Text(status, color = AppColors.TextMuted, fontSize = 12.sp)
-                        Text("画面在本机 mpv 窗口播放 · 此处可控制", color = AppColors.TextMuted, fontSize = 11.sp)
                     }
                 }
             }
@@ -177,7 +193,7 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
                     Spacer(Modifier.height(8.dp))
                     // 控制按钮行
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { controller?.togglePause() ?: startPlay() }) {
+                        IconButton(onClick = { controller?.togglePause() ?: run { playToken += 1 } }) {
                             Icon(if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, "播放", tint = AppColors.Primary)
                         }
                         Text("音量", color = AppColors.TextMuted, fontSize = 12.sp)
@@ -216,7 +232,7 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
                             }) { Text("关字幕") }
                         }
                         Spacer(Modifier.weight(1f))
-                        Button(onClick = { startPlay() }) { Text("重播") }
+                        Button(onClick = { playToken += 1 }) { Text("重播") }
                     }
                     if (subtitleName.isNotBlank()) {
                         Text("字幕：$subtitleName", color = AppColors.TextMuted, fontSize = 11.sp)
@@ -254,7 +270,7 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (active) AppColors.Primary else AppColors.Card)
                                 .border(0.5.dp, AppColors.GlassBorder, RoundedCornerShape(8.dp))
-                                .clickable { epIndex = i; startPlay() },
+                                .clickable { epIndex = i; playToken += 1 },
                                 contentAlignment = Alignment.Center) {
                                 Text(ep.name, color = if (active) AppColors.OnPrimary else AppColors.Text,
                                     fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)

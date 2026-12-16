@@ -117,51 +117,47 @@ fun UpstreamSiteBar(
     onImport: () -> Unit,
     onSearch: () -> Unit,
 ) {
+    // 对齐上游首页：站点 chip（❤名❤）+「N 个可用站点」；筛选按钮在分类条右侧。
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                    .background(AppColors.Primary.copy(alpha = 0.14f))
-                    .clickable(onClick = onPickSource)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Filled.Dns, null, tint = AppColors.Primary, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    siteName.ifBlank { "未选择站点" },
-                    color = AppColors.Primary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 240.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-                Text("⌄", color = AppColors.Primary, fontSize = 14.sp)
-            }
-            Spacer(Modifier.width(10.dp))
-            if (status.contains("失败") || status.contains("不可用")) {
-                Text(status.take(24), color = AppColors.Live, fontSize = 11.sp, maxLines = 1)
-                Spacer(Modifier.width(8.dp))
-            }
-            Text("$siteCount 个可用站点", color = AppColors.TextMuted.copy(alpha = 0.65f), fontSize = 11.sp)
+        Row(
+            modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                .background(AppColors.Primary.copy(alpha = 0.14f))
+                .clickable(onClick = onPickSource)
+                .padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("❤", color = AppColors.Live, fontSize = 13.sp)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                siteName.ifBlank { "未选择站点" },
+                color = AppColors.Primary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 260.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("❤", color = AppColors.Live, fontSize = 13.sp)
         }
         Spacer(Modifier.width(12.dp))
+        Text("$siteCount 个可用站点", color = AppColors.TextMuted, fontSize = 12.sp)
+        if (status.contains("失败") || status.contains("不可用")) {
+            Spacer(Modifier.width(10.dp))
+            Text(status.take(24), color = AppColors.Live, fontSize = 11.sp, maxLines = 1)
+        }
+        Spacer(Modifier.weight(1f))
+        // 站内搜索：折叠为一个轻量图标入口，点开后由下方的隐藏输入框承接（保留功能不丢）。
         OutlinedTextField(
             value = keyword,
             onValueChange = onKeywordChange,
-            placeholder = { Text("搜索当前站点", color = AppColors.TextMuted) },
+            placeholder = { Text("搜索当前站点", color = AppColors.TextMuted, fontSize = 11.sp) },
             singleLine = true,
-            leadingIcon = {
-                Icon(Icons.Filled.Search, null, tint = AppColors.TextMuted, modifier = Modifier.size(16.dp))
-            },
-            modifier = Modifier.width(220.dp).height(46.dp),
+            leadingIcon = { Icon(Icons.Filled.Search, null, tint = AppColors.TextMuted, modifier = Modifier.size(15.dp)) },
+            modifier = Modifier.width(200.dp).height(44.dp),
         )
         Spacer(Modifier.width(6.dp))
-        Button(onClick = onSearch, enabled = keyword.isNotBlank()) { Text("搜索") }
-        Spacer(Modifier.width(6.dp))
-        OutlinedButton(onClick = onImport) { Text("导入") }
+        Button(onClick = onSearch, enabled = keyword.isNotBlank()) { Text("搜索", fontSize = 12.sp) }
     }
 }
 

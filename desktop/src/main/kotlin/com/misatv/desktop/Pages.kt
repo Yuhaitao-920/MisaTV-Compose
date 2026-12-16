@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
@@ -38,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,8 +49,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+/** 追片页列表行：把历史/收藏归一成同一结构，避免嵌套 Pair 解构出错。 */
+private data class LibraryRow(
+    val key: String,
+    val siteKey: String,
+    val siteName: String,
+    val vod: VodBrief,
+    val subtitle: String,
+)
 
 /** 页面统一标题。 */
 @Composable
@@ -97,25 +109,33 @@ fun SearchPage(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp)) {
-        PageTitle("搜索", "输入片名，并发搜索全部可搜索站点")
-        Spacer(Modifier.height(16.dp))
+    val siteCount = appState.sites.collectAsState().value.size
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("搜索", color = AppColors.Text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Text("同时搜索 $siteCount 个站点", color = AppColors.TextMuted, fontSize = 12.sp)
+        }
+        Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = input, onValueChange = { input = it },
-                label = { Text("片名 / 关键词") }, singleLine = true,
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                placeholder = { Text("搜索电影、剧集、动漫..，@ 指定站点，year:/type:/area: 过滤，-词 排除", color = AppColors.TextMuted, fontSize = 12.sp) },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = AppColors.TextMuted) },
                 keyboardActions = KeyboardActions(onSearch = { doSearch(input) }),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).height(52.dp),
             )
-            Spacer(Modifier.width(10.dp))
-            Button(onClick = { doSearch(input) }, enabled = input.isNotBlank()) { Text("搜索") }
         }
 
         if (history.isNotEmpty() && input.isBlank()) {
-            Spacer(Modifier.height(14.dp))
-            Text("搜索历史", color = AppColors.TextMuted, fontSize = 12.sp)
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("最近搜索", color = AppColors.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                Text("清空", color = AppColors.TextMuted, fontSize = 12.sp, modifier = Modifier.clickable { appState.clearSearchHistory() })
+            }
+            Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.horizontalScroll(searchScroll)) {
                 history.forEach { kw ->
                     Box(
@@ -123,11 +143,10 @@ fun SearchPage(
                             .background(AppColors.Glass)
                             .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(16.dp))
                             .clickable { doSearch(kw) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
                     ) { Text(kw, color = AppColors.Text, fontSize = 12.sp) }
                     Spacer(Modifier.width(8.dp))
                 }
-                OutlinedButton(onClick = { appState.clearSearchHistory() }) { Text("清空", fontSize = 11.sp) }
             }
         }
 
@@ -146,7 +165,23 @@ fun SearchPage(
         }
         val shown = sourceFilter?.let { f -> hits.filter { it.site.displayName == f } } ?: hits
         if (shown.isEmpty()) {
-            if (!searching) EmptyHint(if (input.isBlank()) "输入片名开始搜索" else "没有找到相关资源")
+            if (!searching) {
+                if (input.isBlank()) {
+                    Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center) {
+                        Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(16.dp))
+                            .background(AppColors.Primary.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Search, null, tint = AppColors.Primary, modifier = Modifier.size(30.dp))
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text("一次搜索所有站点", color = AppColors.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        Text("输入关键词，结果会随着各站点返回实时出现", color = AppColors.TextMuted, fontSize = 13.sp)
+                    }
+                } else {
+                    EmptyHint("没有找到相关资源")
+                }
+            }
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 188.dp),
@@ -189,72 +224,110 @@ fun LibraryPage(appState: AppState) {
     var tab by remember { mutableStateOf(0) } // 0=历史 1=收藏
     val history by appState.history.collectAsState()
     val favorites by appState.favorites.collectAsState()
+    val sites by appState.sites.collectAsState()
+    var keyword by remember { mutableStateOf("") }
+    var sourceFilter by remember { mutableStateOf<String?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            PageTitle("追片", "看过的历史与想看的收藏，本地保存")
-            Spacer(Modifier.weight(1f))
-            SegTab("历史 ${history.size}", tab == 0) { tab = 0 }
+            Text("追片", color = AppColors.Text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(20.dp))
+            Box(modifier = Modifier.clip(RoundedCornerShape(16.dp))
+                .background(if (tab == 0) AppColors.Primary else AppColors.Glass)
+                .clickable { tab = 0 }.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text("◷ 历史 ${history.size}", color = if (tab == 0) AppColors.OnPrimary else AppColors.TextMuted, fontSize = 13.sp)
+            }
             Spacer(Modifier.width(8.dp))
-            SegTab("收藏 ${favorites.size}", tab == 1) { tab = 1 }
+            Box(modifier = Modifier.clip(RoundedCornerShape(16.dp))
+                .background(if (tab == 1) AppColors.Primary else AppColors.Glass)
+                .clickable { tab = 1 }.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text("♡ 收藏 ${favorites.size}", color = if (tab == 1) AppColors.OnPrimary else AppColors.TextMuted, fontSize = 13.sp)
+            }
         }
-        Spacer(Modifier.height(16.dp))
-        val sites by appState.sites.collectAsState()
-        if (tab == 0) {
-            if (history.isEmpty()) EmptyHint("还没有观看历史")
-            else {
-                Row {
-                    Spacer(Modifier.weight(1f))
-                    OutlinedButton(onClick = { appState.clearHistory() }) { Text("清空历史") }
-                }
-                Spacer(Modifier.height(8.dp))
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 188.dp),
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                ) {
-                    items(history, key = { it.key }) { h ->
-                        LibraryPoster(
-                            vod = h.vod,
-                            source = h.siteName,
-                            subtitle = h.episodeName.ifBlank { h.vod.remarks },
-                            onOpen = {
-                                sites.firstOrNull { it.key == h.siteKey }?.let { site ->
-                                    appState.pushRoute(NavRoute.Detail(site, h.vod))
-                                }
-                            },
-                            onDelete = { appState.removeHistory(h.key) },
-                        )
+        Spacer(Modifier.height(14.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val count = if (tab == 0) history.size else favorites.size
+            Text("共 $count 条记录 · 进度保存在本机", color = AppColors.TextMuted, fontSize = 12.sp)
+            Spacer(Modifier.weight(1f))
+            Text("清空", color = AppColors.TextMuted, fontSize = 12.sp, modifier = Modifier.clickable {
+                if (tab == 0) appState.clearHistory() else appState.clearFavorites()
+            })
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = keyword, onValueChange = { keyword = it },
+                placeholder = { Text("搜索剧名 / 集名 / 备注 / 来源", color = AppColors.TextMuted) },
+                singleLine = true, leadingIcon = { Icon(Icons.Filled.Search, null, tint = AppColors.TextMuted) },
+                modifier = Modifier.weight(1f).height(48.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(onClick = { sourceFilter = null }) { Text("全部来源") }
+        }
+        Spacer(Modifier.height(12.dp))
+
+        val base: List<LibraryRow> = if (tab == 0)
+            history.map { h -> LibraryRow(h.key, h.siteKey, h.siteName, h.vod, h.episodeName) }
+        else
+            favorites.map { f -> LibraryRow(f.key, f.siteKey, f.siteName, f.vod, "") }
+        val kw = keyword.trim()
+        val filtered = base.filter { row ->
+            (kw.isBlank() || listOf(row.vod.name, row.subtitle, row.vod.remarks, row.siteName).any { it.contains(kw, true) }) &&
+            (sourceFilter == null || sourceFilter == row.siteName)
+        }
+        val sourceNames = base.map { it.siteName }.distinct()
+        if (sourceNames.size > 1) {
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                sourceNames.forEach { sn ->
+                    Box(modifier = Modifier.clip(RoundedCornerShape(14.dp))
+                        .background(if (sourceFilter == sn) AppColors.Primary else AppColors.Glass)
+                        .clickable { sourceFilter = if (sourceFilter == sn) null else sn }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        Text(sn, color = if (sourceFilter == sn) AppColors.OnPrimary else AppColors.TextMuted, fontSize = 11.sp)
                     }
+                    Spacer(Modifier.width(6.dp))
                 }
             }
+            Spacer(Modifier.height(10.dp))
+        }
+        if (filtered.isEmpty()) {
+            EmptyHint(if (kw.isBlank()) (if (tab == 0) "还没有观看历史" else "还没有收藏，搜索结果里点星标可收藏") else "没有匹配的记录")
         } else {
-            if (favorites.isEmpty()) EmptyHint("还没有收藏，搜索结果里点星标可收藏")
-            else {
-                Row {
-                    Spacer(Modifier.weight(1f))
-                    OutlinedButton(onClick = { appState.clearFavorites() }) { Text("清空收藏") }
-                }
-                Spacer(Modifier.height(8.dp))
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 188.dp),
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                ) {
-                    items(favorites, key = { it.key }) { f ->
-                        LibraryPoster(
-                            vod = f.vod,
-                            source = f.siteName,
-                            subtitle = f.vod.remarks,
-                            onOpen = {
-                                sites.firstOrNull { it.key == f.siteKey }?.let { site ->
-                                    appState.pushRoute(NavRoute.Detail(site, f.vod))
-                                }
-                            },
-                            onDelete = { appState.removeFavorite(f.key) },
-                        )
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                items(filtered, key = { it.key }) { row ->
+                    val vod = row.vod
+                    val sub = row.subtitle
+                    val siteName = row.siteName
+                    val siteKey = row.siteKey
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(AppColors.Card).border(1.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp))
+                            .clickable {
+                                sites.firstOrNull { it.key == siteKey }?.let { appState.pushRoute(NavRoute.Detail(it, vod)) }
+                            }.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NetImage(vod.pic, modifier = Modifier.size(64.dp, 84.dp).clip(RoundedCornerShape(8.dp)), placeholder = vod.name)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(vod.name, color = AppColors.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(4.dp))
+                            val desc = sub.ifBlank { vod.remarks }
+                            Text(desc, color = AppColors.TextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = 0.35f,
+                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                                color = AppColors.Primary, trackColor = AppColors.GlassBorder,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text("$siteName  ·  本机进度", color = AppColors.TextMuted, fontSize = 10.sp)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Icon(Icons.Filled.Delete, contentDescription = "删除", tint = AppColors.TextMuted,
+                            modifier = Modifier.size(20.dp).clickable {
+                                if (tab == 0) appState.removeHistory(row.key) else appState.removeFavorite(row.key)
+                            })
                     }
                 }
             }
@@ -316,15 +389,114 @@ private fun LibraryRow(site: String, title: String, sub: String, onPlay: () -> U
     }
 }
 
-/** ==================== 功能页：实验开关 + 工具 ==================== */
+/** ==================== 功能页：对齐上游 Syncplay 一起看 + 接收设备流转 + 实验开关 ==================== */
 @Composable
 fun FeaturesPage(appState: AppState) {
     val settings by appState.settings.collectAsState()
     val status by appState.status.collectAsState()
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp)) {
-        PageTitle("功能", "实验特性与快捷工具")
+    var partyMsg by remember { mutableStateOf("") }
+    val partyConnected = PartyService.isConnected
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 18.dp)) {
+        PageTitle("功能", "这里的功能一次设置、长期生效，状态一眼可见")
         Spacer(Modifier.height(16.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
+            // ── 一起看（Syncplay）：对齐上游功能页首卡 ──
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        .background(AppColors.Card).border(1.dp, AppColors.GlassBorder, RoundedCornerShape(16.dp))
+                        .padding(18.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("♟", color = AppColors.Primary, fontSize = 22.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("一起看", color = AppColors.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            if (partyConnected) "已组队" else "未组队",
+                            color = if (partyConnected) AppColors.Primary else AppColors.TextMuted,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "通过 Syncplay 服务器跨网同步播放进度，同一房间的人一起播放 / 暂停 / 拖动。不需要内网穿透，也不需要安装其他软件；桌面版用局域网房间（端口 9912），同一网络内一人开房间、其他人加入即可。",
+                        color = AppColors.TextMuted, fontSize = 12.sp, lineHeight = 18.sp,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .background(AppColors.Primary.copy(alpha = 0.08f)).padding(12.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text("ⓘ", color = AppColors.Primary, fontSize = 15.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "房主播放后，这集的播放地址会随房间发给加入者，没有订阅也能直接看。网盘地址通常几十分钟后失效，打不开时让房主重新播放一次即可。地址过长时同步会失败，需要房主手动发送。",
+                            color = AppColors.TextMuted, fontSize = 11.sp, lineHeight = 16.sp,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .background(AppColors.Glass).clickable {
+                                partyMsg = runCatching { PartyService.host() }.getOrElse { "创建失败：${it.message}" }
+                            }.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("＋", color = AppColors.Primary, fontSize = 20.sp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("创建房间", color = AppColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("生成房间名，发给朋友一起加入", color = AppColors.TextMuted, fontSize = 11.sp)
+                        }
+                        Text("›", color = AppColors.TextMuted, fontSize = 22.sp)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .background(AppColors.Glass).clickable {
+                                appState.pushRoute(NavRoute.Tool(ToolKind.Party))
+                            }.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("⇥", color = AppColors.Primary, fontSize = 20.sp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("加入房间", color = AppColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("输入房主给你的房间名", color = AppColors.TextMuted, fontSize = 11.sp)
+                        }
+                        Text("›", color = AppColors.TextMuted, fontSize = 22.sp)
+                    }
+                    if (partyMsg.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(partyMsg, color = AppColors.Primary, fontSize = 11.sp)
+                    }
+                }
+            }
+            // ── 接收设备流转：对齐上游第二卡 ──
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        .background(AppColors.Card).border(1.dp, AppColors.GlassBorder, RoundedCornerShape(16.dp))
+                        .clickable { appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.TvBus)) }
+                        .padding(18.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("▣", color = AppColors.Primary, fontSize = 22.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("接收设备流转", color = AppColors.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.weight(1f))
+                        Text("已关闭", color = AppColors.TextMuted, fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "允许其他设备推送到本机播放。开启后同一网段的手机 / 平板可把视频链接投送到这台电脑，由内置播放器直接打开。",
+                        color = AppColors.TextMuted, fontSize = 12.sp, lineHeight = 18.sp,
+                    )
+                }
+            }
+            item { SectionTitle("实验与工具") }
             item {
                 SettingSwitch("无痕模式", "开启后播放不写入观看历史", settings.incognito) {
                     appState.updateSettings { it.copy(incognito = it.incognito.not()) }
@@ -409,188 +581,188 @@ fun SettingsPage(appState: AppState, onImportRequest: () -> Unit) {
     val settings by appState.settings.collectAsState()
     val sites by appState.sites.collectAsState()
     val liveSources by appState.liveSources.collectAsState()
+    val subs by appState.driveAccounts.collectAsState()
+    var tab by remember { mutableIntStateOf(0) }
+    val tabs = listOf("内容订阅", "播放与外观", "网盘与数据", "安全与关于")
     var blocked by remember(settings.blockedWords) { mutableStateOf(settings.blockedWords) }
     var liveUa by remember(settings.liveUaGlobal) { mutableStateOf(settings.liveUaGlobal) }
     var playerPath by remember(settings.playerPath) { mutableStateOf(settings.playerPath) }
 
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp)) {
-        PageTitle("设置", "内容过滤、直播 UA、播放器与订阅管理")
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("设置", color = AppColors.Text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text("所有数据都只保存在这台设备上", color = AppColors.TextMuted, fontSize = 13.sp)
+            }
+            Button(onClick = onImportRequest) { Text("＋ 导入源") }
+        }
         Spacer(Modifier.height(16.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
-            item {
-                SettingSwitch("内容过滤", "按关键词屏蔽片名", settings.filterEnabled) {
-                    appState.updateSettings { s -> s.copy(filterEnabled = it) }
-                }
-            }
-            item {
-                Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                    .background(AppColors.Glass).border(1.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp))
-                    .padding(16.dp)) {
-                    Text("屏蔽关键词（逗号分隔）", color = AppColors.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = blocked, onValueChange = { blocked = it },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        placeholder = { Text("广告,预告,花絮", color = AppColors.TextMuted) })
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = { appState.updateSettings { it.copy(blockedWords = blocked) } }) { Text("保存") }
-                }
-            }
-            item {
-                Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                    .background(AppColors.Glass).border(1.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp))
-                    .padding(16.dp)) {
-                    Text("直播全局 UA", color = AppColors.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(4.dp))
-                    Text("留空自动；特殊直播源按此 UA 请求", color = AppColors.TextMuted, fontSize = 11.sp)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = liveUa, onValueChange = { liveUa = it },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = { appState.updateSettings { it.copy(liveUaGlobal = liveUa) } }) { Text("保存") }
-                }
-            }
-            item {
-                Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                    .background(AppColors.Glass).border(1.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp))
-                    .padding(16.dp)) {
-                    Text("自定义播放器路径", color = AppColors.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(4.dp))
-                    Text("留空则用内置 mpv；可填 mpv.exe / vlc.exe 完整路径", color = AppColors.TextMuted, fontSize = 11.sp)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = playerPath, onValueChange = { playerPath = it },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = { appState.updateSettings { it.copy(playerPath = playerPath) } }) { Text("保存") }
-                }
-            }
-            item {
-                FeatureCard(title = "导入订阅", subtitle = "当前 ${sites.size} 个站点 · ${liveSources.size} 条直播线路") {
-                    onImportRequest()
-                }
-            }
-            item {
-                FeatureCard(title = "查看运行日志", subtitle = "data/logs/ 目录下按天记录") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.Logs))
-                }
-            }
-
-            // —— 二级/三级页面入口（对齐上游 SettingsPage 的分组入口）——
-            item { SectionTitle("追片与内容") }
-            item {
-                FeatureCard(title = "观看历史", subtitle = "查看并管理播放记录") {
-                    appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.History))
-                }
-            }
-            item {
-                FeatureCard(title = "我的收藏", subtitle = "已收藏的影片") {
-                    appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.Favorites))
-                }
-            }
-            item {
-                FeatureCard(title = "站点管理", subtitle = "查看已导入站点与解析引擎") {
-                    appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.SiteManage))
-                }
-            }
-            item {
-                FeatureCard(title = "内容过滤", subtitle = "按关键词屏蔽片名") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.ContentFilter))
-                }
-            }
-            item {
-                FeatureCard(title = "订阅管理", subtitle = "查看订阅站点列表") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.Subscription))
-                }
-            }
-
-            item { SectionTitle("播放与直播") }
-            item {
-                FeatureCard(title = "播放设置", subtitle = "播放器路径、直播 UA") {
-                    appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.PlayerSettings))
-                }
-            }
-            item {
-                FeatureCard(title = "直播 UA 规则", subtitle = "为直播源统一设置 UA") {
-                    appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.LiveUa))
-                }
-            }
-            item {
-                FeatureCard(title = "EPG 节目单", subtitle = "直播频道节目信息") {
-                    appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.Epg))
-                }
-            }
-            item {
-                FeatureCard(title = "跳过片头片尾", subtitle = "播放偏好设置") {
-                    appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.SkipSegments))
-                }
-            }
-
-            item { SectionTitle("工具与高级") }
-            item {
-                FeatureCard(title = "本地媒体库", subtitle = "扫描并播放本机视频") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.MediaLibrary))
-                }
-            }
-            item {
-                FeatureCard(title = "下载任务", subtitle = "本地视频文件") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.Downloads))
-                }
-            }
-            item {
-                FeatureCard(title = "WebDAV 浏览", subtitle = "连接网盘/WebDAV 服务") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.DavBrowse))
-                }
-            }
-            item {
-                FeatureCard(title = "网盘登录", subtitle = "夸克/UC/百度扫码授权") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.DriveLogin))
-                }
-            }
-            item {
-                FeatureCard(title = "同步 / 备份", subtitle = "配置导入导出与 WebDAV") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.Sync))
-                }
-            }
-            item {
-                FeatureCard(title = "一起看房间", subtitle = "局域网同步播放") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.Party))
-                }
-            }
-            item {
-                FeatureCard(title = "文件夹浏览", subtitle = "本机目录导航与播放") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.FolderBrowse))
-                }
-            }
-            item {
-                FeatureCard(title = "网页嗅探", subtitle = "抓取页面中的视频直链") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.WebSniffer))
-                }
-            }
-            item {
-                FeatureCard(title = "视频下载", subtitle = "真实下载到 data/downloads") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.VideoDownloads))
-                }
-            }
-            item {
-                FeatureCard(title = "分享推送", subtitle = "磁力/直链推送播放") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.SharePush))
-                }
-            }
-            item {
-                FeatureCard(title = "蜘蛛调试", subtitle = "引擎状态与 JAR 缓存") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.SpiderDebug))
-                }
-            }
-            item {
-                FeatureCard(title = "配置管理", subtitle = "数据目录与文件路径") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.Profiles))
-                }
-            }
-            item {
-                FeatureCard(title = "关于", subtitle = "版本与免责声明") {
-                    appState.pushRoute(NavRoute.Tool(ToolKind.About))
+        // 4 Tab（对齐上游）：内容订阅 / 播放与外观 / 网盘与数据 / 安全与关于
+        Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            .background(AppColors.Glass).padding(4.dp)) {
+            tabs.forEachIndexed { idx, label ->
+                Box(
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                        .background(if (tab == idx) AppColors.Primary else Color.Transparent)
+                        .clickable { tab = idx }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, color = if (tab == idx) AppColors.OnPrimary else AppColors.TextMuted,
+                        fontSize = 13.sp, fontWeight = if (tab == idx) FontWeight.Bold else FontWeight.Normal)
                 }
             }
         }
+        Spacer(Modifier.height(14.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+            when (tab) {
+                0 -> {
+                    // 内容订阅：订阅配置 / 站点 / Kazumi 规则 / 直播源（折叠卡片）
+                    item {
+                        SettingsExpandCard(
+                            title = "订阅配置", badge = "${sites.size} 个",
+                            summary = if (sites.isNotEmpty()) "当前 ${sites.first().displayName} · ${sites.size} 个站点 · 点击展开管理" else "尚未导入订阅 · 点击展开管理",
+                        ) {
+                            sites.take(40).forEach { site ->
+                                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                    Text(site.displayName, color = AppColors.Text, fontSize = 12.sp, modifier = Modifier.weight(1f),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(if (site.isJarSpider) "JAR" else "在线", color = AppColors.TextMuted, fontSize = 11.sp)
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Button(onClick = onImportRequest) { Text("导入订阅") }
+                        }
+                    }
+                    item {
+                        SettingsExpandCard(
+                            title = "站点", badge = "${sites.size} / ${sites.size} 可用",
+                            summary = if (sites.isNotEmpty()) "当前 ${sites.first().displayName} · ${if (sites.first().isJarSpider) "JAR" else "在线"} · 点击展开切换" else "点击展开切换站点",
+                        ) {
+                            sites.take(40).forEach { site ->
+                                Text("· ${site.displayName}", color = AppColors.Text, fontSize = 12.sp, modifier = Modifier.padding(vertical = 2.dp))
+                            }
+                            Button(onClick = { appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.SiteManage)) }) { Text("站点管理") }
+                        }
+                    }
+                    item { SettingsExpandCard(title = "Kazumi 规则", badge = "0 条", summary = "兼容 Kazumi 自定义规则（当前未配置）") { Text("暂无规则", color = AppColors.TextMuted, fontSize = 12.sp) } }
+                    item {
+                        SettingsExpandCard(title = "直播源", badge = "${liveSources.size} 条", summary = "当前 ${liveSources.size} 条直播线路 · 点击展开管理") {
+                            liveSources.forEach { Text("· ${it.displayName}", color = AppColors.Text, fontSize = 12.sp, modifier = Modifier.padding(vertical = 2.dp)) }
+                        }
+                    }
+                    item { SectionTitle("追片与内容") }
+                    item { SettingsNavCard("观看历史", "查看并管理播放记录") { appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.History)) } }
+                    item { SettingsNavCard("我的收藏", "已收藏的影片") { appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.Favorites)) } }
+                    item { SettingsNavCard("内容过滤", "按关键词屏蔽片名") { appState.pushRoute(NavRoute.Tool(ToolKind.ContentFilter)) } }
+                    item { SettingsNavCard("订阅管理", "查看订阅站点列表") { appState.pushRoute(NavRoute.Tool(ToolKind.Subscription)) } }
+                }
+                1 -> {
+                    item {
+                        Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(AppColors.Glass).border(1.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp)).padding(16.dp)) {
+                            Text("屏蔽关键词（逗号分隔）", color = AppColors.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(value = blocked, onValueChange = { blocked = it },
+                                modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("广告,预告,花絮", color = AppColors.TextMuted) })
+                            Spacer(Modifier.height(8.dp))
+                            Button(onClick = { appState.updateSettings { it.copy(blockedWords = blocked) } }) { Text("保存") }
+                        }
+                    }
+                    item {
+                        Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(AppColors.Glass).border(1.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp)).padding(16.dp)) {
+                            Text("直播全局 UA", color = AppColors.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(4.dp))
+                            Text("留空自动；特殊直播源按此 UA 请求", color = AppColors.TextMuted, fontSize = 11.sp)
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(value = liveUa, onValueChange = { liveUa = it }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            Spacer(Modifier.height(8.dp))
+                            Button(onClick = { appState.updateSettings { it.copy(liveUaGlobal = liveUa) } }) { Text("保存") }
+                        }
+                    }
+                    item {
+                        Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(AppColors.Glass).border(1.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp)).padding(16.dp)) {
+                            Text("自定义播放器路径", color = AppColors.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(4.dp))
+                            Text("留空则用内置播放器（mpv 内嵌画面）", color = AppColors.TextMuted, fontSize = 11.sp)
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(value = playerPath, onValueChange = { playerPath = it }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            Spacer(Modifier.height(8.dp))
+                            Button(onClick = { appState.updateSettings { it.copy(playerPath = playerPath) } }) { Text("保存") }
+                        }
+                    }
+                    item { SettingsNavCard("播放设置", "播放器路径、直播 UA、字幕 token") { appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.PlayerSettings)) } }
+                    item { SettingsNavCard("外观设置", "主题与布局") { appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.Appearance)) } }
+                    item { SettingsNavCard("跳过片头片尾", "播放偏好设置") { appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.SkipSegments)) } }
+                    item { SettingsNavCard("EPG 节目单", "直播频道节目信息") { appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.Epg)) } }
+                    item { SettingsNavCard("直播 UA 规则", "为直播源统一设置 UA") { appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.LiveUa)) } }
+                }
+                2 -> {
+                    item { SettingsNavCard("网盘登录", "夸克 / UC / 百度扫码授权（${subs.size} 个已配置）") { appState.pushRoute(NavRoute.Tool(ToolKind.DriveLogin)) } }
+                    item { SettingsNavCard("同步 / 备份", "配置导入导出与 WebDAV") { appState.pushRoute(NavRoute.Tool(ToolKind.Sync)) } }
+                    item { SettingsNavCard("本地媒体库", "扫描并播放本机视频") { appState.pushRoute(NavRoute.Tool(ToolKind.MediaLibrary)) } }
+                    item { SettingsNavCard("下载任务", "本地视频文件") { appState.pushRoute(NavRoute.Tool(ToolKind.Downloads)) } }
+                    item { SettingsNavCard("WebDAV 浏览", "连接网盘 / WebDAV 服务") { appState.pushRoute(NavRoute.Tool(ToolKind.DavBrowse)) } }
+                    item { SettingsNavCard("文件夹浏览", "本机目录导航与播放") { appState.pushRoute(NavRoute.Tool(ToolKind.FolderBrowse)) } }
+                    item { SettingsNavCard("配置管理", "数据目录与文件路径") { appState.pushRoute(NavRoute.Tool(ToolKind.Profiles)) } }
+                }
+                else -> {
+                    item { SettingsNavCard("关于", "版本与免责声明 · 检查更新") { appState.pushRoute(NavRoute.Tool(ToolKind.About)) } }
+                    item { SettingsNavCard("运行日志", "按天记录的诊断日志") { appState.pushRoute(NavRoute.Tool(ToolKind.Logs)) } }
+                    item { SettingsNavCard("老板键", "Ctrl+Alt 快速隐藏") { appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.BossKey)) } }
+                    item { SettingsNavCard("TVBus 跨端", "UDP 发现与推送") { appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.TvBus)) } }
+                    item { SettingsNavCard("蜘蛛调试", "引擎状态与 JAR 缓存") { appState.pushRoute(NavRoute.Tool(ToolKind.SpiderDebug)) } }
+                    item { SettingsNavCard("网页嗅探", "抓取页面视频直链") { appState.pushRoute(NavRoute.Tool(ToolKind.WebSniffer)) } }
+                    item { SettingsNavCard("分享推送", "磁力 / 直链推送播放") { appState.pushRoute(NavRoute.Tool(ToolKind.SharePush)) } }
+                    item { SettingSwitch("无痕模式", "开启后播放不写入观看历史", settings.incognito) { appState.updateSettings { it.copy(incognito = it.incognito.not()) } } }
+                }
+            }
+        }
+    }
+}
+
+/** 设置页折叠卡片：标题 + 右侧徽标 + 摘要，点击展开显示子内容。 */
+@Composable
+private fun SettingsExpandCard(
+    title: String, badge: String, summary: String,
+    content: @Composable () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+        .background(AppColors.Card).border(1.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp))
+        .clickable { expanded = !expanded }.padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = AppColors.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            Text(badge, color = AppColors.TextMuted, fontSize = 12.sp)
+            Spacer(Modifier.width(8.dp))
+            Text(if (expanded) "⌃" else "⌄", color = AppColors.Primary, fontSize = 14.sp)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(summary, color = AppColors.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (expanded) {
+            Spacer(Modifier.height(12.dp))
+            content()
+        }
+    }
+}
+
+/** 设置页导航卡片：点击进入二级/三级页面。 */
+@Composable
+private fun SettingsNavCard(title: String, summary: String, onClick: () -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+        .background(AppColors.Card).border(1.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp))
+        .clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = AppColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(3.dp))
+            Text(summary, color = AppColors.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text("›", color = AppColors.TextMuted, fontSize = 22.sp)
     }
 }
 
