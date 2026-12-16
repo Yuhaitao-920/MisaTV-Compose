@@ -132,7 +132,7 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
 
             item {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    Text("${vod.name} ${episodes.getOrNull(epIndex)?.name.orElseBlank()}",
+                    Text("${vod.name}${(episodes.getOrNull(epIndex)?.name ?: "").orElseBlank()}",
                         color = AppColors.Text, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(10.dp))
