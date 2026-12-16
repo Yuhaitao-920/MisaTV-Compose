@@ -170,6 +170,7 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
     - 次生根因：JVM 17 缺 11 个 `--add-opens`（尤其 `java.base/sun.net.www.protocol.jar`）→ unidbg 解包时 `Init.init` 抛 `InaccessibleObjectException`，进程直接退出；且缺 `-Dtvbox.d2j.java/cp/cache` → 解包产物落不到 `native/runtime_dex`。
     - 修复（`JvmRuntime.kt` / `SpiderHostBridge.kt` / `PlaybackScanSession.kt`）：①`buildClassPath()` 显式排除 `shell-shim.jar`；②新增 `jvmCommonArgs()`（11 个 add-opens + security manager allow + UTF-8 编解码）与 `nativeProps()`（dynarmic 后端、work/patch/d2j/spiderCacheDir），serve 与 --hold 扫码共用；③stderr 消费线程记录 `[native-bridge]` / `[ShellShim]` / `[Init]` 诊断行，便于下次一眼定位。
     - **修复前用 v12 数据 + 内置 JRE 手动实测**：不排除 shell-shim → `getSpider` null；排除并补齐参数 → native-bridge 日志出现「运行时 dex 载荷补丁就绪…3 个类」，`homeContent` **4.1 秒返回真实豆瓣数据**（`复仇者联盟5`/`云初令` 等 16 条 + 7 个分类）。这证明根因与修复路径均已验证，非推测。
+    - **第一次构建踩坑（run `49739897236` failure）**：KDoc 里写了 `payloads/*.patched`，Kotlin 把注释中的星斜组合当作**嵌套块注释起点**，吞掉文件后半段 → JvmRuntime 语法错，连带所有引用它的类报 Unresolved。改成“payloads 目录的 .patched 产物”后重跑（这正是 v3 里程碑记录过的同类坑，勿再犯）。
     - 交付待填：`MisaTV-Desktop-便携版-v13.zip`（run 号/MD5 构建后补）。真机验证口径：首页不再出现 NPE「加载失败」，日志出现 `运行时 dex 载荷补丁就绪` 且海报网格加载成功。
 
 ### 当前交付状态

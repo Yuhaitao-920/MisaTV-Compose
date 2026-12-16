@@ -76,7 +76,7 @@ object JvmRuntime {
     /**
      * 加固壳原生桥参数。首次调用时 SpiderHost 会用 native-bridge.jar + unidbg 执行
      * 壳内 ARM .so，把加密 payload 解到 native/runtime_dex/，并把改写后的 DexNative
-     * 放进 spider_cache/payloads/*.patched（由 SpiderHost 自己加到 spider jar 前面）。
+     * 放进 spider_cache/payloads 目录的 .patched 产物（由 SpiderHost 自己加到 spider jar 前面）。
      */
     fun nativeProps(javaExe: String, scanDialogs: Boolean = false): List<String> {
         val cache = DesktopPaths.spiderCacheDir()
