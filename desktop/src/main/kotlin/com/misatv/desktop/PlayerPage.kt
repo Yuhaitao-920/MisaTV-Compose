@@ -272,7 +272,7 @@ private fun pickSubtitle(): String? {
         val chooser = javax.swing.JFileChooser().apply {
             dialogTitle = "选择外挂字幕"
             fileSelectionMode = javax.swing.JFileChooser.FILES_ONLY
-            fileFilter = object : javax.swing.filechooser.FileNameExtensionFilter(
+            fileFilter = javax.swing.filechooser.FileNameExtensionFilter(
                 "字幕文件 (srt/ass/ssa/vtt/sub)", "srt", "ass", "ssa", "vtt", "sub",
             )
         }
