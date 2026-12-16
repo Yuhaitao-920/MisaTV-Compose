@@ -91,7 +91,14 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
         val outro = settings.skipOutroSec.toDouble()
         var introApplied = false
         var outroApplied = false
+        // IPC 连接在后台线程进行；状态跟随真实连接结果，不再无条件显示"播放中"。
+        val connectDeadline = System.currentTimeMillis() + 18_000
         while (true) {
+            status = when {
+                c.isConnected() -> "播放中（本机 mpv）"
+                System.currentTimeMillis() > connectDeadline -> "控制未连接（本机 mpv 独立播放）"
+                else -> "本机 mpv 控制连接中…"
+            }
             val d = c.duration(); val p = c.timePos()
             if (d > 0) { duration = d.toFloat(); position = p.toFloat().coerceIn(0f, d.toFloat()) }
             isPaused = c.paused()

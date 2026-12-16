@@ -31,11 +31,15 @@ class MpvController(private val pipeName: String) {
         fun attach(name: String): MpvController = MpvController(name).also { current = it }
     }
 
+    /** IPC 是否已连通——UI 用它显示真实状态，避免 mpv 已退出仍显示"播放中"。 */
+    fun isConnected(): Boolean = connected.get()
+
     /** 等待 mpv 建好管道后连接（播放器进程启动有一小段延迟，最多等 15 秒）。 */
     fun connect(timeoutMs: Long = 15_000) {
         if (connected.get()) return
         val path = pipePath(pipeName)
         val deadline = System.currentTimeMillis() + timeoutMs
+        var logged = 0
         while (System.currentTimeMillis() < deadline) {
             try {
                 val f = RandomAccessFile(path, "rw")
@@ -43,7 +47,12 @@ class MpvController(private val pipeName: String) {
                 connected.set(true)
                 DesktopLog.log("MpvIPC", "已连接 $path")
                 return
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                // 只记前三条，避免 15 秒内刷 125 行重复日志；异常类型能区分
+                // "管道还没建好" 与 "权限/路径被改写"。
+                if (logged++ < 3) {
+                    DesktopLog.warn("MpvIPC", "等待管道 $path: ${e.javaClass.simpleName}: ${e.message}")
+                }
                 Thread.sleep(120)
             }
         }

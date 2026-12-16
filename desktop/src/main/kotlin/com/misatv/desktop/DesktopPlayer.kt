@@ -99,6 +99,14 @@ object DesktopPlayer {
             }
             Player.Kind.MPV -> buildList {
                 add(player.path)
+                // 用户 mpv.conf 可能覆盖 IPC / 音频 / 视频输出，命令行优先且禁用外部配置，
+                // 避免"管道名正确但 mpv 没建管道"的幽灵问题。
+                add("--no-config")
+                // 上游加固壳返回的 /chunk 直链没有常见视频扩展名，ytdl_hook 会先尝试外部
+                // youtube-dl 并打印一堆失败；直接关掉可缩短起播时间。
+                add("--ytdl=no")
+                // 取流结束后保留窗口与 IPC，控制页仍能读到正确时长/进度。
+                add("--keep-open=yes")
                 if (req.ipcPipe.isNotBlank()) {
                     // 与 MpvController 共用同一路径生成，避免手写转义层数不一致。
                     add("--input-ipc-server=${MpvController.pipePath(req.ipcPipe)}")
@@ -126,14 +134,25 @@ object DesktopPlayer {
         val player = detect() ?: throw IllegalStateException(
             "未找到可用播放器。内置 mpv 释放失败，请安装 VLC/mpv 或在 data/player-path.txt 写入播放器路径。"
         )
-        DesktopLog.log("DesktopPlayer", "使用 ${player.kind}: ${player.path} -> ${req.url.take(80)}")
-        val pb = ProcessBuilder(buildCommand(player, req))
+        val cmd = buildCommand(player, req)
+        // 记录完整命令行：IPC 失败时可以直接核对 mpv 收到的管道名和头文件。
+        DesktopLog.log("DesktopPlayer", "启动命令: ${cmd.joinToString(" ") { if (it.contains(" ")) "\"$it\"" else it }}")
+        val pb = ProcessBuilder(cmd)
         pb.redirectErrorStream(true)
-        // 丢弃播放器输出，避免管道写满卡死
+        // 播放器输出不再静默丢弃：首 120 行写入日志，IPC 连不上时能直接看到 mpv 的报错。
         val p = pb.start()
-        Thread({ p.inputStream.bufferedReader().useLines { it.forEach { _ -> } } }, "player-out").apply {
-            isDaemon = true; start()
-        }
+        Thread({
+            var lines = 0
+            p.inputStream.bufferedReader().useLines { seq ->
+                seq.forEach { line ->
+                    if (lines++ < 120) DesktopLog.log("MpvOut", line.take(300))
+                }
+            }
+        }, "player-out").apply { isDaemon = true; start() }
+        Thread({
+            val code = p.waitFor()
+            DesktopLog.warn("MpvOut", "播放器进程退出 code=$code")
+        }, "player-watch").apply { isDaemon = true; start() }
         p
     }
 }
