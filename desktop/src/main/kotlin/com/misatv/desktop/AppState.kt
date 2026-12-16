@@ -83,6 +83,21 @@ data class Site(
         }
 }
 
+/** 订阅里的单条直播线路（对齐上游 LiveBean：name/api/type/url/ua/epg...）。 */
+@Serializable
+data class LiveSource(
+    val name: String = "",
+    val url: String = "",
+    @Serializable(with = ExtAsStringSerializer::class)
+    val type: String = "0",
+    val api: String = "",
+    val ua: String = "",
+    val epg: String = "",
+    val logo: String = "",
+) {
+    val displayName get() = name.ifBlank { url }
+}
+
 /** 订阅对象包裹层（兼容 {"sites":[...]} / {"list":[...]} 等常见格式）。 */
 @Serializable
 data class SubscriptionWrapper(
@@ -91,8 +106,11 @@ data class SubscriptionWrapper(
     val sources: List<Site> = emptyList(),
     val site: List<Site> = emptyList(),
     val spider: String = "",
+    val lives: List<LiveSource> = emptyList(),
+    val live: List<LiveSource> = emptyList(),
 ) {
     fun pick(): List<Site> = sites.ifEmpty { list.ifEmpty { sources.ifEmpty { site } } }
+    fun pickLives(): List<LiveSource> = lives.ifEmpty { live }
 }
 
 /** 引擎状态：决定 UI 显示骨架还是真实内容。 */
@@ -121,6 +139,22 @@ class AppState {
     private val _dialog = MutableStateFlow<DialogEvent?>(null)
     val dialog: StateFlow<DialogEvent?> = _dialog.asStateFlow()
 
+    // —— 追片（历史/收藏）——
+    private val _history = MutableStateFlow<List<HistItem>>(DesktopStore.loadHistory())
+    val history: StateFlow<List<HistItem>> = _history.asStateFlow()
+    private val _favorites = MutableStateFlow<List<FavItem>>(DesktopStore.loadFavorites())
+    val favorites: StateFlow<List<FavItem>> = _favorites.asStateFlow()
+    private val _searchHistory = MutableStateFlow<List<String>>(DesktopStore.loadSearchHistory())
+    val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
+
+    // —— 设置（无痕/内容过滤/直播 UA/播放器/实验开关）——
+    private val _settings = MutableStateFlow<DesktopSettings>(DesktopStore.loadSettings())
+    val settings: StateFlow<DesktopSettings> = _settings.asStateFlow()
+
+    // —— 直播线路（订阅 lives 字段）——
+    private val _liveSources = MutableStateFlow<List<LiveSource>>(emptyList())
+    val liveSources: StateFlow<List<LiveSource>> = _liveSources.asStateFlow()
+
     // 订阅顶层 spider 字段（全局 JAR），prepareJar 时下载并交给引擎。
     @Volatile
     private var globalSpider = ""
@@ -140,6 +174,7 @@ class AppState {
                 val text = cached.readText()
                 val sites = parseSubscription(text)
                 globalSpider = parseGlobalSpider(text)
+                _liveSources.value = parseLiveSources(text)
                 if (sites.isNotEmpty()) {
                     _sites.value = sites
                     _status.value = "${sites.size} 个站点（缓存，准备引擎…）"
@@ -164,6 +199,7 @@ class AppState {
                 if (sites.isEmpty()) throw IllegalStateException("未解析出站点")
                 DesktopPaths.subscriptionFile().writeText(text)
                 globalSpider = parseGlobalSpider(text)
+                _liveSources.value = parseLiveSources(text)
                 _sites.value = sites
                 _status.value = "已导入 ${sites.size} 个站点"
                 DesktopLog.log("AppState", "导入订阅成功 ${sites.size} 站")
@@ -182,6 +218,13 @@ class AppState {
         if (raw.startsWith("[")) return@runCatching ""
         json.decodeFromString<SubscriptionWrapper>(raw).spider
     }.getOrDefault("")
+
+    /** 解析订阅里的直播线路（lives / live 字段）。 */
+    private fun parseLiveSources(text: String): List<LiveSource> = runCatching {
+        val raw = text.trim()
+        if (raw.startsWith("[")) return@runCatching emptyList()
+        json.decodeFromString<SubscriptionWrapper>(raw).pickLives()
+    }.getOrDefault(emptyList())
 
     /** 解析订阅 JSON：用 @Serializable 直接 decode，兼容纯数组与常见包裹层。 */
     private fun parseSubscription(text: String): List<Site> {
@@ -296,11 +339,12 @@ class AppState {
     }
 
     /** 取链并调用本机播放器播放。返回诊断信息。 */
-    fun play(site: Site, flag: String, playId: String, title: String = "") {
+    fun play(site: Site, flag: String, playId: String, title: String = "", vod: VodBrief? = null) {
         val onResult: (Result<String>) -> Unit = { res ->
             res.onSuccess { raw ->
                 val pr = parseDesktopPlayResult(raw)
                 if (!pr.url.isNullOrBlank()) {
+                    if (vod != null) addHistory(site, vod, flag)
                     DesktopPlayer.play(
                         DesktopPlayer.PlayRequest(pr.url!!, pr.headers, title.ifBlank { site.displayName })
                     ).onFailure { e -> DesktopLog.warn("AppState", "播放失败: ${e.message}") }
@@ -336,6 +380,190 @@ class AppState {
         scanSession?.close()
         scanSession = null
         _dialog.value = null
+    }
+
+    // ==================== 追片：历史 / 收藏 ====================
+
+    /** 记录一次播放到历史（无痕模式跳过）；站点+视频ID 去重，最新在前，上限 300。 */
+    fun addHistory(site: Site, vod: VodBrief, episodeName: String = "") {
+        if (_settings.value.incognito) {
+            DesktopLog.log("History", "无痕模式：跳过记录 ${vod.name}")
+            return
+        }
+        val item = HistItem(site.key, site.displayName, vod, episodeName, System.currentTimeMillis())
+        val next = listOf(item) + _history.value.filterNot { it.key == item.key }
+        _history.value = next.take(300)
+        DesktopStore.saveHistory(_history.value)
+    }
+
+    fun removeHistory(key: String) {
+        _history.value = _history.value.filterNot { it.key == key }
+        DesktopStore.saveHistory(_history.value)
+    }
+
+    fun clearHistory() {
+        _history.value = emptyList()
+        DesktopStore.saveHistory(emptyList())
+    }
+
+    fun isFavorite(siteKey: String, vod: VodBrief): Boolean {
+        val key = "$siteKey|${vod.id.ifBlank { vod.name }}"
+        return _favorites.value.any { it.key == key }
+    }
+
+    /** 收藏/取消收藏，返回操作后是否为收藏态。 */
+    fun toggleFavorite(site: Site, vod: VodBrief): Boolean {
+        val item = FavItem(site.key, site.displayName, vod, System.currentTimeMillis())
+        val existed = _favorites.value.any { it.key == item.key }
+        _favorites.value = if (existed) {
+            _favorites.value.filterNot { it.key == item.key }
+        } else {
+            listOf(item) + _favorites.value
+        }
+        DesktopStore.saveFavorites(_favorites.value)
+        return !existed
+    }
+
+    fun removeFavorite(key: String) {
+        _favorites.value = _favorites.value.filterNot { it.key == key }
+        DesktopStore.saveFavorites(_favorites.value)
+    }
+
+    fun clearFavorites() {
+        _favorites.value = emptyList()
+        DesktopStore.saveFavorites(emptyList())
+    }
+
+    // ==================== 搜索历史 ====================
+
+    fun addSearchHistory(keyword: String) {
+        val k = keyword.trim()
+        if (k.isEmpty()) return
+        _searchHistory.value = (listOf(k) + _searchHistory.value.filterNot { it == k }).distinct().take(12)
+        DesktopStore.saveSearchHistory(_searchHistory.value)
+    }
+
+    fun clearSearchHistory() {
+        _searchHistory.value = emptyList()
+        DesktopStore.saveSearchHistory(emptyList())
+    }
+
+    // ==================== 设置 ====================
+
+    fun updateSettings(block: (DesktopSettings) -> DesktopSettings) {
+        val next = block(_settings.value)
+        _settings.value = next
+        DesktopStore.saveSettings(next)
+        // 播放器自定义路径同步给 DesktopPlayer（其 detect 优先读该文件或内置 mpv）。
+        DesktopPaths.root().let { dir ->
+            val f = java.io.File(dir, "player-path.txt")
+            runCatching {
+                if (next.playerPath.isBlank()) { if (f.exists()) f.delete() }
+                else f.writeText(next.playerPath.trim().trim('"'))
+            }
+        }
+    }
+
+    /** 内容过滤（对齐上游 ContentFilter）：按片名屏蔽关键词，返回过滤后的列表。 */
+    fun filterVods(vods: List<VodBrief>): List<VodBrief> {
+        val s = _settings.value
+        if (!s.filterEnabled || s.blockedList.isEmpty()) return vods
+        return vods.filterNot { vod -> s.blockedList.any { w -> vod.name.contains(w, ignoreCase = true) } }
+    }
+
+    // ==================== 全站并发搜索 ====================
+
+    data class SearchHit(val site: Site, val vod: VodBrief)
+
+    /**
+     * 全站并发搜索（对齐 Android Repository.search 的并发+分批回填）。
+     * 每个可搜索站点并发调用 searchContent，任一站点出结果即通过 onBatch 回填；
+     * generation 自增用于丢弃旧关键词的迟到结果。
+     */
+    fun searchAll(
+        query: String,
+        onBatch: (List<SearchHit>) -> Unit,
+        onDone: (Int) -> Unit = {},
+    ): Int {
+        val gen = searchGeneration.incrementAndGet()
+        val keywords = query.trim()
+        if (keywords.isEmpty()) { onBatch(emptyList()); onDone(gen); return gen }
+        addSearchHistory(keywords)
+        val targets = _sites.value.filter { it.searchable != 0 }
+        if (targets.isEmpty()) { onBatch(emptyList()); onDone(gen); return gen }
+        val acc = java.util.Collections.synchronizedMap(LinkedHashMap<String, SearchHit>())
+        var finished = java.util.concurrent.atomic.AtomicInteger(0)
+        targets.forEach { site ->
+            scope.launch {
+                runCatching {
+                    val reply = bridge?.takeIf { it.isAlive() }?.call(
+                        site.className, "searchContent",
+                        listOf(site.ext, keywords, "1"), timeoutMs = 45_000,
+                    )
+                    if (reply?.ok == true) {
+                        val raw = reply.data.trim()
+                        val listJson = if (raw.startsWith("{")) {
+                            (json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject)
+                                ?.get("list")?.toString() ?: "[]"
+                        } else raw
+                        val vods = runCatching {
+                            json.decodeFromString<List<VodBrief>>(listJson)
+                        }.getOrDefault(emptyList())
+                        vods
+                    } else emptyList()
+                }.getOrDefault(emptyList()).let { vods ->
+                    if (gen == searchGeneration.get()) {
+                        val filtered = filterVods(vods)
+                        filtered.forEach { vod ->
+                            val key = "${site.key}|${vod.id.ifBlank { vod.name }}"
+                            acc.putIfAbsent(key, SearchHit(site, vod))
+                        }
+                        onBatch(acc.values.toList())
+                    }
+                }
+                if (finished.incrementAndGet() == targets.size && gen == searchGeneration.get()) {
+                    onDone(gen)
+                }
+            }
+        }
+        return gen
+    }
+
+    private val searchGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+
+    // ==================== 直播 ====================
+
+    /** 拉取单条直播线路清单并解析为频道（url 可为清单地址，也可是内联 m3u/txt）。 */
+    fun loadLiveChannels(source: LiveSource, onResult: (Result<List<LiveChannel>>) -> Unit) {
+        scope.launch {
+            val res = runCatching {
+                val content = source.url.trim().let { u ->
+                    if (u.startsWith("http://") || u.startsWith("https://")) {
+                        if (LiveData.isDirectPlaylist(u)) return@let ""
+                        val req = Request.Builder().url(u).build()
+                        http.newCall(req).execute().use { it.body?.string().orEmpty() }
+                    } else u // 内联清单
+                }
+                if (LiveData.isDirectPlaylist(content) || content.isBlank()) {
+                    LiveData.directStream(source.displayName, source.url, source.displayName)
+                } else {
+                    LiveData.parse(content, source.displayName, source.ua, "")
+                }
+            }
+            onResult(res)
+        }
+    }
+
+    /** 直播频道直连播放：url + 逐频道 header/ua/referer → 内置 mpv。 */
+    fun playLiveChannel(ch: LiveChannel, title: String = "") {
+        val headers = ch.header.toMutableMap()
+        if (ch.ua.isNotBlank()) headers.putIfAbsent("User-Agent", ch.ua)
+        if (ch.referer.isNotBlank()) headers.putIfAbsent("Referer", ch.referer)
+        val globalUa = _settings.value.liveUaGlobal.trim()
+        if (globalUa.isNotBlank()) headers.putIfAbsent("User-Agent", globalUa)
+        DesktopPlayer.play(
+            DesktopPlayer.PlayRequest(ch.url, headers, title.ifBlank { ch.name })
+        ).onFailure { e -> DesktopLog.warn("Live", "直播播放失败: ${e.message}") }
     }
 }
 

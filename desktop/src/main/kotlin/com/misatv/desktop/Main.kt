@@ -88,15 +88,27 @@ fun main() = application {
 @Composable
 private fun AppShell(appState: AppState) {
     var selected by remember { mutableStateOf(Tab.Home) }
+    var showImport by remember { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxSize().background(AppColors.appBackground)) {
         Column(modifier = Modifier.fillMaxSize()) {
             when (selected) {
-                Tab.Home -> HomePage(appState)
-                else -> PlaceholderPage(selected)
+                Tab.Home -> HomePage(appState, onImportRequest = { showImport = true })
+                Tab.Search -> SearchPage(appState)
+                Tab.Live -> LivePage(appState)
+                Tab.Library -> LibraryPage(appState)
+                Tab.Features -> FeaturesPage(appState)
+                Tab.Settings -> SettingsPage(appState, onImportRequest = { showImport = true })
             }
             Spacer(modifier = Modifier.weight(1f))
             BottomBar(selected = selected, onSelect = { selected = it })
+        }
+        // 订阅导入对话框（首页与设置页共用）。
+        if (showImport) {
+            ImportDialog(
+                onDismiss = { showImport = false },
+                onImport = { text -> appState.importSubscription(text); showImport = false },
+            )
         }
         // 蜘蛛原生对话框（扫码登录/配置中心）：事件到来自行弹窗。
         SpiderDialogHost(appState)
@@ -104,11 +116,10 @@ private fun AppShell(appState: AppState) {
 }
 
 @Composable
-private fun HomePage(appState: AppState) {
+private fun HomePage(appState: AppState, onImportRequest: () -> Unit) {
     val sites by appState.sites.collectAsState()
     val status by appState.status.collectAsState()
     val engine by appState.engine.collectAsState()
-    var showImport by remember { mutableStateOf(false) }
     var openSite by remember { mutableStateOf<Site?>(null) }
 
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 20.dp)) {
@@ -127,7 +138,7 @@ private fun HomePage(appState: AppState) {
             Text("MisaTV", color = AppColors.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
             Text("  ·  桌面版", color = AppColors.TextMuted, fontSize = 13.sp)
             Spacer(Modifier.weight(1f))
-            Box(modifier = Modifier.clip(RoundedCornerShape(20.dp)).clickable { showImport = true }) {
+            Box(modifier = Modifier.clip(RoundedCornerShape(20.dp)).clickable { onImportRequest() }) {
                 SitePill(if (sites.isEmpty()) "＋ 导入订阅" else status)
             }
         }
@@ -160,12 +171,6 @@ private fun HomePage(appState: AppState) {
         }
     }
 
-    if (showImport) {
-        ImportDialog(
-            onDismiss = { showImport = false },
-            onImport = { text -> appState.importSubscription(text); showImport = false },
-        )
-    }
     openSite?.let { site ->
         SiteContentWindow(site = site, appState = appState, onClose = { openSite = null })
     }
@@ -335,38 +340,6 @@ private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
 }
 
 @Composable
-private fun PosterCard(label: String) {
-    val ratio = remember(label) { 0.72f + (label.length % 3) * 0.09f }
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(AppColors.Card)
-            .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(12.dp))
-            .padding(8.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height((150 * ratio).dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            AppColors.Primary.copy(alpha = 0.18f),
-                            Color(0xFF2A3550),
-                        ),
-                    ),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(label, color = AppColors.TextMuted, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-        }
-        Spacer(Modifier.height(8.dp))
-        Text("示例条目 · $label", color = AppColors.Text, fontSize = 12.sp, maxLines = 1)
-    }
-}
-
-@Composable
 private fun SitePill(text: String) {
     Box(
         modifier = Modifier
@@ -376,46 +349,6 @@ private fun SitePill(text: String) {
             .padding(horizontal = 14.dp, vertical = 7.dp),
     ) {
         Text(text, color = AppColors.TextMuted, fontSize = 12.sp)
-    }
-}
-
-@Composable
-private fun PlaceholderPage(tab: Tab) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(28.dp),
-    ) {
-        Text(tab.label, color = AppColors.Text, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "${tab.label}页面骨架 · 待移植",
-            color = AppColors.TextMuted,
-            fontSize = 14.sp,
-        )
-        Spacer(Modifier.height(24.dp))
-        repeat(4) { index ->
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(88.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(AppColors.Glass)
-                    .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp))
-                    .padding(18.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Column {
-                    Text("内容卡片 ${index + 1}", color = AppColors.Text, fontSize = 15.sp)
-                    Spacer(Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { 0.35f + index * 0.15f },
-                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                        color = AppColors.Primary,
-                        trackColor = AppColors.GlassBorder,
-                    )
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-        }
     }
 }
 
