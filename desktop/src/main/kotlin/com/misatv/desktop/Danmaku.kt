@@ -16,7 +16,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * 外部弹幕（对齐上游 services/danmaku/* + Android danmaku/*）：
+ * 外部弹幕（对齐上游 services/danmaku 目录 + Android danmaku 目录）：
  * 搜索番剧 → 展开剧集 → 拉 B 站 XML/JSON → 解析弹幕条目 → 生成 ASS 字幕文件，
  * 交给 mpv 的 libass 通过 sub-add 动态加载（scroll 用 \move 滚动 / top / bottom）。
  *
