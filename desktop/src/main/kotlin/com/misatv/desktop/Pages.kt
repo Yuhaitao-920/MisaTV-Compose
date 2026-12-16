@@ -43,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -69,7 +70,11 @@ internal fun EmptyHint(text: String) {
 
 /** ==================== 搜索页：全站并发搜索 + 实时回填 ==================== */
 @Composable
-fun SearchPage(appState: AppState) {
+fun SearchPage(
+    appState: AppState,
+    initialQuery: String? = null,
+    onQueryConsumed: () -> Unit = {},
+) {
     var input by remember { mutableStateOf("") }
     var hits by remember { mutableStateOf<List<AppState.SearchHit>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
@@ -82,6 +87,13 @@ fun SearchPage(appState: AppState) {
         input = q
         hits = emptyList(); searching = true; sourceFilter = null
         appState.searchAll(q, onBatch = { batch -> hits = batch }, onDone = { searching = false })
+    }
+
+    LaunchedEffect(initialQuery) {
+        if (!initialQuery.isNullOrBlank()) {
+            doSearch(initialQuery)
+            onQueryConsumed()
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp)) {
@@ -136,7 +148,7 @@ fun SearchPage(appState: AppState) {
             if (!searching) EmptyHint(if (input.isBlank()) "输入片名开始搜索" else "没有找到相关资源")
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 170.dp),
+                columns = GridCells.Adaptive(minSize = 188.dp),
                 modifier = Modifier.fillMaxSize().weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -162,28 +174,12 @@ private fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun SearchHitCard(appState: AppState, hit: AppState.SearchHit) {
-    var isFav by remember(hit.site.key, hit.vod.id) { mutableStateOf(appState.isFavorite(hit.site.key, hit.vod)) }
-    Column(
-        modifier = Modifier.clip(RoundedCornerShape(10.dp))
-            .background(AppColors.Card)
-            .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(10.dp))
-            .clickable { appState.pushRoute(NavRoute.Detail(hit.site, hit.vod)) }
-            .padding(10.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(hit.site.displayName, color = AppColors.Primary, fontSize = 10.sp, modifier = Modifier.weight(1f))
-            Text(
-                if (isFav) "★ 已收藏" else "☆ 收藏",
-                color = if (isFav) AppColors.Primary else AppColors.TextMuted,
-                fontSize = 11.sp,
-                modifier = Modifier.clickable { isFav = appState.toggleFavorite(hit.site, hit.vod) },
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(hit.vod.name.ifBlank { "未命名" }, color = AppColors.Text, fontSize = 13.sp, maxLines = 2)
-        Spacer(Modifier.height(4.dp))
-        Text(hit.vod.remarks.ifBlank { "·" }, color = AppColors.TextMuted, fontSize = 11.sp, maxLines = 1)
-    }
+    // 上游搜索页是海报网格：封面 + 年份/评分 + 来源角标 + 悬浮播放按钮。
+    UpstreamPosterCard(
+        vod = hit.vod,
+        sourceName = hit.site.displayName,
+        onClick = { appState.pushRoute(NavRoute.Detail(hit.site, hit.vod)) },
+    )
 }
 
 /** ==================== 追片页：历史 / 收藏 分段 ==================== */
@@ -211,15 +207,20 @@ fun LibraryPage(appState: AppState) {
                     OutlinedButton(onClick = { appState.clearHistory() }) { Text("清空历史") }
                 }
                 Spacer(Modifier.height(8.dp))
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                    items(history) { h ->
-                        LibraryRow(
-                            h.siteName, h.vod.name, h.episodeName.ifBlank { h.vod.remarks },
-                            onPlay = {
-                                val site = sites.firstOrNull { it.key == h.siteKey }
-                                if (site != null) {
-                                    val (flag, id) = h.vod.firstPlay()
-                                    if (flag.isNotBlank() && id.isNotBlank()) appState.play(site, flag, id, h.vod.name, h.vod)
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 188.dp),
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    items(history, key = { it.key }) { h ->
+                        LibraryPoster(
+                            vod = h.vod,
+                            source = h.siteName,
+                            subtitle = h.episodeName.ifBlank { h.vod.remarks },
+                            onOpen = {
+                                sites.firstOrNull { it.key == h.siteKey }?.let { site ->
+                                    appState.pushRoute(NavRoute.Detail(site, h.vod))
                                 }
                             },
                             onDelete = { appState.removeHistory(h.key) },
@@ -235,15 +236,20 @@ fun LibraryPage(appState: AppState) {
                     OutlinedButton(onClick = { appState.clearFavorites() }) { Text("清空收藏") }
                 }
                 Spacer(Modifier.height(8.dp))
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                    items(favorites) { f ->
-                        LibraryRow(
-                            f.siteName, f.vod.name, f.vod.remarks,
-                            onPlay = {
-                                val site = sites.firstOrNull { it.key == f.siteKey }
-                                if (site != null) {
-                                    val (flag, id) = f.vod.firstPlay()
-                                    if (flag.isNotBlank() && id.isNotBlank()) appState.play(site, flag, id, f.vod.name, f.vod)
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 188.dp),
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    items(favorites, key = { it.key }) { f ->
+                        LibraryPoster(
+                            vod = f.vod,
+                            source = f.siteName,
+                            subtitle = f.vod.remarks,
+                            onOpen = {
+                                sites.firstOrNull { it.key == f.siteKey }?.let { site ->
+                                    appState.pushRoute(NavRoute.Detail(site, f.vod))
                                 }
                             },
                             onDelete = { appState.removeFavorite(f.key) },
@@ -264,6 +270,31 @@ private fun SegTab(label: String, selected: Boolean, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) { Text(label, color = if (selected) AppColors.OnPrimary else AppColors.Text, fontSize = 13.sp) }
+}
+
+@Composable
+private fun LibraryPoster(
+    vod: VodBrief,
+    source: String,
+    subtitle: String,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Box {
+        UpstreamPosterCard(
+            vod = vod.copy(remarks = subtitle.ifBlank { vod.remarks }),
+            sourceName = source,
+            onClick = onOpen,
+        )
+        Icon(
+            Icons.Filled.Delete,
+            contentDescription = "删除",
+            tint = AppColors.Text,
+            modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)
+                .clip(RoundedCornerShape(8.dp)).background(Color(0x99000000)).padding(6.dp)
+                .clickable(onClick = onDelete),
+        )
+    }
 }
 
 @Composable

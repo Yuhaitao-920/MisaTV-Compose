@@ -130,6 +130,17 @@ class AppState {
     private val _sites = MutableStateFlow<List<Site>>(emptyList())
     val sites: StateFlow<List<Site>> = _sites.asStateFlow()
 
+    // 当前站点：对齐上游 AppScope.activeSite，首页直接浏览它的内容，而不是先点开站点弹窗。
+    private val _activeSite = MutableStateFlow<Site?>(null)
+    val activeSite: StateFlow<Site?> = _activeSite.asStateFlow()
+    fun selectSite(site: Site?) { _activeSite.value = site }
+    private fun ensureActiveSite(list: List<Site>) {
+        if (list.isEmpty()) { _activeSite.value = null; return }
+        if (_activeSite.value == null || list.none { it.key == _activeSite.value?.key }) {
+            _activeSite.value = list.first()
+        }
+    }
+
     private val _engine = MutableStateFlow(EngineState.Idle)
     val engine: StateFlow<EngineState> = _engine.asStateFlow()
 
@@ -188,6 +199,7 @@ class AppState {
                 _liveSources.value = parseLiveSources(text)
                 if (sites.isNotEmpty()) {
                     _sites.value = sites
+                    ensureActiveSite(sites)
                     _status.value = "${sites.size} 个站点（缓存，准备引擎…）"
                     DesktopLog.log("AppState", "载入缓存订阅 ${sites.size} 站")
                     startEngine() // 冷启动后台准备引擎（含 JAR 下载/转换，可能较慢）
@@ -212,6 +224,7 @@ class AppState {
                 globalSpider = parseGlobalSpider(text)
                 _liveSources.value = parseLiveSources(text)
                 _sites.value = sites
+                ensureActiveSite(sites)
                 _status.value = "已导入 ${sites.size} 个站点"
                 DesktopLog.log("AppState", "导入订阅成功 ${sites.size} 站")
                 // 就绪后后台启动引擎
@@ -712,57 +725,82 @@ data class VodBrief(
     val score get() = remarks.ifBlank { "暂无评分" }
 }
 
-/** 筛选组（对齐上游 filters）。 */
+/** 筛选组（对齐上游 filters：name=key，values=可展示的筛选项文本）。 */
 data class FilterGroup(val name: String, val values: List<String>)
 
-/** 首页解析结果：视频列表 + 分类名 + 筛选项 + 总页数。 */
+/** 分类项：保留 type_id，首页点分类可直接调 categoryContent(tid, page, extend)。 */
+data class CategoryItem(
+    val id: String,
+    val name: String,
+    val filters: List<FilterGroup> = emptyList(),
+)
+
+/** 首页解析结果：视频列表 + 分类名 + 分类项 + 筛选项 + 总页数。 */
 data class HomeResult(
     val vods: List<VodBrief>,
     val categories: List<String>,
+    val categoryItems: List<CategoryItem> = emptyList(),
     val filterGroups: List<FilterGroup> = emptyList(),
     val pageCount: Int = 1,
 )
 
-/** 解析 homeContent 返回 JSON（{"class":[...],"list":[...]}）。 */
+/** 解析 homeContent 返回 JSON（{"class":[...],"list":[...],"filters":{...}}）。 */
 fun parseDesktopHome(raw: String): HomeResult = runCatching {
     val obj = playJson.parseToJsonElement(raw.trim()) as? kotlinx.serialization.json.JsonObject
         ?: return HomeResult(emptyList(), emptyList())
-    // 分类支持数组与对象两种形态（对齐 Android VodParser.parseCategories）
-    val cats = when (val c = obj["class"] ?: obj["classes"]) {
-        is kotlinx.serialization.json.JsonArray -> c.mapNotNull { el ->
-            (el as? kotlinx.serialization.json.JsonObject)?.get("type_name")
-                ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+    fun primitive(o: kotlinx.serialization.json.JsonObject?, vararg keys: String): String {
+        if (o == null) return ""
+        for (k in keys) {
+            val v = o[k] as? kotlinx.serialization.json.JsonPrimitive ?: continue
+            if (v.content.isNotBlank()) return v.content
         }
-        is kotlinx.serialization.json.JsonObject -> c.entries.mapNotNull { (_, v) ->
-            when (v) {
-                is kotlinx.serialization.json.JsonPrimitive -> v.content
-                is kotlinx.serialization.json.JsonObject ->
-                    (v["type_name"] as? kotlinx.serialization.json.JsonPrimitive)?.content
-                else -> null
+        return ""
+    }
+    // filters 以 type_id 为键；与上游 SortClass.filters 一致，筛选项只取展示文本。
+    val filterMap = mutableMapOf<String, List<FilterGroup>>()
+    (obj["filters"] as? kotlinx.serialization.json.JsonObject)?.entries?.forEach { (tid, gv) ->
+        val groups = mutableListOf<FilterGroup>()
+        (gv as? kotlinx.serialization.json.JsonObject)?.entries?.forEach { (_, one) ->
+            val g = one as? kotlinx.serialization.json.JsonObject ?: return@forEach
+            val name = primitive(g, "key", "name").ifBlank { return@forEach }
+            val values = mutableListOf<String>()
+            g.entries.forEach { (k, v) ->
+                if (k == "key" || k == "name") return@forEach
+                (v as? kotlinx.serialization.json.JsonArray)?.forEach { pair ->
+                    val arr = pair as? kotlinx.serialization.json.JsonArray ?: return@forEach
+                    val label = (arr.getOrNull(1) as? kotlinx.serialization.json.JsonPrimitive)?.content
+                        ?: (arr.getOrNull(0) as? kotlinx.serialization.json.JsonPrimitive)?.content
+                    if (!label.isNullOrBlank()) values.add(label)
+                }
             }
+            if (values.isNotEmpty()) groups.add(FilterGroup(name, values))
+        }
+        if (groups.isNotEmpty()) filterMap[tid] = groups
+    }
+    // 分类支持数组与对象两种形态（对齐 Android VodParser.parseCategories）。
+    val categoryItems = when (val c = obj["class"] ?: obj["classes"]) {
+        is kotlinx.serialization.json.JsonArray -> c.mapNotNull { el ->
+            val o = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+            val name = primitive(o, "type_name", "name")
+            if (name.isBlank()) return@mapNotNull null
+            CategoryItem(primitive(o, "type_id", "id"), name, filterMap[primitive(o, "type_id", "id")].orEmpty())
+        }
+        is kotlinx.serialization.json.JsonObject -> c.entries.mapNotNull { (key, v) ->
+            val o = v as? kotlinx.serialization.json.JsonObject
+            val name = if (o != null) primitive(o, "type_name", "name") else (v as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+            if (name.isBlank()) return@mapNotNull null
+            val id = if (o != null) primitive(o, "type_id", "id").ifBlank { key } else key
+            CategoryItem(id, name, filterMap[id].orEmpty())
         }
         else -> emptyList()
-    }.filter { it.isNotBlank() }
+    }.filter { it.name.isNotBlank() }
     val vods = runCatching {
         playJson.decodeFromString<List<VodBrief>>(obj["list"].toString())
     }.getOrDefault(emptyList())
-    // 筛选项（{"filters":{"1":{"key":"类型","type":[["1","动作"],...]}},"class":[...]}}）
-    val filters = (obj["filters"] as? kotlinx.serialization.json.JsonObject)?.entries?.mapNotNull { (_, gv) ->
-        val g = gv as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
-        val name = (g["key"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return@mapNotNull null
-        val values = mutableListOf<String>()
-        g.entries.forEach { (k, v) ->
-            if (k == "key") return@forEach
-            (v as? kotlinx.serialization.json.JsonArray)?.forEach { pair ->
-                (pair as? kotlinx.serialization.json.JsonArray)?.getOrNull(1)?.let {
-                    (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.let(values::add)
-                }
-            }
-        }
-        if (values.isNotEmpty()) FilterGroup(name, values) else null
-    }.orEmpty()
-    val pageCount = (obj["pagecount"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()?.coerceAtLeast(1) ?: 1
-    HomeResult(vods, cats, filters, pageCount)
+    val pageCount = listOf("pagecount", "pageCount", "total_page")
+        .firstNotNullOfOrNull { k -> (obj[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() }
+        ?.coerceAtLeast(1) ?: 1
+    HomeResult(vods, categoryItems.map { it.name }, categoryItems, filterMap.values.flatten(), pageCount)
 }.getOrDefault(HomeResult(emptyList(), emptyList()))
 
 /**

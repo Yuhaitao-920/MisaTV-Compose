@@ -8,15 +8,18 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -34,11 +37,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -89,13 +94,22 @@ fun main() = application {
 private fun AppShell(appState: AppState) {
     var selected by remember { mutableStateOf(Tab.Home) }
     var showImport by remember { mutableStateOf(false) }
+    var searchRequest by remember { mutableStateOf<String?>(null) }
     val navStack by appState.nav.collectAsState()
 
     Box(modifier = Modifier.fillMaxSize().background(AppColors.appBackground)) {
         Column(modifier = Modifier.fillMaxSize()) {
             when (selected) {
-                Tab.Home -> HomePage(appState, onImportRequest = { showImport = true })
-                Tab.Search -> SearchPage(appState)
+                Tab.Home -> HomePage(
+                    appState = appState,
+                    onImportRequest = { showImport = true },
+                    onSearchRequest = { q -> searchRequest = q; selected = Tab.Search },
+                )
+                Tab.Search -> SearchPage(
+                    appState = appState,
+                    initialQuery = searchRequest,
+                    onQueryConsumed = { searchRequest = null },
+                )
                 Tab.Live -> LivePage(appState)
                 Tab.Library -> LibraryPage(appState)
                 Tab.Features -> FeaturesPage(appState)
@@ -132,213 +146,171 @@ private fun RoutePage(appState: AppState, route: NavRoute) {
 }
 
 @Composable
-private fun HomePage(appState: AppState, onImportRequest: () -> Unit) {
+private fun HomePage(
+    appState: AppState,
+    onImportRequest: () -> Unit,
+    onSearchRequest: (String) -> Unit,
+) {
     val sites by appState.sites.collectAsState()
+    val active by appState.activeSite.collectAsState()
     val status by appState.status.collectAsState()
-    val engine by appState.engine.collectAsState()
-    var openSite by remember { mutableStateOf<Site?>(null) }
 
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 20.dp)) {
-        // 品牌行
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(AppColors.Primary),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("M", color = AppColors.OnPrimary, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-            }
-            Spacer(Modifier.width(12.dp))
-            Text("MisaTV", color = AppColors.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Text("  ·  桌面版", color = AppColors.TextMuted, fontSize = 13.sp)
-            Spacer(Modifier.weight(1f))
-            Box(modifier = Modifier.clip(RoundedCornerShape(20.dp)).clickable { onImportRequest() }) {
-                SitePill(if (sites.isEmpty()) "＋ 导入订阅" else status)
-            }
+    var data by remember { mutableStateOf(HomeResult(emptyList(), emptyList())) }
+    var selectedCat by remember { mutableStateOf<CategoryItem?>(null) }
+    var page by remember { mutableIntStateOf(1) }
+    var filters by remember { mutableStateOf(emptyMap<String, String>()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var quoteIndex by remember { mutableIntStateOf(0) }
+    var showSourcePicker by remember { mutableStateOf(false) }
+    var showFilter by remember { mutableStateOf(false) }
+    var siteKeyword by remember { mutableStateOf("") }
+
+    fun filtersAsJson(map: Map<String, String>): String = map.entries.joinToString(prefix = "{", postfix = "}") { (k, v) ->
+        "\"${k.replace("\"", "\\\"")}\":\"${v.replace("\"", "\\\"")}\""
+    }
+
+    fun load(cat: CategoryItem?, pg: Int, flt: Map<String, String>) {
+        val site = active ?: return
+        loading = true; error = ""
+        val onResult: (Result<HomeResult>) -> Unit = { res ->
+            res.onSuccess { data = it; loading = false }
+                .onFailure { error = it.message?.take(160) ?: "加载失败"; loading = false }
         }
-
-        Spacer(Modifier.height(18.dp))
-
-        // 引擎状态卡
-        EngineCard(engine, status)
-
-        Spacer(Modifier.height(20.dp))
-
-        if (sites.isEmpty()) {
-            Text("今日精选", color = AppColors.Text, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "点击右上角「导入订阅」粘贴订阅地址或 JSON，即可加载站点。",
-                color = AppColors.TextMuted, fontSize = 13.sp,
-            )
+        if (cat == null) {
+            appState.loadHome(site, onResult = onResult)
         } else {
-            Text("已导入站点 · ${sites.size}", color = AppColors.Text, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(12.dp))
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 190.dp),
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+            appState.loadCategory(site, cat.id, pg.toString(), filtersAsJson(flt), onResult = onResult)
+        }
+    }
+
+    LaunchedEffect(active?.key) {
+        selectedCat = null; page = 1; filters = emptyMap(); error = ""
+        if (active != null) load(null, 1, emptyMap())
+        else data = HomeResult(emptyList(), emptyList())
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(9000)
+            quoteIndex = (quoteIndex + 1) % 5
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 8.dp)) {
+        Spacer(Modifier.height(8.dp))
+        UpstreamHomeHeader(
+            quoteIndex = quoteIndex,
+            onQuoteClick = onSearchRequest,
+            onImport = onImportRequest,
+        )
+        Spacer(Modifier.height(14.dp))
+        UpstreamSiteBar(
+            siteName = active?.displayName ?: "未选择站点",
+            siteCount = sites.size,
+            status = status,
+            keyword = siteKeyword,
+            onKeywordChange = { siteKeyword = it },
+            onPickSource = { showSourcePicker = true },
+            onImport = onImportRequest,
+            onSearch = {
+                val site = active ?: return@UpstreamSiteBar
+                if (siteKeyword.isBlank()) return@UpstreamSiteBar
+                loading = true; error = ""
+                appState.callSpider(site, "searchContent", siteKeyword, "1") { res ->
+                    res.onSuccess { raw ->
+                        data = parseDesktopHome("{\"list\":$raw}")
+                        selectedCat = null
+                        loading = false
+                    }.onFailure { error = it.message?.take(160) ?: "搜索失败"; loading = false }
+                }
+            },
+        )
+        Spacer(Modifier.height(12.dp))
+        UpstreamCategoryBar(
+            items = data.categoryItems,
+            selectedId = selectedCat?.id,
+            hasFilters = selectedCat?.filters?.isNotEmpty() ?: data.filterGroups.isNotEmpty(),
+            onSelect = { cat ->
+                selectedCat = cat; page = 1; filters = emptyMap()
+                load(cat, 1, emptyMap())
+            },
+            onFilter = { showFilter = true },
+        )
+        Spacer(Modifier.height(12.dp))
+
+        if (active == null) {
+            UpstreamEmptyState(
+                title = "还没有配置站点",
+                message = "导入订阅地址或本地 JSON 后，首页会直接按上游方式浏览片库。",
             ) {
-                items(sites) { site -> SiteCard(site, onClick = { openSite = site }) }
+                Button(onClick = onImportRequest) { Text("导入配置") }
+            }
+        } else if (loading && data.vods.isEmpty()) {
+            UpstreamLoadingBanner(active!!.displayName, status, onPickSource = { showSourcePicker = true })
+            Spacer(Modifier.height(8.dp))
+            UpstreamSkeletonGrid()
+        } else if (error.isNotBlank()) {
+            UpstreamEmptyState(title = "加载失败", message = error) {
+                Button(onClick = { load(selectedCat, page, filters) }) { Text("重试") }
+            }
+        } else if (data.vods.isEmpty()) {
+            UpstreamEmptyState(
+                title = "这个站点暂时没有内容",
+                message = "换一个站点或分类看看",
+            ) {
+                OutlinedButton(onClick = { showSourcePicker = true }) { Text("切换站点") }
+            }
+        } else {
+            if (loading) {
+                UpstreamLoadingBanner(active!!.displayName, status, onPickSource = { showSourcePicker = true })
+                Spacer(Modifier.height(6.dp))
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                UpstreamPosterGrid(
+                    vods = data.vods,
+                    onOpen = { vod ->
+                        if (vod.isFolder) appState.pushRoute(NavRoute.Category(active!!, vod.name, vod.id))
+                        else appState.pushRoute(NavRoute.Detail(active!!, vod))
+                    },
+                )
+            }
+            if (selectedCat != null) {
+                UpstreamPageBar(
+                    page = page,
+                    pageCount = data.pageCount,
+                    loading = loading,
+                    onPrev = { if (page > 1) { page -= 1; load(selectedCat, page, filters) } },
+                    onNext = { page += 1; load(selectedCat, page, filters) },
+                    onJump = { input ->
+                        val target = input.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                        page = target; load(selectedCat, page, filters)
+                    },
+                )
             }
         }
     }
 
-    openSite?.let { site ->
-        SiteContentWindow(site = site, appState = appState, onClose = { openSite = null })
-    }
-}
-
-@Composable
-private fun EngineCard(engine: EngineState, status: String) {
-    val (label, color) = when (engine) {
-        EngineState.Idle -> "引擎空闲" to AppColors.TextMuted
-        EngineState.Preparing -> "引擎准备中…" to AppColors.Primary
-        EngineState.Ready -> "解析引擎就绪" to AppColors.Primary
-        EngineState.Failed -> "引擎不可用（将用在线源兜底）" to AppColors.TextMuted
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(AppColors.Glass)
-            .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp))
-            .padding(16.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier.size(9.dp).clip(RoundedCornerShape(50))
-                    .background(if (engine == EngineState.Ready) AppColors.Primary else AppColors.TextMuted),
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(label, color = color, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(status, color = AppColors.TextMuted, fontSize = 12.sp)
-        if (engine == EngineState.Preparing) {
-            Spacer(Modifier.height(10.dp))
-            LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                color = AppColors.Primary, trackColor = AppColors.GlassBorder,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SiteCard(site: Site, onClick: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(AppColors.Card)
-            .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(14.dp),
-    ) {
-        Text(site.displayName, color = AppColors.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            if (site.isJarSpider) "JAR 蜘蛛" else "在线源",
-            color = AppColors.TextMuted, fontSize = 11.sp,
+    if (showFilter) {
+        UpstreamFilterDialog(
+            selected = selectedCat,
+            initial = filters,
+            onDismiss = { showFilter = false },
+            onApply = { applied ->
+                filters = applied; showFilter = false
+                selectedCat?.let { load(it, 1, applied) }
+            },
         )
     }
-}
-
-/** 站点内容窗口：加载 homeContent，显示视频网格，点击播放。 */
-@Composable
-private fun SiteContentWindow(site: Site, appState: AppState, onClose: () -> Unit) {
-    var loading by remember { mutableStateOf(true) }
-    var vods by remember { mutableStateOf<List<VodBrief>>(emptyList()) }
-    var categories by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    var error by remember { mutableStateOf("") }
-    var searchText by remember { mutableStateOf("") }
-
-    fun refresh() {
-        loading = true; error = ""
-        appState.loadHome(site) { res ->
-            res.onSuccess { r ->
-                vods = r.vods
-                categories = r.categories.map { it to it }
-                loading = false
-            }.onFailure { error = it.message?.take(120) ?: "加载失败"; loading = false }
-        }
-    }
-    LaunchedEffect(Unit) { refresh() }
-
-    Dialog(
-        onCloseRequest = onClose,
-        title = site.displayName,
-        state = rememberDialogState(width = 1100.dp, height = 760.dp),
-    ) {
-        Column(modifier = Modifier.fillMaxSize().background(AppColors.appBackground).padding(20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${site.displayName} · 首页", color = AppColors.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.weight(1f))
-                Button(onClick = { refresh() }) { Text("刷新") }
-            }
-            Spacer(Modifier.height(8.dp))
-            // 分类条：进入二级分类浏览页
-            if (categories.isNotEmpty()) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(categories) { (cid, cname) ->
-                        Box(
-                            modifier = Modifier.clip(RoundedCornerShape(14.dp))
-                                .background(AppColors.Glass)
-                                .border(0.5.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp))
-                                .clickable { appState.pushRoute(NavRoute.Category(site, cname, cid)) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        ) { Text(cname, color = AppColors.Text, fontSize = 12.sp) }
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = searchText, onValueChange = { searchText = it },
-                    label = { Text("搜索站内影片") }, singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(8.dp))
-                Button(onClick = {
-                    if (searchText.isBlank()) return@Button
-                    loading = true
-                    appState.callSpider(site, "searchContent", searchText, "1") { res ->
-                        res.onSuccess { vods = parseDesktopHome("{\"list\":$it}").vods; loading = false }
-                            .onFailure { error = it.message?.take(120) ?: "搜索失败"; loading = false }
-                    }
-                }) { Text("搜索") }
-            }
-            Spacer(Modifier.height(12.dp))
-            when {
-                loading -> Text("加载中…", color = AppColors.TextMuted, fontSize = 13.sp)
-                error.isNotBlank() -> Text("错误: $error", color = AppColors.TextMuted, fontSize = 13.sp)
-                vods.isEmpty() -> Text("没有内容", color = AppColors.TextMuted, fontSize = 13.sp)
-                else -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 150.dp),
-                    modifier = Modifier.fillMaxSize().weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(vods) { vod ->
-                        Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(AppColors.Card)
-                                .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(10.dp))
-                                .clickable { appState.pushRoute(NavRoute.Detail(site, vod)) }
-                                .padding(10.dp),
-                        ) {
-                            Text(vod.name.ifBlank { "未命名" }, color = AppColors.Text, fontSize = 13.sp, maxLines = 2)
-                            Spacer(Modifier.height(6.dp))
-                            Text(vod.remarks.ifBlank { "·" }, color = AppColors.TextMuted, fontSize = 11.sp, maxLines = 1)
-                        }
-                    }
-                }
-            }
-        }
+    if (showSourcePicker) {
+        UpstreamSourcePickerDialog(
+            sites = sites,
+            activeKey = active?.key,
+            onSelect = { site ->
+                appState.selectSite(site); showSourcePicker = false
+            },
+            onDismiss = { showSourcePicker = false },
+            onImport = onImportRequest,
+        )
     }
 }
 
@@ -384,33 +356,42 @@ private fun SitePill(text: String) {
 
 @Composable
 private fun BottomBar(selected: Tab, onSelect: (Tab) -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 12.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(AppColors.Glass)
-            .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(20.dp))
-            .padding(vertical = 8.dp, horizontal = 12.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Tab.entries.forEach { tab ->
-            val isSelected = tab == selected
-            val tint by animateColorAsState(
-                targetValue = if (isSelected) AppColors.Primary else AppColors.TextMuted,
-                animationSpec = spring(stiffness = Spring.StiffnessMedium),
-            )
-            Column(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { onSelect(tab) }
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(tab.icon, contentDescription = tab.label, tint = tint, modifier = Modifier.size(22.dp))
-                Spacer(Modifier.height(3.dp))
-                Text(tab.label, color = tint, fontSize = 11.sp, textAlign = TextAlign.Center)
+    // 上游常规外壳：居中的玻璃胶囊导航，宽屏最大 640dp，带滑动选中块。
+    Box(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp), contentAlignment = Alignment.BottomCenter) {
+        BoxWithConstraints(
+            modifier = Modifier.widthIn(max = 640.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(AppColors.Glass)
+                .border(1.dp, AppColors.GlassBorder, RoundedCornerShape(22.dp))
+                .padding(5.dp),
+        ) {
+            val slot = maxWidth / Tab.entries.size
+            Box(modifier = Modifier.fillMaxWidth().height(58.dp)) {
+                Box(
+                    modifier = Modifier.offset(x = slot * selected.ordinal + 2.dp)
+                        .width(slot - 4.dp).height(54.dp)
+                        .clip(RoundedCornerShape(17.dp))
+                        .background(AppColors.Primary.copy(alpha = 0.17f)),
+                )
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Tab.entries.forEach { tab ->
+                        val isSelected = tab == selected
+                        val tint by animateColorAsState(
+                            targetValue = if (isSelected) AppColors.Primary else AppColors.TextMuted,
+                            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(17.dp))
+                                .clickable { onSelect(tab) }
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(tab.icon, contentDescription = tab.label, tint = tint, modifier = Modifier.size(21.dp))
+                            Spacer(Modifier.height(3.dp))
+                            Text(tab.label, color = tint, fontSize = 12.sp, textAlign = TextAlign.Center)
+                        }
+                    }
+                }
             }
         }
     }
