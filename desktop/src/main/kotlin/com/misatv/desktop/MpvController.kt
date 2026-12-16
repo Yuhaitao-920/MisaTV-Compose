@@ -75,6 +75,31 @@ class MpvController(private val pipeName: String) {
         send("set_property", "pause", !v)
     }
 
+    /**
+     * 加载外挂字幕文件（对齐上游字幕选单的"加载本地字幕"路径）。
+     * mpv 的 `sub-add <路径> select <标题>` 可在播放中动态加轨并选中，无需重启播放器。
+     * 路径交给 q() 统一转义（反斜杠/引号），避免 Windows 路径含空格/特殊字符时 IPC 命令损坏。
+     * 返回是否成功发出命令（IPC 未连接或文件不存在时返回 false）。
+     */
+    fun subAdd(path: String): Boolean {
+        if (!connected.get() || path.isBlank()) return false
+        val f = java.io.File(path)
+        if (!f.isFile()) {
+            DesktopLog.warn("MpvIPC", "字幕文件不存在: $path")
+            return false
+        }
+        val title = f.nameWithoutExtension
+        send("sub-add", f.absolutePath, "select", title)
+        DesktopLog.log("MpvIPC", "加载外挂字幕: ${f.name}")
+        return true
+    }
+
+    /** 关闭当前字幕轨（mpv `set_property sid 0`，sid=0 表示不显示字幕）。 */
+    fun subDisable() {
+        send("set_property", "sid", 0)
+        DesktopLog.log("MpvIPC", "已关闭字幕")
+    }
+
     fun seek(seconds: Double, absolute: Boolean = true) {
         send("seek", seconds, if (absolute) "absolute" else "relative")
     }
