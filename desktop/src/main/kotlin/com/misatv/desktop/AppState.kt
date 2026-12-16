@@ -10,11 +10,52 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
+
+/**
+ * 站点 ext 字段的宽松解码器，对齐上游 site_config.dart::_extOf()。
+ *
+ * 订阅里的 ext 可能是普通字符串，也可能是 JSON 对象 / 数组（如
+ * `"ext": {"config": "..."}`）。若声明成 String 直接 decode，对象型 ext 会报
+ * "Expected beginning of the string, but got {" 导致整份订阅导入失败。
+ *
+ * 处理规则（与上游一致）：
+ * - 字符串：原样返回（保证既有那批字符串 ext 的源行为不变）；
+ * - 对象 / 数组：用 JsonElement.toString() 还原成合法紧凑 JSON 字符串，
+ *   绝不能用 Kotlin 的 Map.toString()（会得到 {config=...} 这种非法 JSON，
+ *   加固壳 JsonParser.parseString(ext) 会失败 → 全站 homeContent 挂掉）；
+ * - 数字 / 布尔等标量：取 content 字符串。
+ */
+object ExtAsStringSerializer : KSerializer<String> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("ExtAsString", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): String {
+        val jsonDecoder = decoder as? JsonDecoder ?: return decoder.decodeString()
+        val element: JsonElement = jsonDecoder.decodeJsonElement()
+        return when (element) {
+            JsonNull -> ""
+            is JsonPrimitive -> element.content
+            else -> element.toString() // JsonObject / JsonArray → 合法紧凑 JSON
+        }
+    }
+
+    override fun serialize(encoder: Encoder, value: String) = encoder.encodeString(value)
+}
 
 /** 站点配置（字段与上游订阅 JSON 对齐）。 */
 @Serializable
@@ -22,6 +63,7 @@ data class Site(
     val key: String = "",
     val name: String = "",
     val api: String = "",
+    @Serializable(with = ExtAsStringSerializer::class)
     val ext: String = "",
     val type: Int = 0,
     val searchable: Int = 1,
