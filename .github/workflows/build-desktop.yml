@@ -92,8 +92,14 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $appDir = "$env:GITHUB_WORKSPACE\desktop\build\compose\binaries\main\app"
           if (-not (Test-Path $appDir)) { throw "AppImage dir not found: $appDir" }
-          $dest = Join-Path $appDir 'jre'
+          # java.exe 必须与 MisaTV Desktop.exe 同级（user.dir = exe 所在目录），
+          # 动态定位 exe 所在目录，避免落到 zip 根目录。
+          $launcher = Get-ChildItem -Path $appDir -Recurse -Filter 'MisaTV Desktop.exe' | Select-Object -First 1
+          if (-not $launcher) { throw 'MisaTV Desktop.exe not found in AppImage' }
+          $exeDir = $launcher.Directory.FullName
+          $dest = Join-Path $exeDir 'jre'
           New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Write-Host "staging JRE next to launcher: $dest"
           # 只下载一次，若缓存已有则复用。
           $tag = 'jdk-17.0.13+11'
           $name = 'OpenJDK17U-jre_x64_windows_hotspot_17.0.13_11.zip'
