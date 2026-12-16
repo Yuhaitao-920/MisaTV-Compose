@@ -237,6 +237,8 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
   - **桌面 v21（"全部功能对齐"第二项：在线弹幕，补齐上游 `services/danmaku/*` 最后一处桌面空白）**：
     - 缺口定位：v19/v20 后桌面 `danmaku`/`弹幕` 仍 0 命中，是差集矩阵里最后一项"上游有、桌面无"。此前轮以"mpv 独立窗口无法叠 Compose 弹幕层"跳过，但 mpv 内置 libass 原生支持 ASS 字幕轨（含 `\move` 滚动/`\a1` 顶部/`\a3` 底部 + 颜色），可用 `sub-add` 动态加载——架构匹配、复用 v19 的 IPC 路径、零新依赖，故本轮补齐。
     - 实现：①`Danmaku.kt` 逐函数移植 Android `danmaku/`（14+ 内置弹幕源默认炊烟袅袅、queryCandidates 关键词退化、全角转半角/中文数字/季号集号提取、番剧搜索→展开剧集→按集号排序、B 站 XML + 新版 JSON 解析（mode 映射/字号 clamp/颜色）、健康冷却与内存缓存）；核心新增 `toAss()` 把弹幕条目转成 ASS（`Dialogue` + `\move` 滚动 + `&HBBGGRR&` 颜色转换 + 3000 条上限），`writeAss()` 落盘 `data/subtitles/danmaku-<ts>.ass`。②`DanmakuDialog.kt` 窗口式 Dialog：关键词搜索→候选集列表→点选拉弹幕→生成 ASS→回调。③`PlayerPage` 控制栏加「弹幕」按钮，加载后经 `MpvController.subAdd()` 挂到 mpv（与 v19 本地字幕同一条 IPC 路径）。
+    - 构建踩坑（换电脑必读）：KDoc 里写 `services/danmaku/*` 的 `/*` 触发 Kotlin **嵌套块注释**，吞掉后续所有方法（run `49826554225` failure，报 Danmaku.kt:249 起大量 `Expecting a top level declaration`）；改成"danmaku 目录"后 run `49827182349` success。这是 v3/v13 记录过的同类坑，勿再犯。
+    - 提交：代码 commit `50b6926fdd8a`（功能）+ `bbb8440594ca`（注释修复）。交付：`MisaTV-Desktop-便携版-v21.zip`（GitHub artifact 内层 `misatv-desktop-portable.zip`，526 条目，testzip=None）272,027,543 bytes，MD5 `ffd0b8dbf42a808ff498e47449bdb7b4`，SHA256 `41b80bfcaef0f306771b29958e07240d07fa792b3645b2f08ccf8db2f89275a1`；主 jar `MisaTVDesktop-1.0.0-…jar`(133,457,468 B) 内 `Danmaku.class` 命中 `toAss`/`writeAss`/`queryCandidates`/`move`/`danmu.cynn.top`/`episodeNumberOf`，`DanmakuDialogKt` composable 类与 `jvm/mpv/mpv.exe`(123,703,808 B) 均在位。
     - 待真机验证：播放页「弹幕」搜片名→选集→mpv 窗口出现滚动/顶部弹幕；与本地字幕/关字幕、v18 `--title`、网盘取链/扫码无回归；弹幕源不可达时给"暂无弹幕"提示不闪退。
 
 ### 当前交付状态
