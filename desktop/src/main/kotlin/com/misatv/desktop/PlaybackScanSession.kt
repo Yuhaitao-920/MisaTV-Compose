@@ -53,21 +53,16 @@ class PlaybackScanSession private constructor(
 
     /** 启动 --hold 进程，异步取链；结果经 awaitResult() 获取。 */
     fun start() {
-        val patchDir = DesktopPaths.payloadsDir().absolutePath
-        val workDir = DesktopPaths.spiderCacheDir().absolutePath
-        val cmd = listOf(
-            javaExe, "-cp", classPath,
-            "-Dfile.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8",
-            "-Dtvbox.native.patch=$patchDir",
-            "-Dtvbox.native.work=$workDir",
-            "-Dtvbox.spiderCacheDir=$workDir",
-            "-Dmisatv.spider.playbackScanDialogs=true",
-            "-Dmisatv.spider.persistPreferences=true",
-            "-Djna.nosys=true",
-            "-Djava.security.manager=allow",
-            "-Xmx1024m",
-            "SpiderHost", "--hold", jarList, className, "playerContent", ext, flag, playId, "",
-        )
+        // v13：与 --serve 桥共用 JDK 17 add-opens + 原生桥参数，否则扫码站点走加固壳
+        // 解包时会因 InaccessibleObjectException / 缺少 d2j 产物而失败。
+        val cmd = listOf(javaExe) +
+            JvmRuntime.jvmCommonArgs() +
+            listOf("-Xmx1024m", "-Dmisatv.spider.persistPreferences=true") +
+            JvmRuntime.nativeProps(javaExe, scanDialogs = true) +
+            listOf(
+                "-cp", classPath,
+                "SpiderHost", "--hold", jarList, className, "playerContent", ext, flag, playId, "",
+            )
         DesktopLog.log("ScanSession", "启动扫码取链 --hold: ${cmd.joinToString(" ")}".take(600))
         val p = ProcessBuilder(cmd).redirectErrorStream(false).start()
         process = p
@@ -76,7 +71,9 @@ class PlaybackScanSession private constructor(
         Thread({
             BufferedReader(InputStreamReader(p.errorStream, Charsets.UTF_8)).useLines { lines ->
                 lines.forEach { line ->
-                    if (line.contains("Exception") || line.contains("ERROR")) DesktopLog.warn("ScanStderr", line.take(300))
+                    if (line.contains("Exception") || line.contains("ERROR") ||
+                        line.contains("[native-bridge]") || line.contains("[ShellShim]")
+                    ) DesktopLog.log("ScanStderr", line.take(400))
                 }
             }
         }, "scan-stderr").apply { isDaemon = true; start() }

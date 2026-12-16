@@ -74,21 +74,19 @@ class SpiderHostBridge private constructor(
         // Mutex 不可重入——若在锁内调用会永久死锁（日志停在“启动 JVM”且再无输出）。
         val needStart = writeLock.withLock {
             if (alive) return@withLock false
-            val patchDir = DesktopPaths.payloadsDir().absolutePath
-            val workDir = DesktopPaths.spiderCacheDir().absolutePath
-            val cacheDir = DesktopPaths.spiderCacheDir().absolutePath
-            val cmd = listOf(
-                javaExe, "-cp", classPath,
-                "-Dfile.encoding=UTF-8",
-                "-Dtvbox.native.patch=$patchDir",
-                "-Dtvbox.native.work=$workDir",
-                "-Dtvbox.spiderCacheDir=$cacheDir",
-                "-Dmisatv.spider.playbackScanDialogs=false",
-                "-Djna.nosys=true",
-                "-Xmx1024m",
-                "SpiderHost", // 默认包（_up_SpiderHost.java 无 package 声明）
-                "--serve", jarList,
-            )
+            // v13：JVM 17 add-opens + security manager + 原生桥 d2j 参数全部对齐上游。
+            // 少 --add-opens=java.base/sun.net.www.protocol.jar 时 unidbg 解包会在
+            // Init.init 抛 InaccessibleObjectException，进程启动即退出；
+            // 少 -Dtvbox.d2j.* 时首次解包产物落不到 runtime_dex，后续快路径无 payload。
+            val cmd = listOf(javaExe) +
+                JvmRuntime.jvmCommonArgs() +
+                listOf("-Xmx1024m") +
+                JvmRuntime.nativeProps(javaExe) +
+                listOf(
+                    "-cp", classPath,
+                    "SpiderHost", // 默认包（_up_SpiderHost.java 无 package 声明）
+                    "--serve", jarList,
+                )
             DesktopLog.log("Bridge", "启动 JVM: ${cmd.joinToString(" ")}".take(500))
             val pb = ProcessBuilder(cmd)
             pb.redirectErrorStream(false) // stdout=信封, stderr=SpiderLog 诊断
@@ -101,8 +99,13 @@ class SpiderHostBridge private constructor(
             Thread({
                 BufferedReader(InputStreamReader(p.errorStream, Charsets.UTF_8)).useLines { lines ->
                     lines.forEach { line ->
-                        if (line.contains("Exception") || line.contains("ERROR") || line.contains("错误")) {
-                            DesktopLog.warn("JvmStderr", line.take(300))
+                        // 解包诊断行必须留痕：native-bridge 会在这里报告 payload 是否成功落盘，
+                        // ShellShim 的 getSpider 失败也只写 stderr。
+                        if (line.contains("Exception") || line.contains("ERROR") ||
+                            line.contains("错误") || line.contains("[native-bridge]") ||
+                            line.contains("[ShellShim]") || line.contains("[Init]")
+                        ) {
+                            DesktopLog.log("JvmStderr", line.take(400))
                         }
                     }
                 }

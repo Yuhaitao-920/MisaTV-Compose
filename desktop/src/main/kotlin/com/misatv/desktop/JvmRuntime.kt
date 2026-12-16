@@ -40,6 +40,65 @@ object JvmRuntime {
     @Volatile
     private var prepared = false
 
+    /**
+     * JDK 17 下 unidbg 要通过反射访问 java.base 内部类（JarURLConnection$JarURLInputStream 等）。
+     * 缺 `--add-opens=java.base/sun.net.www.protocol.jar` 时加固壳解包会在 Init.init 抛
+     * InaccessibleObjectException，JVM 直接退出（v12 的“加载失败”根因之一）。
+     * 这组参数与上游 jar_spider.dart 的 _runHold/_runServe 完全一致。
+     */
+    private val OPEN_PACKAGES = listOf(
+        "java.base/java.lang",
+        "java.base/java.lang.reflect",
+        "java.base/java.lang.invoke",
+        "java.base/java.util",
+        "java.base/java.util.concurrent",
+        "java.base/java.io",
+        "java.base/java.net",
+        "java.base/java.nio",
+        "java.base/java.security",
+        "java.base/java.text",
+        "java.base/sun.net.www.protocol.jar",
+    )
+
+    /** SpiderHost / --hold 共用的 JDK 17 兼容参数。 */
+    fun jvmCommonArgs(): List<String> = listOf(
+        "-noverify",
+        "-Xms16m",
+        "-XX:MaxMetaspaceSize=256m",
+        "-XX:+UseSerialGC",
+        "-XX:TieredStopAtLevel=1",
+        "-Djava.security.manager=allow",
+        "-Dfile.encoding=UTF-8",
+        "-Dsun.stdout.encoding=UTF-8",
+        "-Dsun.stderr.encoding=UTF-8",
+    ) + OPEN_PACKAGES.map { "--add-opens=$it=ALL-UNNAMED" }
+
+    /**
+     * 加固壳原生桥参数。首次调用时 SpiderHost 会用 native-bridge.jar + unidbg 执行
+     * 壳内 ARM .so，把加密 payload 解到 native/runtime_dex/，并把改写后的 DexNative
+     * 放进 spider_cache/payloads/*.patched（由 SpiderHost 自己加到 spider jar 前面）。
+     */
+    fun nativeProps(javaExe: String, scanDialogs: Boolean = false): List<String> {
+        val cache = DesktopPaths.spiderCacheDir()
+        val patch = DesktopPaths.payloadsDir()
+        val native = DesktopPaths.nativeDir()
+        val runtimeDex = File(native, "runtime_dex").apply { mkdirs() }
+        val d2j = File(DesktopPaths.root(), "d2j")
+        val d2jCp = d2j.listFiles { _, n -> n.endsWith(".jar") }
+            ?.sortedBy { it.name }?.joinToString(File.pathSeparator) { it.absolutePath } ?: ""
+        return listOf(
+            "-Dtvbox.native.backend=dynarmic",
+            "-Dtvbox.native.work=${cache.absolutePath}",
+            "-Dtvbox.native.patch=${patch.absolutePath}",
+            "-Dtvbox.d2j.java=$javaExe",
+            "-Dtvbox.d2j.cp=$d2jCp",
+            "-Dtvbox.d2j.cache=${runtimeDex.absolutePath}",
+            "-Dtvbox.spiderCacheDir=${cache.absolutePath}",
+            "-Dmisatv.spider.playbackScanDialogs=$scanDialogs",
+            "-Djna.nosys=true",
+        )
+    }
+
     /** 把内置 jar 释放到 data/shims/。用大小+存在性判断，避免每次启动重复写。 */
     fun prepareShims(): Result<File> = runCatching {
         val out = DesktopPaths.shimsDir()
@@ -133,8 +192,15 @@ object JvmRuntime {
      */
     fun buildClassPath(shimsDir: File): String {
         val parts = mutableListOf<String>()
-        // shim jar 全部加入
-        shimsDir.listFiles { _, n -> n.endsWith(".jar") }?.forEach { parts += it.absolutePath }
+        // ★ v13：绝不能把 shell-shim.jar 放进 SpiderHost 的 classpath。
+        // shell-shim 是无真实实现的“纯 Java 影子 DexNative”，只在有
+        // -Dtvbox.shellShimClasses=<解包 payload> 时才能工作；常驻桥没有这个属性，
+        // 它会抢在 native-bridge 改写产物之前被加载，getSpider 恒返回 null →
+        // Guard.init(Context,String) 首个调用就 NPE（v12 首页“加载失败”的直接原因）。
+        // 去掉它后 SpiderHost 会把改写产物目录放到 spider jar 最前面，走原生解包路径，
+        // 实测豆瓣 homeContent 4.1s 返回真实数据。
+        shimsDir.listFiles { _, n -> n.endsWith(".jar") && n != "shell-shim.jar" }
+            ?.forEach { parts += it.absolutePath }
         // unidbg 运行期（解包加固壳用）
         val nativeDir = DesktopPaths.nativeDir()
         nativeDir.listFiles { _, n -> n.endsWith(".jar") }?.forEach { parts += it.absolutePath }
