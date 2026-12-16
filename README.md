@@ -116,7 +116,12 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
   - 新增 `SpiderDialog.kt`（对齐上游 models/spider_dialog.dart 的 @Serializable 模型 + DialogCommandTarget 统一接口）、`SpiderDialogWindow.kt`（Compose 渲染：base64 二维码 PNG→ImageBitmap、EditText/Switch/TextView 视图树递归、底部按钮，操作回传宿主）。
   - 新增 `PlaybackScanSession.kt`：按 flag 判断需扫码（夸克/夸父/UC 智选，对齐 _usesWindowsNativePlaybackScan）时起 `SpiderHost --hold <jars> <class> playerContent <ext> <flag> <id> <vips>`，加 `-Dmisatv.spider.playbackScanDialogs=true`；stdout 首行非事件=取链结果、事件行转发 UI；**进程在取链后不关闭**——网盘流地址 `http://127.0.0.1:<shellPort>/chunk` 服务活在该 JVM 内，退出/下次扫码时才 close。
   - **避坑**：①override 方法不能重复声明默认参数值（Kotlin 编译错误），默认值只在接口声明；②`callSpider(site, method, vararg args, onResult)` 的尾 lambda 会被吞进 vararg，必须写 `onResult = onResult` 命名参数。本轮踩过，run `49493046626` failed，修复后重跑。
-  - **下一步（里程碑6）**：真机验证——导入真实订阅确认 JAR 下载/dex2jar/unidbg 解包全链路、加固壳首次解包耗时；本机无 Windows 运行环境，扫码对话框与 /chunk 取流需真机走一遍；可评估 VLCJ 内嵌播放作为可选项。
+  - **里程碑6（2026-12-16，run `49690861992` success）**：内置 mpv v0.42.0，开箱即播。
+  - 内置 mpv 版本：zhongfly/mpv-winbuild `2026-12-11-afd386480c`（mpv git `afd3864`，v0.42.0-269，FFmpeg N-129876），x86_64 **静态链接单文件** `mpv.exe` 123,703,808 bytes（含 FFmpeg/libplacebo，无外部 dll 依赖），解压拷到哪都能跑。
+  - 新增 `MpvRuntime.kt`：**首次播放时**才从 classpath 流式释放 mpv.exe 到 `data/mpv/`（1MB buffer，避免 123MB 一次性入堆），按固定字节大小跳过重复释放，不拖慢启动；失败回退系统播放器。
+  - `DesktopPlayer.detect()` 优先级改为 **内置 mpv > 用户配置(player-path.txt) > PATH > 常见安装路径**；修正 headers 拼接 bug（mpv 多个头用逗号分隔，原来误用分号 replace）。
+  - **避坑（换电脑必读）**：mpv.exe 118MB **超 GitHub 单文件 100MB 限制，不能入库**（push 被拒 GH001）。解法：`.gitignore` 排除 `src/main/resources/jvm/mpv/mpv.exe`，改在 CI 构建前一步 `Invoke-WebRequest` 从 ghfast.top/gh-proxy 下载 7z（34MB）+ runner 自带 `C://Program Files\7-Zip\7z.exe` 解压出 mpv.exe 放进 resources，并校验字节数 123703808 一致。产物从 168MB 增至 215MB。
+  - **下一步（里程碑7）**：真机验证——导入真实订阅确认 JAR 下载/dex2jar/unidbg 解包全链路、加固壳首次解包耗时；内置 mpv 首次释放 118MB 的耗时与播放直链（含 headers）；扫码对话框与 /chunk 取流需真机走一遍。
 
 ### 当前交付状态
 - **最新 v166（第二十三次排查补上游详情页演员 token 清洗缺口，代码 commit `af7dc2c06fc1` / run `49659380391` success）**：APK `MisaTV-Compose-v166.apk`（arm64）24,797,342 bytes，MD5 `1e92444fb70b0de2153c8a1e923fc6b6`，SHA256 `bdf2d47f3a84e3b7c2ad7f1e1d72faf9e840a564edd2b3bee511b0d99e0d0451`，778 entries / 11 dex / zip OK，改动标志 5/5 命中（`castNameFromToken`/`looksLikeCastName`/`主演`/`导演|编剧|监制|出品`/`^\d+$`；`孟子义` 为 KDoc 注释示例不进 dex，属预期）。一次构建过、无编译错误。本轮开始前上游 `yagami-hue/MisaTV` 无新提交（最新仍 12-15 的 `07ac3ae` merge #82/#83/#68，`pushed_at=12-15T02:49:59Z`；3 个开放 PR #86/#80/#79 均桌面/Windows 专用、未合并），本地 Android 侧 149/149 逐文件 SHA 对齐远端 v165 HEAD `c96fe8fc85`（远端独有 75 个 desktop/ 文件 + build-desktop.yml 均不参与 APK）。全量复查 414 Dart 模块与本地 Kotlin 差集，核心链路（网络/URL 镜像/TMDB 图床/字幕选条/搜索语法/EPG 别名匹配/网盘 Cookie 清洗均已确认等价覆盖），筛出 1 处上游 Android 详情页在用、本地真缺的纯逻辑缺口（详见下方）。
