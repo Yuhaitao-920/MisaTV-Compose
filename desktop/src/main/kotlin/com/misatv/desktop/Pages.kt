@@ -515,6 +515,26 @@ fun FeaturesPage(appState: AppState) {
                 }
             }
             item {
+                FeatureCard(title = "网盘免登录直链", subtitle = "免登录解析夸克 / UC 分享：只读分享、不转存、不写入网盘") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.DriveLogin))
+                }
+            }
+            item {
+                FeatureCard(title = "推送网盘分享链接", subtitle = "把视频链接推送到其他设备播放（对齐上游 share push）") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.SharePush))
+                }
+            }
+            item {
+                FeatureCard(title = "内容过滤", subtitle = "按关键词屏蔽搜索/首页结果，一次设置长期生效") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.ContentFilter))
+                }
+            }
+            item {
+                FeatureCard(title = "老板键", subtitle = "Ctrl+Alt+字母 快速隐藏主界面（在播放与外观中设置）") {
+                    appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.PlayerSettings))
+                }
+            }
+            item {
                 FeatureCard(title = "清理蜘蛛缓存", subtitle = "删除 JAR 解包与 dex2jar 中间产物（下次播放会重新解包）") {
                     val dir = DesktopPaths.spiderCacheDir()
                     val n = dir.walkTopDown().count() - 1

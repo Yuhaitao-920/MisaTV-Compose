@@ -100,11 +100,19 @@ fun main() = application {
 private fun AppShell(appState: AppState) {
     var selected by remember { mutableStateOf(Tab.Home) }
     var showImport by remember { mutableStateOf(false) }
-    var searchRequest by remember { mutableStateOf<String?>(null) }
+    val globalSearchRequest by appState.searchRequest.collectAsState()
     val navStack by appState.nav.collectAsState()
     val bossHidden by appState.bossHidden.collectAsState()
     val settings by appState.settings.collectAsState()
     val bossCode = settings.bossKey.firstOrNull()?.uppercaseChar()?.code?.toLong() ?: 'B'.code.toLong()
+
+    // 详情页「全源搜索 / 演职员点击」：跳搜索 Tab 并带关键词（对齐上游 detail_page）。
+    LaunchedEffect(globalSearchRequest) {
+        if (!globalSearchRequest.isNullOrBlank()) {
+            appState.popToRoot()
+            selected = Tab.Search
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(AppColors.appBackground)
         .onPreviewKeyEvent { event ->
@@ -127,12 +135,12 @@ private fun AppShell(appState: AppState) {
                     Tab.Home -> HomePage(
                         appState = appState,
                         onImportRequest = { showImport = true },
-                        onSearchRequest = { q -> searchRequest = q; selected = Tab.Search },
+                        onSearchRequest = { q -> appState.requestGlobalSearch(q); selected = Tab.Search },
                     )
                     Tab.Search -> SearchPage(
                         appState = appState,
-                        initialQuery = searchRequest,
-                        onQueryConsumed = { searchRequest = null },
+                        initialQuery = globalSearchRequest,
+                        onQueryConsumed = { appState.consumeSearchRequest() },
                     )
                     Tab.Live -> LivePage(appState)
                     Tab.Library -> LibraryPage(appState)

@@ -110,6 +110,69 @@ class MpvController(private val pipeName: String) {
     fun duration(): Double = queryNumber("duration")
     fun paused(): Boolean = queryBool("pause")
 
+    // ===== 对齐上游 player_page.dart 播放器菜单能力（全部经 mpv JSON IPC 真实生效）=====
+
+    /** 倍速：对齐上游「倍速」菜单。 */
+    fun setSpeed(rate: Double) = send("set_property", "speed", rate)
+    fun speed(): Double = queryNumber("speed").let { if (it <= 0.0) 1.0 else it }
+
+    /** 音量查询（对齐上游音量条显示真实值）。 */
+    fun volume(): Int = queryNumber("volume").toInt().coerceIn(0, 100)
+
+    /** 画面比例：对齐上游「画面比例」菜单（4:3 / 16:9 / 填充 / 裁剪等）。 */
+    fun setAspect(aspect: String) = send("set_property", "video-aspect-override", aspect)
+
+    /**
+     * 音轨列表：对齐上游「音轨」菜单。mpv `track-list` 是数组，这里用一个专用读法取
+     * type=audio 的条目 id/lang/title（返回 Pair(id, 展示名)），失败返回空列表。
+     */
+    fun audioTracks(): List<Pair<Int, String>> {
+        val raw = queryRaw("track-list") ?: return emptyList()
+        val out = mutableListOf<Pair<Int, String>>()
+        // 形如 {"id":1,"type":"audio",...} 对象；逐个抓 type=audio 的块
+        val blocks = Regex("\\{[^}]*\\}").findAll(raw)
+        for (m in blocks) {
+            val b = m.value
+            if (!b.contains("\"type\":\"audio\"") && !b.contains("\"type\": \"audio\"")) continue
+            val id = Regex("\"id\":\\s*(\\d+)").find(b)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+            val title = Regex("\"title\":\\s*\"([^\"]*)\"").find(b)?.groupValues?.get(1)
+            val lang = Regex("\"lang\":\\s*\"([^\"]*)\"").find(b)?.groupValues?.get(1)
+            val name = listOfNotNull(title?.takeIf { it.isNotBlank() }, lang?.takeIf { it.isNotBlank() })
+                .joinToString(" / ").ifBlank { "音轨 $id" }
+            out.add(id to name)
+        }
+        return out
+    }
+
+    /** 切换音轨：对齐上游「音轨」菜单点选。 */
+    fun selectAudioTrack(id: Int) = send("set_property", "aid", id)
+
+    /** 当前音轨 id。 */
+    fun audioTrackId(): Int = queryNumber("aid").toInt()
+
+    /** 相对跳转秒数：对齐上游「+10s / -10s」。 */
+    fun seekBy(seconds: Double) = send("seek", seconds, "relative")
+
+    /** 睡眠定时由播放器页的协程计时到点调用 pause；mpv 无原生 IPC sleep 命令。 */
+    fun pauseForSleep() = send("set_property", "pause", true)
+
+    /** 截图（对齐上游画面捕获入口，保存到 mpv 截图目录）。 */
+    fun screenshot() = send("screenshot")
+
+    /** 原始数据查询：用于 track-list 等结构化属性。 */
+    private fun queryRaw(prop: String): String? {
+        val id = requestId.incrementAndGet().toString()
+        pending[id] = prop
+        val json = "{\"command\":[\"get_property\",\"$prop\"],\"request_id\":$id}\n"
+        runCatching { synchronized(this) { pipe?.write(json.toByteArray(Charsets.UTF_8)) } }
+        val deadline = System.currentTimeMillis() + 700
+        while (System.currentTimeMillis() < deadline) {
+            cache[prop]?.let { return it }
+            Thread.sleep(50)
+        }
+        return null
+    }
+
     /**
      * 主动查询属性：mpv IPC 的 get_property 会回一条带 request_id 的响应。
      * 这里用一个轻量读线程缓存所有属性，poll 时直接取缓存值，避免请求/响应错配。
@@ -130,10 +193,16 @@ class MpvController(private val pipeName: String) {
                     // 简单解析：从响应里抓 "data":... 与 request_id，写入缓存
                     val req = Regex("\"request_id\":(\\d+)").find(ch)?.groupValues?.get(1)
                     if (req != null) pending[req]?.let { prop ->
-                        Regex("\"data\":(?:([-\\d.]+)|\"([^\"]*)\"|true|false)").find(ch)?.let { m ->
-                            val v = m.groupValues[1].ifBlank { m.groupValues[2] }
-                                .ifBlank { if (ch.contains("\"data\":true")) "true" else if (ch.contains("\"data\":false")) "false" else "" }
-                            cache[prop] = v
+                        // 先试数组/对象（track-list 等结构化属性），再退标量。
+                        val structured = Regex("\"data\":(\\[[\\s\\S]*\\]|\\{[\\s\\S]*\\})(?:,\\s*\"request_id\")?").find(ch)
+                        if (structured != null) {
+                            cache[prop] = structured.groupValues[1]
+                        } else {
+                            Regex("\"data\":(?:([-\\d.]+)|\"([^\"]*)\"|true|false)").find(ch)?.let { m ->
+                                val v = m.groupValues[1].ifBlank { m.groupValues[2] }
+                                    .ifBlank { if (ch.contains("\"data\":true")) "true" else if (ch.contains("\"data\":false")) "false" else "" }
+                                cache[prop] = v
+                            }
                         }
                     }
                 } catch (_: Exception) { break }

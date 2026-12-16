@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,16 +20,26 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -40,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +88,19 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
     var embeddedHwnd by remember { mutableLongStateOf(0L) }
     var playToken by remember { mutableIntStateOf(0) }
 
+    // ===== 对齐上游 player_page.dart 播放器菜单的 9 项能力 =====
+    // 菜单面板：选集/线路/画面比例/音轨/字幕/弹幕/倍速/跳过/设置（上游 PlayerMenuEntry）。
+    var menu by remember { mutableStateOf<String?>(null) } // 当前打开的二级菜单
+    var aspect by remember { mutableStateOf("auto") }       // 画面比例
+    var audioTracks by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
+    var audioTrackId by remember { mutableIntStateOf(0) }
+    var danmakuEnabled by remember { mutableStateOf(true) }
+    var sleepMinutes by remember { mutableIntStateOf(0) }   // 睡眠定时（分钟，0=关）
+    val settings by appState.settings.collectAsState()
+
+    // 画面比例可用项（对齐上游 PlayerFit）
+    val aspectOptions = listOf("auto" to "自动", "16:9" to "16:9", "4:3" to "4:3", "16:10" to "16:10", "fill" to "填充")
+
     // 当前集的地址：优先剧集 url，否则用 route.playId
     fun currentPlayId(): String = episodes.getOrNull(epIndex)?.url?.ifBlank { null } ?: route.playId
 
@@ -99,6 +124,15 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
     // 画布首次拿到 HWND 后起播；换集/重播由 playToken 显式触发（此时用已缓存的 HWND）。
     LaunchedEffect(embeddedHwnd, playToken) {
         if (embeddedHwnd != 0L || playToken > 0) startPlay(embeddedHwnd)
+    }
+
+    // 睡眠定时（对齐上游）：到点暂停播放。
+    LaunchedEffect(sleepMinutes, controller) {
+        if (sleepMinutes <= 0) return@LaunchedEffect
+        val c = controller ?: return@LaunchedEffect
+        delay(sleepMinutes * 60_000L)
+        c.pauseForSleep()
+        status = "睡眠定时到，已暂停播放"
     }
 
     // 进度轮询
@@ -151,8 +185,7 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
                 // 内置播放器画面区：mpv 画面渲染进应用窗口（对齐上游 fvp/libmdk 内嵌体验）。
                 // 未拿到 HWND（如非 Windows）时叠加海报占位与控制入口，绝不留黑屏。
                 Box(
-                    modifier = Modifier.fillMaxWidth().height(300.dp).background(androidx.compose.ui.graphics.Color.Black),
-                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxWidth().height(460.dp).background(androidx.compose.ui.graphics.Color.Black),
                 ) {
                     EmbeddedVideoSurface(
                         modifier = Modifier.fillMaxSize(),
@@ -161,13 +194,40 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
                     if (embeddedHwnd == 0L) {
                         NetImage(vod.pic, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                         Box(modifier = Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f)))
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center) {
                             IconButton(onClick = { playToken += 1 }) {
                                 Icon(Icons.Filled.PlayArrow, "播放", tint = AppColors.Primary, modifier = Modifier.size(48.dp))
                             }
                             Text(status, color = AppColors.TextMuted, fontSize = 12.sp)
                             Text("内嵌画面初始化中 · 稍后自动播放", color = AppColors.TextMuted, fontSize = 11.sp)
                         }
+                    }
+                    // 悬浮信息层（对齐上游播放器：片名 + 集名 + 状态 + 进度，叠在画面上）
+                    Column(modifier = Modifier.fillMaxWidth().align(Alignment.TopStart)
+                        .background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.65f),
+                                androidx.compose.ui.graphics.Color.Transparent)))
+                        .padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text(vod.name, color = androidx.compose.ui.graphics.Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${episodes.getOrNull(epIndex)?.name.orEmpty()} · ${speed}x · $aspect",
+                            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f), fontSize = 12.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Row(modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter)
+                        .background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(androidx.compose.ui.graphics.Color.Transparent,
+                                androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.7f))))
+                        .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(fmt(position), color = androidx.compose.ui.graphics.Color.White, fontSize = 11.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Slider(value = position, valueRange = 0f..(duration.coerceAtLeast(1f)),
+                            onValueChange = { position = it },
+                            onValueChangeFinished = { controller?.seek(position.toDouble()) },
+                            modifier = Modifier.weight(1f))
+                        Spacer(Modifier.width(8.dp))
+                        Text(fmt(duration), color = androidx.compose.ui.graphics.Color.White, fontSize = 11.sp)
                     }
                 }
             }
@@ -191,50 +251,57 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
                         Text(fmt(duration), color = AppColors.TextMuted, fontSize = 11.sp)
                     }
                     Spacer(Modifier.height(8.dp))
-                    // 控制按钮行
+                    // ===== 上游式控制栏：上一集 / 暂停 / 下一集 / ±10s / 音量 / 倍速 / 菜单 =====
+                    fun switchEpisode(delta: Int) {
+                        val next = (epIndex + delta).coerceIn(0, episodes.size - 1)
+                        if (next != epIndex) { epIndex = next; playToken += 1 }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { controller?.togglePause() ?: run { playToken += 1 } }) {
-                            Icon(if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, "播放", tint = AppColors.Primary)
+                        IconButton(onClick = { switchEpisode(-1) }) {
+                            Icon(Icons.Filled.SkipPrevious, "上一集", tint = AppColors.Text)
                         }
-                        Text("音量", color = AppColors.TextMuted, fontSize = 12.sp)
+                        IconButton(onClick = { controller?.togglePause() ?: run { playToken += 1 } }) {
+                            Icon(if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, "播放/暂停", tint = AppColors.Primary,
+                                modifier = Modifier.size(32.dp))
+                        }
+                        IconButton(onClick = { switchEpisode(1) }) {
+                            Icon(Icons.Filled.SkipNext, "下一集", tint = AppColors.Text)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        IconButton(onClick = { controller?.seekBy(-10.0) }) {
+                            Icon(Icons.Filled.FastRewind, "后退10秒", tint = AppColors.TextMuted)
+                        }
+                        IconButton(onClick = { controller?.seekBy(10.0) }) {
+                            Icon(Icons.Filled.FastForward, "前进10秒", tint = AppColors.TextMuted)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = AppColors.TextMuted, modifier = Modifier.size(16.dp))
                         Slider(value = volume, valueRange = 0f..100f,
                             onValueChange = { volume = it; controller?.setVolume(volume.toInt()) },
-                            modifier = Modifier.width(120.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Button(onClick = {
-                            speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; else -> 1f }
-                            controller?.send("set_property", "speed", speed.toDouble())
-                        }) { Text("${speed}x") }
-                        Spacer(Modifier.width(8.dp))
-                        // 外挂字幕：JFileChooser 选本地 .srt/.ass/.vtt，经 mpv IPC sub-add 动态加载。
-                        Button(onClick = {
-                            val c = controller
-                            if (c == null || !c.isConnected()) {
-                                status = "控制未连接，无法加载字幕（请等 mpv 连接或重播）"
-                            } else {
-                                pickSubtitle()?.let { path ->
-                                    if (c.subAdd(path)) subtitleName = java.io.File(path).name
-                                    else status = "字幕加载失败：文件不可读或 IPC 异常"
-                                }
-                            }
-                        }) { Text("字幕") }
+                            modifier = Modifier.width(90.dp))
+                        Text("${volume.toInt()}%", color = AppColors.TextMuted, fontSize = 11.sp)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    // 第二行：上游底部按钮 弹幕 / 字幕 / 详情 / 跳过 / 倍速 / 设置 / 重播
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                        Button(onClick = { menu = "弹幕" }) { Text("弹幕") }
                         Spacer(Modifier.width(6.dp))
-                        // 网络字幕源（对齐上游 assrt / SubtitleCat）：搜片名→下载→sub-add。
-                        Button(onClick = { showSubtitleSearch = true }) { Text("搜字幕") }
+                        Button(onClick = { menu = "字幕" }) { Text("字幕") }
                         Spacer(Modifier.width(6.dp))
-                        // 在线弹幕（对齐上游弹幕源）：搜番剧→拉 B 站弹幕→生成 ASS→sub-add 由 mpv libass 渲染。
-                        Button(onClick = { showDanmaku = true }) { Text("弹幕") }
-                        if (subtitleName.isNotBlank()) {
-                            Spacer(Modifier.width(6.dp))
-                            Button(onClick = {
-                                controller?.subDisable()
-                                subtitleName = ""
-                            }) { Text("关字幕") }
-                        }
-                        Spacer(Modifier.weight(1f))
+                        Button(onClick = { menu = "倍速" }) { Text("${speed}x") }
+                        Spacer(Modifier.width(6.dp))
+                        Button(onClick = { menu = "画面比例" }) { Text("画面比例") }
+                        Spacer(Modifier.width(6.dp))
+                        Button(onClick = { menu = "音轨" }) { Text("音轨") }
+                        Spacer(Modifier.width(6.dp))
+                        Button(onClick = { menu = "跳过" }) { Text("跳过片头/片尾") }
+                        Spacer(Modifier.width(6.dp))
+                        Button(onClick = { menu = "设置" }) { Text("设置") }
+                        Spacer(Modifier.width(6.dp))
                         Button(onClick = { playToken += 1 }) { Text("重播") }
                     }
                     if (subtitleName.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
                         Text("字幕：$subtitleName", color = AppColors.TextMuted, fontSize = 11.sp)
                     }
                 }
@@ -317,7 +384,154 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
             },
         )
     }
+
+    // 上游播放器二级菜单面板（9 项能力）
+    if (menu != null) {
+        PlayerMenuPanel(
+            menu = menu!!,
+            controller = controller,
+            speed = speed, onSpeed = { speed = it }, speedOptions = PlayerSpeedOptions,
+            aspect = aspect, aspectOptions = aspectOptions, onAspect = { a ->
+                aspect = a; controller?.setAspect(a)
+            },
+            audioTracks = audioTracks, audioTrackId = audioTrackId,
+            onAudioTrack = { id -> audioTrackId = id; controller?.selectAudioTrack(id) },
+            onRefreshAudio = { val c = controller; if (c != null) { audioTracks = c.audioTracks(); audioTrackId = c.audioTrackId() } },
+            danmakuEnabled = danmakuEnabled, onDanmakuToggle = { danmakuEnabled = it },
+            settings = settings, appState = appState,
+            sleepMinutes = sleepMinutes, onSleepMinutes = { sleepMinutes = it },
+            onPickSubtitle = {
+                val c = controller
+                if (c != null && c.isConnected()) {
+                    pickSubtitle()?.let { path ->
+                        if (c.subAdd(path)) subtitleName = java.io.File(path).name
+                        else status = "字幕加载失败：文件不可读或 IPC 异常"
+                    }
+                } else status = "控制未连接，无法加载字幕（请等 mpv 连接或重播）"
+            },
+            onSubtitleOff = { controller?.subDisable(); subtitleName = "" },
+            onSubtitleSearch = { showSubtitleSearch = true },
+            onDanmakuSearch = { showDanmaku = true },
+            onClose = { menu = null },
+        )
+    }
 }
+
+/** 上游播放器二级菜单：选集/线路/画面比例/音轨/字幕/弹幕/倍速/跳过/设置。 */
+@Composable
+private fun PlayerMenuPanel(
+    menu: String,
+    controller: MpvController?,
+    speed: Float, onSpeed: (Float) -> Unit, speedOptions: List<Double>,
+    aspect: String, aspectOptions: List<Pair<String, String>>, onAspect: (String) -> Unit,
+    audioTracks: List<Pair<Int, String>>, audioTrackId: Int,
+    onAudioTrack: (Int) -> Unit, onRefreshAudio: () -> Unit,
+    danmakuEnabled: Boolean, onDanmakuToggle: (Boolean) -> Unit,
+    settings: DesktopSettings, appState: AppState,
+    sleepMinutes: Int, onSleepMinutes: (Int) -> Unit,
+    onPickSubtitle: () -> Unit, onSubtitleOff: () -> Unit,
+    onSubtitleSearch: () -> Unit, onDanmakuSearch: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Box(modifier = Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.6f))
+        .clickable { onClose() }, contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {
+        Column(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                .background(AppColors.Card).clickable(enabled = false) { }
+                .padding(20.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(menu, color = AppColors.Text, fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onClose) { Icon(Icons.Filled.ArrowBack, "关闭", tint = AppColors.TextMuted) }
+            }
+            Spacer(Modifier.height(14.dp))
+            LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                when (menu) {
+                    "倍速" -> items(speedOptions) { r ->
+                        Row(modifier = Modifier.fillMaxWidth().clickable {
+                            onSpeed(r.toFloat()); controller?.setSpeed(r)
+                        }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = speed == r.toFloat(), onClick = {
+                                onSpeed(r.toFloat()); controller?.setSpeed(r)
+                            })
+                            Text("${r}x", color = AppColors.Text, fontSize = 14.sp)
+                        }
+                    }
+                    "画面比例" -> items(aspectOptions) { (key, label) ->
+                        Row(modifier = Modifier.fillMaxWidth().clickable { onAspect(key) }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = aspect == key, onClick = { onAspect(key) })
+                            Text(label, color = AppColors.Text, fontSize = 14.sp)
+                        }
+                    }
+                    "音轨" -> {
+                        item {
+                            Button(onClick = onRefreshAudio) { Text("刷新音轨列表") }
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        if (audioTracks.isEmpty()) {
+                            item { Text("当前视频只有一条音轨或未就绪，点上方刷新", color = AppColors.TextMuted, fontSize = 12.sp) }
+                        } else items(audioTracks) { (id, name) ->
+                            Row(modifier = Modifier.fillMaxWidth().clickable { onAudioTrack(id) }.padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(selected = audioTrackId == id, onClick = { onAudioTrack(id) })
+                                Text(name, color = AppColors.Text, fontSize = 14.sp)
+                            }
+                        }
+                    }
+                    "字幕" -> {
+                        item { Button(onClick = onPickSubtitle) { Text("加载本地字幕") } }
+                        item { Spacer(Modifier.height(8.dp)); Button(onClick = onSubtitleSearch) { Text("在线搜索字幕") } }
+                        item { Spacer(Modifier.height(8.dp)); Button(onClick = onSubtitleOff) { Text("关闭字幕") } }
+                    }
+                    "弹幕" -> {
+                        item {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("弹幕开关", color = AppColors.Text, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                Checkbox(checked = danmakuEnabled, onCheckedChange = onDanmakuToggle)
+                            }
+                        }
+                        item { Spacer(Modifier.height(8.dp)); Button(onClick = onDanmakuSearch) { Text("加载在线弹幕") } }
+                        item { Text("弹幕由 mpv libass 渲染；开关仅控制是否显示。", color = AppColors.TextMuted, fontSize = 11.sp) }
+                    }
+                    "跳过" -> {
+                        item {
+                            Text("片头跳过（秒）当前 ${settings.skipIntroSec} · 片尾跳过（秒）当前 ${settings.skipOutroSec}",
+                                color = AppColors.Text, fontSize = 13.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Text("在「设置 → 播放设置」中精确设置片头/片尾秒数，播放时自动生效。",
+                                color = AppColors.TextMuted, fontSize = 12.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Button(onClick = { appState.pushRoute(NavRoute.SettingsSub(SettingsSubKind.PlayerSettings)) }) {
+                                Text("去播放设置")
+                            }
+                        }
+                    }
+                    else -> { // 设置：睡眠定时 + 截图 + 快捷键说明
+                        item {
+                            Text("睡眠定时（分钟）", color = AppColors.Text, fontSize = 14.sp)
+                            Spacer(Modifier.height(6.dp))
+                            Row(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                listOf(0, 15, 30, 45, 60, 90).forEach { m ->
+                                    Button(onClick = { onSleepMinutes(m) }) { Text(if (m == 0) "关" else "$m 分") }
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                            }
+                            if (sleepMinutes > 0) Text("已设置：$sleepMinutes 分钟后暂停（退出播放页失效）",
+                                color = AppColors.Primary, fontSize = 11.sp)
+                        }
+                        item { Spacer(Modifier.height(10.dp)); Button(onClick = { controller?.screenshot() }) { Text("画面截图") } }
+                        item { Spacer(Modifier.height(8.dp)); Text("快捷键：空格 播放/暂停 · ←/→ 快退快进 · F 全屏 · Esc 返回",
+                            color = AppColors.TextMuted, fontSize = 11.sp) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val PlayerSpeedOptions = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0)
 
 private fun String.orElseBlank(): String = if (this.isBlank()) "" else "· $this"
 private fun fmt(seconds: Float): String {

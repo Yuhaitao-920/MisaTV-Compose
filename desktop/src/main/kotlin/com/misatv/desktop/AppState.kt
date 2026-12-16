@@ -193,6 +193,13 @@ class AppState {
     private val _liveSources = MutableStateFlow<List<LiveSource>>(emptyList())
     val liveSources: StateFlow<List<LiveSource>> = _liveSources.asStateFlow()
 
+    // —— 全局搜索请求：详情页「全源搜索 / 演职员点击 / 相关推荐」跳到搜索 Tab 并带入关键词 ——
+    private val _searchRequest = MutableStateFlow<String?>(null)
+    val searchRequest: StateFlow<String?> = _searchRequest.asStateFlow()
+    /** 从任意页面触发全源搜索（对齐上游 detail_page「全源搜索 / 点击演员」）。 */
+    fun requestGlobalSearch(query: String) { _searchRequest.value = query }
+    fun consumeSearchRequest() { _searchRequest.value = null }
+
     // —— 页面导航栈：空=主 Tab 根页面；非空=压入的二/三/四级页面（栈顶即当前显示）——
     private val _nav = MutableStateFlow<List<NavRoute>>(emptyList())
     val nav: StateFlow<List<NavRoute>> = _nav.asStateFlow()
