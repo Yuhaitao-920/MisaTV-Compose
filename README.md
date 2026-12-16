@@ -149,6 +149,13 @@ Actions → Build MisaTV Compose APK → 下载 misatv-compose-arm64 工件
     - 构建踩坑：①`callSpider` 的回调显式写 `onResult =`，避免尾 lambda 被可变参数吞掉；②`UpstreamUI.kt` 初稿重复定义 `UpstreamEmptyState` 且大括号失衡，导致全文件编译失败并连带所有 `Unresolved reference`，重写为单一干净版本后通过；③`CategoryPage.kt` 补 `Modifier` import。
     - 交付：`MisaTV-Desktop-便携版-v10.zip` 226,906,844 bytes，MD5 `3f411c28bf80e2eb4a93537fff4ccf5b`，208 条目，zip 完整；主 jar 含 `UpstreamUIKt.class`/`CategoryPageKt.class`/`MainKt.class` 与 `jvm/mpv/mpv.exe`（123,703,808 bytes）。
     - 口径：本轮是 Kotlin Compose 对上游常规页面结构的重写对齐，不是 Flutter widget 的二进制/逐像素复制；沉浸模式、TV 精简版与少数仅在 Flutter 插件层存在的视觉效果仍不等价。
+  - **里程碑11（2026-12-16，用户贴 v10 截图+日志反馈「导航栏消失 + 解析引擎未就绪」；最终 commit `87714d8df76854d0c8291bd8ca443024a6c5d2e6` / run `49721331397` success）**：
+    - 根因1（引擎）：日志 `引擎启动失败: 未找到 Java 17+（Cannot run program "java"）`。v10 包内 `runtime/bin/` 只有 `java.dll`/`jvm.dll`，是 Compose jlink 精简运行时，**没有 java.exe 启动器**，而 `JvmRuntime.findJava()` 原先只找 `runtime/bin/java.exe` 与系统 PATH，用户机器未装 JDK → 引擎永远起不来 → 首页停在「加载失败 / 解析引擎未就绪」。
+      - 修复：`JvmRuntime.findJava()` 首选 `user.dir/jre/bin/java.exe`（CI 下载的完整 Temurin JRE 17.0.13+11，含 java.exe + 全模块 + compiler）；保留 runtime/java.exe、JAVA_HOME、PATH 作兜底。CI 在 build 之后、压缩之前下载 JRE 并解压到 **与 MisaTV Desktop.exe 同级**的 `jre/`（动态定位 exe 目录，第一版误落到 zip 根已修正，commit `87714d8d`）。
+    - 根因2（导航栏）：各主 Tab 页内部 `Modifier.fillMaxSize()` 吃满整列高度，`AppShell` 里跟在后面的 `Spacer(weight(1f))` 拿不到剩余空间，BottomBar 被挤出可视区 → 截图底部全空。
+      - 修复：`AppShell` 把 `when(selected)` 内容包进 `Box(Modifier.weight(1f).fillMaxWidth())`，导航栏固定在列底部，所有 Tab 均可见。
+    - 交付：`MisaTV-Desktop-便携版-v11.zip` 270,856,902 bytes，MD5 `48910e5452e81ddfe2fde6814711781f`，525 条目，zip 完整；`MisaTV Desktop/jre/bin/java.exe`(60,120 B) + `jre/lib/modules`(83,008,699 B) 与 exe 同级，release 确认 Temurin 17.0.13；主 jar 含 `jvm/mpv/mpv.exe`(123,703,808 B)、`MainKt`/`JvmRuntime`/`UpstreamUIKt` class。
+    - 待真机验证：解压后首页不再显示「解析引擎未就绪」、底部 6 个导航项全部可见、站点点播可正常加载。
 
 ### 当前交付状态
 - **最新 v166（第二十三次排查补上游详情页演员 token 清洗缺口，代码 commit `af7dc2c06fc1` / run `49659380391` success）**：APK `MisaTV-Compose-v166.apk`（arm64）24,797,342 bytes，MD5 `1e92444fb70b0de2153c8a1e923fc6b6`，SHA256 `bdf2d47f3a84e3b7c2ad7f1e1d72faf9e840a564edd2b3bee511b0d99e0d0451`，778 entries / 11 dex / zip OK，改动标志 5/5 命中（`castNameFromToken`/`looksLikeCastName`/`主演`/`导演|编剧|监制|出品`/`^\d+$`；`孟子义` 为 KDoc 注释示例不进 dex，属预期）。一次构建过、无编译错误。本轮开始前上游 `yagami-hue/MisaTV` 无新提交（最新仍 12-15 的 `07ac3ae` merge #82/#83/#68，`pushed_at=12-15T02:49:59Z`；3 个开放 PR #86/#80/#79 均桌面/Windows 专用、未合并），本地 Android 侧 149/149 逐文件 SHA 对齐远端 v165 HEAD `c96fe8fc85`（远端独有 75 个 desktop/ 文件 + build-desktop.yml 均不参与 APK）。全量复查 414 Dart 模块与本地 Kotlin 差集，核心链路（网络/URL 镜像/TMDB 图床/字幕选条/搜索语法/EPG 别名匹配/网盘 Cookie 清洗均已确认等价覆盖），筛出 1 处上游 Android 详情页在用、本地真缺的纯逻辑缺口（详见下方）。
