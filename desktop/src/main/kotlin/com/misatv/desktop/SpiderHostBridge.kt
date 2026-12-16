@@ -69,55 +69,60 @@ class SpiderHostBridge private constructor(
     }
 
     /** 启动常驻 JVM。--serve <jars> 模式：环境只初始化一次，服务多请求。 */
-    suspend fun start() = writeLock.withLock {
-        if (alive) return@withLock
-        val patchDir = DesktopPaths.payloadsDir().absolutePath
-        val workDir = DesktopPaths.spiderCacheDir().absolutePath
-        val cacheDir = DesktopPaths.spiderCacheDir().absolutePath
-        val cmd = listOf(
-            javaExe, "-cp", classPath,
-            "-Dfile.encoding=UTF-8",
-            "-Dtvbox.native.patch=$patchDir",
-            "-Dtvbox.native.work=$workDir",
-            "-Dtvbox.spiderCacheDir=$cacheDir",
-            "-Dmisatv.spider.playbackScanDialogs=false",
-            "-Djna.nosys=true",
-            "-Xmx1024m",
-            "SpiderHost", // 默认包（_up_SpiderHost.java 无 package 声明）
-            "--serve", jarList,
-        )
-        DesktopLog.log("Bridge", "启动 JVM: ${cmd.joinToString(" ")}".take(500))
-        val pb = ProcessBuilder(cmd)
-        pb.redirectErrorStream(false) // stdout=信封, stderr=SpiderLog 诊断
-        val p = pb.start()
-        process = p
-        stdin = p.outputStream
-        alive = true
+    suspend fun start() {
+        // 只在 writeLock 内做进程启动；预热探针 call() 自己也取 writeLock，
+        // Mutex 不可重入——若在锁内调用会永久死锁（日志停在“启动 JVM”且再无输出）。
+        val needStart = writeLock.withLock {
+            if (alive) return@withLock false
+            val patchDir = DesktopPaths.payloadsDir().absolutePath
+            val workDir = DesktopPaths.spiderCacheDir().absolutePath
+            val cacheDir = DesktopPaths.spiderCacheDir().absolutePath
+            val cmd = listOf(
+                javaExe, "-cp", classPath,
+                "-Dfile.encoding=UTF-8",
+                "-Dtvbox.native.patch=$patchDir",
+                "-Dtvbox.native.work=$workDir",
+                "-Dtvbox.spiderCacheDir=$cacheDir",
+                "-Dmisatv.spider.playbackScanDialogs=false",
+                "-Djna.nosys=true",
+                "-Xmx1024m",
+                "SpiderHost", // 默认包（_up_SpiderHost.java 无 package 声明）
+                "--serve", jarList,
+            )
+            DesktopLog.log("Bridge", "启动 JVM: ${cmd.joinToString(" ")}".take(500))
+            val pb = ProcessBuilder(cmd)
+            pb.redirectErrorStream(false) // stdout=信封, stderr=SpiderLog 诊断
+            val p = pb.start()
+            process = p
+            stdin = p.outputStream
+            alive = true
 
-        // stderr 消费线程：防止管道写满卡死 JVM，同时把关键行写入日志。
-        Thread({
-            BufferedReader(InputStreamReader(p.errorStream, Charsets.UTF_8)).useLines { lines ->
-                lines.forEach { line ->
-                    if (line.contains("Exception") || line.contains("ERROR") || line.contains("错误")) {
-                        DesktopLog.warn("JvmStderr", line.take(300))
+            // stderr 消费线程：防止管道写满卡死 JVM，同时把关键行写入日志。
+            Thread({
+                BufferedReader(InputStreamReader(p.errorStream, Charsets.UTF_8)).useLines { lines ->
+                    lines.forEach { line ->
+                        if (line.contains("Exception") || line.contains("ERROR") || line.contains("错误")) {
+                            DesktopLog.warn("JvmStderr", line.take(300))
+                        }
                     }
                 }
-            }
-        }, "jvm-stderr").apply { isDaemon = true; start() }
+            }, "jvm-stderr").apply { isDaemon = true; start() }
 
-        // stdout 读线程：解析信封，按 id 找回 pending 请求。
-        Thread({
-            BufferedReader(InputStreamReader(p.inputStream, Charsets.UTF_8)).useLines { lines ->
-                lines.forEach { line -> handleLine(line) }
-            }
-            // 进程退出：所有 pending 收到失败，alive 置 false。
-            synchronized(stateLock) { alive = false }
-            pending.values.forEach { it.complete(Reply(false, "JVM 进程已退出", 0)) }
-            pending.clear()
-            DesktopLog.warn("Bridge", "JVM 进程退出 code=${process?.exitValue()}")
-        }, "jvm-stdout").apply { isDaemon = true; start() }
-
-        // 预热探针：确认 env 就绪。
+            // stdout 读线程：解析信封，按 id 找回 pending 请求。
+            Thread({
+                BufferedReader(InputStreamReader(p.inputStream, Charsets.UTF_8)).useLines { lines ->
+                    lines.forEach { line -> handleLine(line) }
+                }
+                // 进程退出：所有 pending 收到失败，alive 置 false。
+                synchronized(stateLock) { alive = false }
+                pending.values.forEach { it.complete(Reply(false, "JVM 进程已退出", 0)) }
+                pending.clear()
+                DesktopLog.warn("Bridge", "JVM 进程退出 code=${process?.exitValue()}")
+            }, "jvm-stdout").apply { isDaemon = true; start() }
+            true
+        }
+        if (!needStart) return
+        // 预热探针必须在 writeLock 之外：call() 内部会再次获取同一把锁。
         val reply = call("", "__ping__", emptyList(), timeoutMs = 20_000)
         DesktopLog.log("Bridge", "ping ok=${reply.ok}")
     }
