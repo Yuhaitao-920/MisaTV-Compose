@@ -38,6 +38,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -96,9 +102,24 @@ private fun AppShell(appState: AppState) {
     var showImport by remember { mutableStateOf(false) }
     var searchRequest by remember { mutableStateOf<String?>(null) }
     val navStack by appState.nav.collectAsState()
+    val bossHidden by appState.bossHidden.collectAsState()
+    val settings by appState.settings.collectAsState()
+    val bossCode = settings.bossKey.firstOrNull()?.uppercaseChar()?.code?.toLong() ?: 'B'.code.toLong()
 
-    Box(modifier = Modifier.fillMaxSize().background(AppColors.appBackground)) {
-        Column(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().background(AppColors.appBackground)
+        .onPreviewKeyEvent { event ->
+            if (settings.bossKeyEnabled &&
+                event.type == KeyEventType.KeyDown &&
+                event.isCtrlPressed && event.isAltPressed &&
+                event.key.keyCode == bossCode
+            ) {
+                appState.toggleBossHidden()
+                true
+            } else false
+        }) {
+        if (bossHidden) {
+            Box(modifier = Modifier.fillMaxSize().background(AppColors.BgStart))
+        } else Column(modifier = Modifier.fillMaxSize()) {
             // 页面内容必须放在 weight(1f) 容器里：各 Tab 页内部用 fillMaxSize()，
             // 若直接平铺会把整列高度吃满，导致底部导航栏被挤出屏幕。
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {

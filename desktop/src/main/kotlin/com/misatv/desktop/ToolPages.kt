@@ -41,8 +41,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.File
 
 /** 二级工具页分发（对齐 Android SecondaryPages.kt）。 */
 @Composable
@@ -50,20 +52,20 @@ fun ToolPage(appState: AppState, route: NavRoute.Tool) {
     val back = { appState.popRoute() }
     when (route.tool) {
         ToolKind.MediaLibrary -> MediaLibraryPage(appState, back)
-        ToolKind.Downloads, ToolKind.VideoDownloads -> DownloadsPage(appState, back)
-        ToolKind.Sync -> SyncPage(appState, back)
-        ToolKind.Party -> PartyPage(appState, back)
-        ToolKind.DavBrowse -> DavBrowsePage(appState, back)
+        ToolKind.Downloads, ToolKind.VideoDownloads -> RealDownloadsPage(appState, back)
+        ToolKind.Sync -> RealSyncPage(appState, back)
+        ToolKind.Party -> RealPartyPage(appState, back)
+        ToolKind.DavBrowse -> RealDavBrowsePage(appState, back)
         ToolKind.DriveLogin -> DriveLoginPage(appState, back)
         ToolKind.Subscription -> SubscriptionPage(appState, back)
         ToolKind.ContentFilter -> ContentFilterPage(appState, back)
         ToolKind.Logs -> LogsPage(appState, back)
         ToolKind.About -> AboutPage(appState, back)
-        ToolKind.FolderBrowse -> FolderBrowsePage(appState, back)
+        ToolKind.FolderBrowse -> RealFolderBrowsePage(appState, back)
         ToolKind.SharePush -> SharePushPage(appState, back)
         ToolKind.Profiles -> ProfilesPage(appState, back)
-        ToolKind.WebSniffer -> WebSnifferPage(appState, back)
-        ToolKind.SpiderDebug -> SpiderDebugPage(appState, back)
+        ToolKind.WebSniffer -> RealWebSnifferPage(appState, back)
+        ToolKind.SpiderDebug -> RealSpiderDebugPage(appState, back)
     }
 }
 
@@ -231,12 +233,92 @@ private fun DavBrowsePage(appState: AppState, back: () -> Unit) {
 
 @Composable
 private fun DriveLoginPage(appState: AppState, back: () -> Unit) {
+    val accounts by appState.driveAccounts.collectAsState()
+    var selected by remember { mutableStateOf<String?>(null) }
+    val provider = DriveLogin.providers.firstOrNull { it.key == selected }
     SubPageScaffold(title = "网盘登录", onBack = back) {
         Column(modifier = Modifier.fillMaxSize().padding(20.dp).verticalScroll(rememberScrollState())) {
-            Text("夸克 / UC / 百度等网盘的扫码登录可在播放时的蜘蛛对话框内完成。", color = AppColors.Text, fontSize = 14.sp)
-            Spacer(Modifier.height(12.dp))
-            InfoCard("扫码登录", "播放网盘线路时若弹出二维码，直接用手机 App 扫码授权。")
-            InfoCard("Cookie 登录", "也可在订阅站点内通过配置中心录入 Cookie。")
+            Text("登录态会写入蜘蛛固定读取的目录，播放网盘线路时自动使用。", color = AppColors.TextMuted, fontSize = 12.sp)
+            Spacer(Modifier.height(10.dp))
+            DriveLogin.providers.forEachIndexed { index, p ->
+                if (index % 2 == 0) Row(modifier = Modifier.fillMaxWidth()) {
+                    DriveProviderCard(p, accounts, Modifier.weight(1f)) { selected = p.key }
+                    Spacer(Modifier.width(10.dp))
+                    val next = DriveLogin.providers.getOrNull(index + 1)
+                    if (next != null) DriveProviderCard(next, accounts, Modifier.weight(1f)) { selected = next.key }
+                    else Spacer(Modifier.weight(1f))
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = {
+                DriveLogin.sync(accounts, "")
+                DesktopLog.log("DriveLogin", "手动重新同步全部凭据")
+            }) { Text("重新同步凭据到蜘蛛") }
+            Spacer(Modifier.height(8.dp))
+            Text("提示：播放时弹出的蜘蛛二维码可直接用手机 App 扫码授权；若站点要求 Cookie，请在此粘贴。",
+                color = AppColors.TextMuted, fontSize = 11.sp)
+        }
+    }
+    if (provider != null) {
+        DriveCookieDialog(provider, appState, onClose = { selected = null })
+    }
+}
+
+@Composable
+private fun DriveProviderCard(
+    p: DriveLogin.Provider,
+    accounts: List<DriveAccount>,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val logged = accounts.firstOrNull { it.provider.equals(p.key, true) }?.isLoggedIn == true
+    Column(modifier = modifier.padding(vertical = 5.dp)
+        .clip(RoundedCornerShape(10.dp)).background(AppColors.Card)
+        .border(0.5.dp, AppColors.GlassBorder, RoundedCornerShape(10.dp))
+        .clickable(onClick = onClick).padding(12.dp)) {
+        Text(p.label, color = AppColors.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(4.dp))
+        Text(if (logged) "● 已登录" else "○ 未登录",
+            color = if (logged) AppColors.Primary else AppColors.TextMuted, fontSize = 11.sp)
+        if (p.domain.isNotBlank()) Text(p.domain, color = AppColors.TextMuted, fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun DriveCookieDialog(p: DriveLogin.Provider, appState: AppState, onClose: () -> Unit) {
+    var value by remember { mutableStateOf(appState.driveCookie(p.key)) }
+    var message by remember { mutableStateOf("") }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onClose) {
+        Column(modifier = Modifier.fillMaxWidth(0.8f).clip(RoundedCornerShape(14.dp))
+            .background(AppColors.Card).padding(24.dp)) {
+            Text("${p.label} 登录", color = AppColors.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Text(if (p.token) "粘贴 Refresh Token / Access Token（支持 JSON）"
+                 else "复制已登录网页的完整 Cookie，支持 cURL / Cookie: 请求头 / Set-Cookie。",
+                color = AppColors.TextMuted, fontSize = 12.sp)
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(value = value, onValueChange = { value = it },
+                label = { Text(if (p.token) "Token" else "Cookie") },
+                modifier = Modifier.fillMaxWidth().height(160.dp), maxLines = 8)
+            if (message.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(message, color = AppColors.Primary, fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = { DriveLogin.openLoginPage(p.key) }) { Text("打开登录页") }
+                Button(onClick = {
+                    message = appState.saveDriveCookie(p.key, value) ?: "已保存并同步到蜘蛛"
+                }) { Text("保存") }
+                if (appState.driveCookie(p.key).isNotBlank()) {
+                    Button(onClick = {
+                        appState.removeDriveCookie(p.key)
+                        value = ""
+                        message = "已清除登录态"
+                    }) { Text("清除") }
+                }
+                Button(onClick = onClose) { Text("关闭") }
+            }
         }
     }
 }
@@ -342,12 +424,40 @@ private fun SharePushPage(appState: AppState, back: () -> Unit) {
 
 @Composable
 private fun ProfilesPage(appState: AppState, back: () -> Unit) {
-    SubPageScaffold(title = "配置管理", onBack = back) {
+    var msg by remember { mutableStateOf("") }
+    val backup = File(DesktopPaths.root(), "backup/misatv-backup.json")
+    SubPageScaffold(title = "配置管理", onBack = back, actions = {
+        Button(onClick = { appState.popToRoot() }) { Text("回首页") }
+    }) {
         Column(modifier = Modifier.fillMaxSize().padding(20.dp).verticalScroll(rememberScrollState())) {
             InfoCard("数据目录", DesktopPaths.root().absolutePath)
             InfoCard("订阅", DesktopPaths.subscriptionFile().absolutePath)
-            InfoCard("设置", "data/settings.json（无痕/过滤/直播UA/播放器路径）")
+            InfoCard("设置", "data/settings.json（无痕/过滤/直播UA/播放器/网盘登录）")
             InfoCard("缓存", DesktopPaths.spiderCacheDir().absolutePath)
+            Spacer(Modifier.height(12.dp))
+            Row {
+                Button(onClick = {
+                    runCatching { DesktopStore.exportBundle(backup) }
+                        .onSuccess { msg = "已导出：${backup.absolutePath}" }
+                        .onFailure { msg = "导出失败：${it.message}" }
+                }) { Text("导出配置") }
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = {
+                    runCatching { DesktopStore.importBundle(backup); msg = "已导入，重启后生效" }
+                        .onFailure { msg = "导入失败：${it.message}" }
+                }) { Text("导入配置") }
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = {
+                    val files = listOfNotNull(
+                        DesktopPaths.jarsDir().takeIf { it.exists() },
+                        DesktopPaths.payloadsDir().takeIf { it.exists() },
+                    )
+                    val count = files.sumOf { dir -> dir.walkTopDown().count { it.isFile } }
+                    msg = "缓存文件 $count 个，位于 ${DesktopPaths.spiderCacheDir().absolutePath}（未删除，避免误伤登录态）"
+                }) { Text("查看缓存") }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(msg, color = AppColors.Primary, fontSize = 12.sp)
         }
     }
 }
@@ -396,13 +506,13 @@ fun SettingsSubPage(appState: AppState, route: NavRoute.SettingsSub) {
         SettingsSubKind.History -> SubPageScaffold(title = "观看历史", onBack = back) { HistoryContentView(appState) }
         SettingsSubKind.Favorites -> SubPageScaffold(title = "我的收藏", onBack = back) { FavoritesContentView(appState) }
         SettingsSubKind.PlayerSettings -> PlayerSettingsSub(appState, back)
-        SettingsSubKind.Appearance -> AppearanceSub(appState, back)
+        SettingsSubKind.Appearance -> SubPageScaffold(title = "外观设置", onBack = back) { RealAppearancePage(appState, back) }
         SettingsSubKind.SiteList, SettingsSubKind.SiteManage -> SubscriptionPage(appState, back)
         SettingsSubKind.LiveUa -> LiveUaSub(appState, back)
-        SettingsSubKind.Epg -> SubPageScaffold(title = "EPG 节目单", onBack = back) { EmptyHint("EPG 节目单来自订阅 live 源的 epg 字段。\n播放直播时可在频道信息中查看。") }
-        SettingsSubKind.SkipSegments -> SubPageScaffold(title = "跳过片头片尾", onBack = back) { EmptyHint("跳过片头片尾为播放期功能，后续版本接入。") }
-        SettingsSubKind.TvBus -> SubPageScaffold(title = "TVBus 跨端", onBack = back) { EmptyHint("TVBus 跨端投屏需服务端支持，桌面版暂未内置。") }
-        SettingsSubKind.BossKey -> BossKeySub(appState, back)
+        SettingsSubKind.Epg -> RealEpgPage(appState, back)
+        SettingsSubKind.SkipSegments -> RealSkipSegmentsPage(appState, back)
+        SettingsSubKind.TvBus -> RealTvBusPage(appState, back)
+        SettingsSubKind.BossKey -> RealBossKeyPage(appState, back)
     }
 }
 

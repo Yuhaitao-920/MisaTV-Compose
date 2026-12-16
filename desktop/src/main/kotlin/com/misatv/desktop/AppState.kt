@@ -122,6 +122,12 @@ enum class EngineState { Idle, Preparing, Ready, Failed }
  * ViewModel 职责，用 StateFlow 驱动 Compose。
  */
 class AppState {
+    companion object {
+        /** 供下载/WebDAV/EPG/嗅探等短时网络服务复用的客户端。 */
+        val sharedHttp: OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
     private val http = OkHttpClient.Builder()
@@ -163,6 +169,10 @@ class AppState {
     private val _settings = MutableStateFlow<DesktopSettings>(DesktopStore.loadSettings())
     val settings: StateFlow<DesktopSettings> = _settings.asStateFlow()
 
+    // —— 网盘登录凭据（对齐上游 drive 配置中心 + spider_env 文件通道）——
+    private val _driveAccounts = MutableStateFlow<List<DriveAccount>>(DriveLogin.load())
+    val driveAccounts: StateFlow<List<DriveAccount>> = _driveAccounts.asStateFlow()
+
     // —— 直播线路（订阅 lives 字段）——
     private val _liveSources = MutableStateFlow<List<LiveSource>>(emptyList())
     val liveSources: StateFlow<List<LiveSource>> = _liveSources.asStateFlow()
@@ -189,6 +199,8 @@ class AppState {
         private set
 
     init {
+        // 启动时先把已保存的网盘登录态写进蜘蛛读取的通道，再起引擎。
+        DriveLogin.sync(_driveAccounts.value, cachedExt())
         // 启动时读缓存订阅（离线秒显）
         val cached = DesktopPaths.subscriptionFile()
         if (cached.exists()) {
@@ -208,6 +220,50 @@ class AppState {
         }
     }
 
+    /** 从缓存订阅里取当前站点 ext，用于 Cloud-drive 通道定位相对配置路径。 */
+    private fun cachedExt(): String = runCatching {
+        val f = DesktopPaths.subscriptionFile()
+        if (!f.exists()) return ""
+        val text = f.readText().trim()
+        if (text.startsWith("[")) return ""
+        json.decodeFromString<SubscriptionWrapper>(text).pick().firstOrNull()?.ext.orEmpty()
+    }.getOrDefault("")
+
+    // ==================== 网盘登录 ====================
+
+    /** 保存Cookie/Token；返回 null 表示成功，否则为给用户看的校验错误。 */
+    fun saveDriveCookie(provider: String, raw: String): String? {
+        val error = DriveLogin.validate(provider, raw)
+        if (error != null) return error
+        val value = if (DriveLogin.provider(provider)?.token == true) {
+            raw.trim().trim('"', '\'').removePrefix("Bearer ")
+        } else DriveLogin.normalize(raw)
+        val account = DriveAccount(provider, DriveLogin.provider(provider)?.label ?: provider,
+            value, System.currentTimeMillis())
+        val list = _driveAccounts.value.filterNot { it.provider.equals(provider, true) } + account
+        _driveAccounts.value = list
+        DriveLogin.save(list)
+        DriveLogin.sync(list, cachedExt())
+        DesktopLog.log("DriveLogin", "已保存 ${account.label} 登录态并同步到蜘蛛")
+        return null
+    }
+
+    fun removeDriveCookie(provider: String) {
+        val list = _driveAccounts.value.filterNot { it.provider.equals(provider, true) }
+        _driveAccounts.value = list
+        DriveLogin.save(list)
+        DriveLogin.sync(list, cachedExt())
+        DesktopLog.log("DriveLogin", "已清除 ${DriveLogin.provider(provider)?.label ?: provider} 登录态")
+    }
+
+    fun driveCookie(provider: String): String =
+        _driveAccounts.value.firstOrNull { it.provider.equals(provider, true) }?.cookie.orEmpty()
+
+    // 老板键：由 AppShell 的全局按键处理切换，隐藏后主界面显示空白。
+    private val _bossHidden = MutableStateFlow(false)
+    val bossHidden: StateFlow<Boolean> = _bossHidden.asStateFlow()
+    fun toggleBossHidden() { _bossHidden.value = !_bossHidden.value }
+
     /** 从 URL 或本地文本导入订阅。 */
     fun importSubscription(input: String) {
         scope.launch {
@@ -221,6 +277,7 @@ class AppState {
                 val sites = parseSubscription(text)
                 if (sites.isEmpty()) throw IllegalStateException("未解析出站点")
                 DesktopPaths.subscriptionFile().writeText(text)
+                DriveLogin.sync(_driveAccounts.value, cachedExt())
                 globalSpider = parseGlobalSpider(text)
                 _liveSources.value = parseLiveSources(text)
                 _sites.value = sites
@@ -312,6 +369,22 @@ class AppState {
             runCatching {
                 val reply = b.call(site.className, method, args, timeoutMs = 60_000)
                 if (!reply.ok) throw IllegalStateException(reply.data.take(200))
+                reply.data
+            }.also(onResult)
+        }
+    }
+
+    /** 蜘蛛调试：直接调用指定类/方法，不做首页解析。 */
+    fun debugCall(className: String, method: String, args: List<String>, onResult: (Result<String>) -> Unit) {
+        val b = bridge
+        if (b == null || !b.isAlive()) {
+            onResult(Result.failure(IllegalStateException("解析引擎未就绪")))
+            return
+        }
+        scope.launch {
+            runCatching {
+                val reply = b.call(className, method, args, timeoutMs = 90_000)
+                if (!reply.ok) throw IllegalStateException(reply.data.take(400))
                 reply.data
             }.also(onResult)
         }

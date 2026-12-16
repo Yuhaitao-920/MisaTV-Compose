@@ -534,8 +534,28 @@ fun SettingsPage(appState: AppState, onImportRequest: () -> Unit) {
                 }
             }
             item {
-                FeatureCard(title = "同步 / 一起看", subtitle = "多端同步与房间") {
+                FeatureCard(title = "同步 / 备份", subtitle = "配置导入导出与 WebDAV") {
                     appState.pushRoute(NavRoute.Tool(ToolKind.Sync))
+                }
+            }
+            item {
+                FeatureCard(title = "一起看房间", subtitle = "局域网同步播放") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.Party))
+                }
+            }
+            item {
+                FeatureCard(title = "文件夹浏览", subtitle = "本机目录导航与播放") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.FolderBrowse))
+                }
+            }
+            item {
+                FeatureCard(title = "网页嗅探", subtitle = "抓取页面中的视频直链") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.WebSniffer))
+                }
+            }
+            item {
+                FeatureCard(title = "视频下载", subtitle = "真实下载到 data/downloads") {
+                    appState.pushRoute(NavRoute.Tool(ToolKind.VideoDownloads))
                 }
             }
             item {

@@ -86,10 +86,26 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
     // 进度轮询
     LaunchedEffect(controller) {
         val c = controller ?: return@LaunchedEffect
+        val settings = appState.settings.value
+        val intro = settings.skipIntroSec.toDouble()
+        val outro = settings.skipOutroSec.toDouble()
+        var introApplied = false
+        var outroApplied = false
         while (true) {
             val d = c.duration(); val p = c.timePos()
             if (d > 0) { duration = d.toFloat(); position = p.toFloat().coerceIn(0f, d.toFloat()) }
             isPaused = c.paused()
+            // 跳过片头片尾（设置页配置，真实作用于 mpv IPC）。
+            if (intro > 0 && !introApplied && d > 1 && p < intro) {
+                c.seek(intro.coerceAtMost(d - 1))
+                introApplied = true
+                DesktopLog.log("Player", "已跳过片头 $intro 秒")
+            }
+            if (outro > 0 && !outroApplied && d > 1 && p > 0 && d - p <= outro) {
+                c.seek((d - 0.5).coerceAtLeast(0.0))
+                outroApplied = true
+                DesktopLog.log("Player", "已跳过片尾 $outro 秒")
+            }
             delay(500)
         }
     }

@@ -41,6 +41,14 @@ data class DesktopSettings(
     val playerPath: String = "",
     val keepWarm: Boolean = false,
     val jsParallel: Boolean = false,
+    // 播放增强：跳过片头/片尾秒数（0 表示关闭）。
+    val skipIntroSec: Int = 0,
+    val skipOutroSec: Int = 0,
+    // 老板键：Ctrl+Alt+<bossKey> 快速隐藏主界面。
+    val bossKeyEnabled: Boolean = false,
+    val bossKey: String = "B",
+    // 外观：dark / light（默认深色玻璃）。
+    val themeMode: String = "dark",
 ) {
     val blockedList: List<String>
         get() = blockedWords.split(',', '，', '\n').map { it.trim() }.filter { it.isNotEmpty() }
@@ -76,4 +84,29 @@ object DesktopStore {
 
     fun loadSettings(): DesktopSettings = read(settingsFile(), DesktopSettings())
     fun saveSettings(s: DesktopSettings) = write(settingsFile(), s)
+
+    /** 同步/备份：把关键 JSON 文件打成一个包，便于导出到 WebDAV 或另一台电脑。 */
+    fun exportBundle(target: File) {
+        target.parentFile?.mkdirs()
+        val names = listOf("history.json", "favorites.json", "settings.json", "search_history.json", "drive_accounts.json")
+        val body = names.mapNotNull { name ->
+            val f = File(DesktopPaths.root(), name)
+            if (!f.exists()) null else "\"$name\":\"${escape(f.readText())}\""
+        }.joinToString(",", "{", "}")
+        target.writeText(body)
+    }
+
+    fun importBundle(source: File) {
+        val obj = json.parseToJsonElement(source.readText()) as kotlinx.serialization.json.JsonObject
+        obj.forEach { (name, value) ->
+            if (!names().contains(name)) return@forEach
+            val text = (value as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return@forEach
+            File(DesktopPaths.root(), name).writeText(text)
+        }
+    }
+
+    private fun names() = setOf("history.json", "favorites.json", "settings.json", "search_history.json", "drive_accounts.json")
+
+    private fun escape(v: String) = v.replace("\\", "\\\\").replace("\"", "\\\"")
+        .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
 }
