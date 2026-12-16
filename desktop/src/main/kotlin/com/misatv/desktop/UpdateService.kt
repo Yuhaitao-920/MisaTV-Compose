@@ -76,8 +76,10 @@ object UpdateService {
                     .header("Accept", "application/vnd.github+json")
                     .header("User-Agent", "MisaTV-updater").build()
                 client.newCall(req).execute().use { r ->
-                    if (r.code != 200) continue
-                    return r.body?.string()
+                    if (r.code == 200) {
+                        val body = r.body?.string()
+                        if (!body.isNullOrBlank()) return body
+                    }
                 }
             } catch (e: Exception) {
                 DesktopLog.warn("Update", "请求失败（$c）：${e.message}")
