@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
@@ -379,7 +380,7 @@ private fun FeatureCard(title: String, subtitle: String, action: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
             .background(AppColors.Glass).border(1.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp))
-            .clickable(onClick = action).padding(16.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -387,7 +388,18 @@ private fun FeatureCard(title: String, subtitle: String, action: () -> Unit) {
             Spacer(Modifier.height(4.dp))
             Text(subtitle, color = AppColors.TextMuted, fontSize = 11.sp)
         }
-        Text("执行", color = AppColors.Primary, fontSize = 12.sp)
+        Spacer(Modifier.width(12.dp))
+        Button(
+            onClick = action,
+            shape = RoundedCornerShape(18.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = AppColors.Primary,
+                contentColor = AppColors.OnPrimary,
+            ),
+            modifier = Modifier.height(36.dp),
+        ) {
+            Text("执行", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
     }
 }
 

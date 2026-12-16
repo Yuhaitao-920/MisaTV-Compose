@@ -4,6 +4,7 @@ import com.misatv.desktop.LiveData.LiveChannel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -212,6 +213,9 @@ class AppState {
     @Volatile
     var bridge: SpiderHostBridge? = null
         private set
+
+    // 防止并发请求同时触发多次引擎重启（JVM 进程只应有一个）。
+    @Volatile private var engineRestarting = false
 
     init {
         // 启动时先把已保存的网盘登录态写进蜘蛛读取的通道，再起引擎。
@@ -450,8 +454,56 @@ class AppState {
     }
 
     /**
+     * 引擎自愈：常驻 JVM 意外退出后，复用已生成的 jarList 重建桥（不重复下载/解包）。
+     * 并发请求共用一次重启，避免同时拉起多个 JVM。返回重建后是否就绪。
+     */
+    private suspend fun restartEngineBlocking(): Boolean {
+        // 已有人正在重启：轮询等待其完成（最多 30 秒）。
+        if (engineRestarting) {
+            repeat(150) {
+                if (!engineRestarting && bridge?.isAlive() == true) return true
+                delay(200)
+            }
+            return bridge?.isAlive() == true
+        }
+        val jarList = preparedJarList
+        if (jarList.isBlank()) {
+            // 还没准备过 JAR（极端情况），走完整启动流程。
+            startEngine()
+            repeat(150) {
+                if (bridge?.isAlive() == true) return true
+                delay(200)
+            }
+            return false
+        }
+        engineRestarting = true
+        _engine.value = EngineState.Preparing
+        _status.value = "解析引擎已退出，正在自动重启…"
+        val ok = try {
+            val old = bridge
+            runCatching { old?.shutdown() }
+            val nb = SpiderHostBridge.create(jarList).getOrThrow()
+            nb.start()
+            bridge = nb
+            collectDialogEvents(nb)
+            val alive = nb.isAlive()
+            DesktopLog.log("AppState", "引擎自动重启 ${if (alive) "成功" else "失败"}")
+            alive
+        } catch (e: Throwable) {
+            DesktopLog.warn("AppState", "引擎自动重启失败: ${e.message}")
+            false
+        } finally {
+            engineRestarting = false
+        }
+        _engine.value = if (ok) EngineState.Ready else EngineState.Failed
+        _status.value = if (ok) "解析引擎已恢复 · ${_sites.value.size} 站" else "引擎重启失败，请重试"
+        return ok
+    }
+
+    /**
      * 调用蜘蛛方法。args[0] 固定传 ext（SpiderHost 里 init 消费），真实参数随后。
      * 结果通过 onResult 回传（主线程由 Compose 负责切换）。
+     * 若常驻 JVM 意外退出，自动重建引擎后重试一次，避免永久卡在「解析引擎未就绪」。
      */
     fun callSpider(
         site: Site,
@@ -459,19 +511,47 @@ class AppState {
         vararg realArgs: String,
         onResult: (Result<String>) -> Unit,
     ) {
-        val b = bridge
-        if (b == null || !b.isAlive()) {
+        val current = bridge
+        if (current == null || !current.isAlive()) {
+            scope.launch {
+                _status.value = "解析引擎已退出，正在恢复…"
+                if (!restartEngineBlocking()) {
+                    onResult(Result.failure(IllegalStateException("解析引擎未就绪")))
+                    return@launch
+                }
+                invokeSpiderOnce(site, method, *realArgs, onResult = onResult)
+            }
+            return
+        }
+        scope.launch { invokeSpiderOnce(site, method, *realArgs, onResult = onResult) }
+    }
+
+    /** 单次蜘蛛调用；若调用过程中 JVM 退出，触发自愈并重试一次。 */
+    private suspend fun invokeSpiderOnce(
+        site: Site,
+        method: String,
+        vararg realArgs: String,
+        onResult: (Result<String>) -> Unit,
+        retried: Boolean = false,
+    ) {
+        val b = bridge ?: run {
             onResult(Result.failure(IllegalStateException("解析引擎未就绪")))
             return
         }
-        scope.launch {
-            val args = buildList { add(site.ext); addAll(realArgs) }
-            runCatching {
-                val reply = b.call(site.className, method, args, timeoutMs = 60_000)
-                if (!reply.ok) throw IllegalStateException(reply.data.take(200))
-                reply.data
-            }.also(onResult)
+        val args = buildList { add(site.ext); addAll(realArgs) }
+        val result = runCatching {
+            val reply = b.call(site.className, method, args, timeoutMs = 60_000)
+            if (!reply.ok) throw IllegalStateException(reply.data.take(200))
+            reply.data
         }
+        // JVM 进程在调用中退出 → 自愈后重试一次。
+        if (!retried && result.exceptionOrNull()?.message?.contains("JVM 进程已退出") == true) {
+            if (restartEngineBlocking()) {
+                invokeSpiderOnce(site, method, *realArgs, onResult = onResult, retried = true)
+                return
+            }
+        }
+        onResult(result)
     }
 
     /** 蜘蛛调试：直接调用指定类/方法，不做首页解析。 */
@@ -619,8 +699,12 @@ class AppState {
                     )
                     started.onSuccess {
                         val ctrl = MpvController.attach(pipe)
-                        ctrl.connect()
-                        ctrl.startReader()
+                        // 连接管道可能要等 mpv 建好（首次释放 117MB 更慢），放到后台线程，
+                        // 立即把 controller 交回 UI 进入播放态；进度/暂停等在连上后自然生效。
+                        Thread({
+                            ctrl.connect()
+                            ctrl.startReader()
+                        }, "mpv-ipc-connect").apply { isDaemon = true; start() }
                         onResult(Result.success(ctrl))
                     }.onFailure { e -> onResult(Result.failure(e)) }
                 } else {
@@ -846,7 +930,10 @@ class AppState {
         val pipe = MpvController.newPipeName()
         DesktopPlayer.play(DesktopPlayer.PlayRequest(ch.url, headers, title, ipcPipe = pipe))
             .onSuccess {
-                val ctrl = MpvController.attach(pipe); ctrl.connect(); ctrl.startReader()
+                val ctrl = MpvController.attach(pipe)
+                Thread({
+                    ctrl.connect(); ctrl.startReader()
+                }, "mpv-ipc-connect-live").apply { isDaemon = true; start() }
                 onResult(Result.success(ctrl))
             }
             .onFailure { onResult(Result.failure(it)) }

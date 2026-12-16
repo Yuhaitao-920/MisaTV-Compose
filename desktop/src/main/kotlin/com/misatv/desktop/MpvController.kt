@@ -21,13 +21,20 @@ class MpvController(private val pipeName: String) {
         /** 为一次播放创建唯一 IPC 管道名。 */
         fun newPipeName(): String = "misatv-mpv-" + System.nanoTime().toString(36)
 
+        /**
+         * Windows 命名管道完整路径——mpv 启动参数和客户端连接必须共用这一个函数，
+         * 否则两端手写转义层数不一致会导致 IPC 永远连不上（进度条 0:00、控制无效）。
+         * Kotlin 源码里 "\\\\.\\pipe\\" 运行时正好是 \\.\pipe\ （2 个前导反斜杠）。
+         */
+        fun pipePath(name: String): String = "\\\\.\\pipe\\$name"
+
         fun attach(name: String): MpvController = MpvController(name).also { current = it }
     }
 
-    /** 等待 mpv 建好管道后连接（播放器进程启动有一小段延迟，最多等 5 秒）。 */
-    fun connect(timeoutMs: Long = 5000) {
+    /** 等待 mpv 建好管道后连接（播放器进程启动有一小段延迟，最多等 15 秒）。 */
+    fun connect(timeoutMs: Long = 15_000) {
         if (connected.get()) return
-        val path = "\\\\.\\pipe\\$pipeName"
+        val path = pipePath(pipeName)
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             try {

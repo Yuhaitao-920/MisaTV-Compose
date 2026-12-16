@@ -100,7 +100,8 @@ object DesktopPlayer {
             Player.Kind.MPV -> buildList {
                 add(player.path)
                 if (req.ipcPipe.isNotBlank()) {
-                    add("--input-ipc-server=\\\\\\.\\pipe\\${req.ipcPipe}")
+                    // 与 MpvController 共用同一路径生成，避免手写转义层数不一致。
+                    add("--input-ipc-server=${MpvController.pipePath(req.ipcPipe)}")
                 }
                 if (headerString.isNotBlank()) {
                     add("--http-header-fields=$headerString")
