@@ -1,6 +1,5 @@
 package com.misatv.desktop
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -61,8 +60,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.rememberDialogState
 
 /**
- * 按上游 Flutter 常规首页逐项复刻的共享组件：
- * 台词头 / 站点条 / 分类条 / 海报卡 / 分页条 / 骨架 / 空状态 / 筛选与站点选择。
+ * 按上游 Flutter 常规页面复刻的共享组件：
+ * 台词头 / 站点条 / 分类条 / 海报卡 / 分页 / 骨架 / 空状态 / 筛选 / 站点选择。
  */
 
 private val UpstreamQuotes = listOf(
@@ -83,8 +82,7 @@ fun UpstreamHomeHeader(
     val quote = UpstreamQuotes[quoteIndex % UpstreamQuotes.size]
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
-            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(14.dp))
-                .background(AppColors.Primary),
+            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(AppColors.Primary),
             contentAlignment = Alignment.Center,
         ) {
             Text("M", color = AppColors.OnPrimary, fontWeight = FontWeight.Bold, fontSize = 22.sp)
@@ -120,10 +118,7 @@ fun UpstreamSiteBar(
     onSearch: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             Row(
                 modifier = Modifier.clip(RoundedCornerShape(999.dp))
                     .background(AppColors.Primary.copy(alpha = 0.14f))
@@ -158,7 +153,9 @@ fun UpstreamSiteBar(
             onValueChange = onKeywordChange,
             placeholder = { Text("搜索当前站点", color = AppColors.TextMuted) },
             singleLine = true,
-            leadingIcon = { Icon(Icons.Filled.Search, null, tint = AppColors.TextMuted, modifier = Modifier.size(16.dp)) },
+            leadingIcon = {
+                Icon(Icons.Filled.Search, null, tint = AppColors.TextMuted, modifier = Modifier.size(16.dp))
+            },
             modifier = Modifier.width(220.dp).height(46.dp),
         )
         Spacer(Modifier.width(6.dp))
@@ -179,9 +176,7 @@ fun UpstreamCategoryBar(
     if (items.isEmpty()) return
     Row(verticalAlignment = Alignment.CenterVertically) {
         LazyRow(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item {
-                CategoryChip("推荐", selectedId == null) { onSelect(null) }
-            }
+            item { CategoryChip("推荐", selectedId == null) { onSelect(null) } }
             items(items) { cat ->
                 CategoryChip(cat.name, selectedId == cat.id) { onSelect(cat) }
             }
@@ -215,18 +210,14 @@ fun UpstreamPosterCard(
     modifier: Modifier = Modifier,
     sourceName: String = "",
     badge: String = "",
-    onSecondaryLongPress: () -> Unit = {},
 ) {
     var hover by remember(vod.id) { mutableStateOf(false) }
     Column(
-        modifier = modifier.clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(bottom = 4.dp),
+        modifier = modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(bottom = 4.dp),
     ) {
         Box(
             modifier = Modifier.fillMaxWidth().aspectRatio(188f / 292f)
-                .clip(RoundedCornerShape(16.dp))
-                .background(AppColors.Card),
+                .clip(RoundedCornerShape(16.dp)).background(AppColors.Card),
         ) {
             NetImage(
                 url = vod.pic,
@@ -236,29 +227,31 @@ fun UpstreamPosterCard(
             )
             Box(
                 modifier = Modifier.fillMaxSize().background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        listOf(Color.Transparent, Color(0x99000000)),
-                    ),
+                    Brush.verticalGradient(listOf(Color.Transparent, Color(0x99000000))),
                 ),
             )
             if (vod.year.isNotBlank()) {
                 Box(
                     modifier = Modifier.padding(8.dp).align(Alignment.TopStart)
-                        .clip(RoundedCornerShape(8.dp)).background(Color(0x99000000)).padding(horizontal = 7.dp, vertical = 3.dp),
-            ) {
-                Text(vod.year, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        .clip(RoundedCornerShape(8.dp)).background(Color(0x99000000))
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                ) {
+                    Text(vod.year, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
             if (badge.isNotBlank()) {
                 Box(
                     modifier = Modifier.padding(8.dp).align(Alignment.TopEnd)
-                        .clip(RoundedCornerShape(8.dp)).background(AppColors.Primary).padding(horizontal = 7.dp, vertical = 3.dp),
+                        .clip(RoundedCornerShape(8.dp)).background(AppColors.Primary)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
                 ) {
                     Text(badge, color = AppColors.OnPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
             } else if (sourceName.isNotBlank()) {
                 Box(
                     modifier = Modifier.padding(8.dp).align(Alignment.TopEnd)
-                        .clip(RoundedCornerShape(8.dp)).background(Color(0x99000000)).padding(horizontal = 7.dp, vertical = 3.dp),
+                        .clip(RoundedCornerShape(8.dp)).background(Color(0x99000000))
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
                 ) {
                     Text(sourceName, color = Color.White, fontSize = 10.sp, maxLines = 1)
                 }
@@ -275,9 +268,13 @@ fun UpstreamPosterCard(
                 )
             }
             if (hover) {
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Box(
-                        Modifier.size(44.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.24f)),
+                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.24f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(30.dp))
@@ -359,24 +356,22 @@ fun UpstreamPageBar(
 }
 
 @Composable
-fun UpstreamLoadingBanner(siteName: String, slow: Boolean, jarSource: Boolean, onPickSource: () -> Unit) {
+fun UpstreamLoadingBanner(siteName: String, status: String, onPickSource: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(AppColors.Glass).border(1.dp, AppColors.GlassBorder, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .background(AppColors.Glass).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = AppColors.Primary, strokeWidth = 2.dp)
+        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = AppColors.Primary, strokeWidth = 2.dp)
         Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                if (slow && jarSource) "「$siteName」首次加载较慢，正在后台转换 / 解包 JAR 蜘蛛…" else "正在加载「$siteName」的最新内容…",
-                color = AppColors.Text,
-                fontSize = 12.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            if (status.isNotBlank()) status else "正在加载「${siteName}」的最新内容…",
+            color = AppColors.TextMuted,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
         TextButtonMini("切换站点", onPickSource)
     }
 }
@@ -390,9 +385,8 @@ fun UpstreamSkeletonGrid() {
     ) {
         items(12) {
             Box(
-                Modifier.fillMaxWidth().aspectRatio(188f / 292f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(AppColors.Card.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth().aspectRatio(188f / 292f)
+                    .clip(RoundedCornerShape(16.dp)).background(AppColors.Card.copy(alpha = 0.6f)),
             )
         }
     }
@@ -433,7 +427,9 @@ fun UpstreamFilterDialog(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("筛选「${selected.name}」", color = AppColors.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "关闭", tint = AppColors.Text) }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, "关闭", tint = AppColors.Text)
+                }
             }
             Spacer(Modifier.height(10.dp))
             Column(
@@ -442,7 +438,7 @@ fun UpstreamFilterDialog(
                 selected.filters.forEach { group ->
                     Text(group.name, color = AppColors.Primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
-                    val values = listOf("") + group.values.map { it }
+                    val values = listOf("") + group.values
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(values) { value ->
                             val label = value.ifBlank { "全部" }
@@ -467,7 +463,7 @@ fun UpstreamFilterDialog(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(onClick = { current = emptyMap() }) { Text("重置") }
-                Button(onClick = { onFilter(current); }) { Text("应用") }
+                Button(onClick = { onApply(current) }) { Text("应用") }
             }
         }
     }
@@ -515,27 +511,6 @@ fun UpstreamSourcePickerDialog(
                 }
             }
         }
-    }
-}
-
-@Composable
-fun UpstreamLoadingBanner(siteName: String, status: String, onPickSource: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(AppColors.Glass).padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = AppColors.Primary, strokeWidth = 2.dp)
-        Spacer(Modifier.width(10.dp))
-        Text(
-            if (status.isNotBlank()) status else "正在加载「${siteName}」的最新内容…",
-            color = AppColors.TextMuted,
-            fontSize = 12.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        TextButtonMini("切换站点", onPickSource)
     }
 }
 
