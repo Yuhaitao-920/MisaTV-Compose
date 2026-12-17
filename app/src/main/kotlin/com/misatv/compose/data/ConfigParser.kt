@@ -4,6 +4,7 @@ import android.util.Base64
 import com.misatv.compose.RuntimeLog
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -133,6 +134,83 @@ object ConfigParser {
         if (cbc !== body) return cbc
         return decodeBase64Payload(body)
     }
+
+    /**
+     * 对齐上游 config_parser.dart::decodeUrlSubscription（12-17 fix/import #74）：
+     * 苹果 CMS 采集接口（如 /api.php/provide/vod 或 /api.php/provide/vod/?ac=list）
+     * 直接返回的是当天影片列表 `{"code":1,"list":[...],"class":[...]}`，
+     * 不是 TVBox 配置。若按普通订阅导入，会把 list 里的影片当站点解析而失败；
+     * 更糟的是把它当订阅快照保存后，每次刷新都产生无意义的历史版本。
+     *
+     * 本函数先按载体解码，再判定是否为 CMS 影片接口；是则只合成一个 type=1 的
+     * CMS 站点定义（api 即原采集地址，key 用 api 的 sha256 保证刷新稳定），
+     * 让后续首页/分类/详情/搜索走本地已有的 CmsSource 通路。其它形态原样返回。
+     *
+     * @param raw  订阅原文（可能带 base64/CBC 载体）
+     * @param url  订阅地址，用于归一化出 api 与站点名（host）
+     */
+    fun decodeUrlSubscription(raw: String, url: String): String {
+        val body = decodePayload(raw)
+        // 必须是以 { 开头的对象且含 "list" 字段，才是苹果 CMS 影片接口形态。
+        if (!body.contains("\"list\"") || !body.trimStart().startsWith('{')) return body
+        val api = UrlUtils.normalizeHostUrl(url)
+        val uri = try {
+            URI.create(api)
+        } catch (_: Throwable) {
+            return body
+        }
+        if ((uri.scheme != "http" && uri.scheme != "https") || uri.host.isNullOrEmpty()) return body
+        val root = try {
+            AppJson.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject
+        } catch (_: Throwable) {
+            return body
+        } ?: return body
+        // 正经 TVBox 配置（含 sites/lives/live/urls/storeHouse）优先，别误判成 CMS。
+        val configKeys = listOf("sites", "lives", "live", "urls", "storeHouse")
+        if (configKeys.any { root.containsKey(it) }) return body
+        // code 存在且不是 1 → 接口报错，不导入。
+        root["code"]?.let {
+            val code = (it as? kotlinx.serialization.json.JsonPrimitive)?.content
+                ?: it.toString().trim('"')
+            if (code != "1") return body
+        }
+        val list = root["list"] as? kotlinx.serialization.json.JsonArray ?: return body
+        val classes = root["class"] as? kotlinx.serialization.json.JsonArray
+        val hasClasses = classes?.any { c ->
+            val obj = c as? kotlinx.serialization.json.JsonObject ?: return@any false
+            obj.containsKey("type_id") &&
+                (obj["type_name"] as? kotlinx.serialization.json.JsonPrimitive)?.content != null
+        } == true
+        val hasVideos = list.any { v ->
+            val obj = v as? kotlinx.serialization.json.JsonObject ?: return@any false
+            obj.containsKey("vod_id") &&
+                (obj["vod_name"] as? kotlinx.serialization.json.JsonPrimitive)?.content != null
+        }
+        // 只认 /provide/vod 采集接口，或带 class 分类表的影片页；纯 JSON 列表不导入。
+        val isVodApi = Regex("/provide/vod/?$", RegexOption.IGNORE_CASE).containsMatchIn(uri.path ?: "")
+        if (!isVodApi && !hasClasses) return body
+        if (!hasVideos && !(isVodApi && hasClasses && list.isEmpty())) return body
+        val key = "cms_" + sha256Hex(api)
+        val site = kotlinx.serialization.json.JsonObject(
+            mapOf(
+                "key" to kotlinx.serialization.json.JsonPrimitive(key),
+                "name" to kotlinx.serialization.json.JsonPrimitive(uri.host),
+                "type" to kotlinx.serialization.json.JsonPrimitive(1),
+                "api" to kotlinx.serialization.json.JsonPrimitive(api),
+            )
+        )
+        val out = kotlinx.serialization.json.JsonObject(
+            mapOf("sites" to kotlinx.serialization.json.JsonArray(listOf(site)))
+        )
+        RuntimeLog.log("Import", "识别苹果 CMS 采集接口，合成 type=1 站点 key=$key api=$api")
+        return out.toString()
+    }
+
+    /** SHA-256 十六进制（对齐上游 crypto.sha256.convert(utf8.encode(api))）。 */
+    private fun sha256Hex(text: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(text.toByteArray(StandardCharsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
     /** 取最外层 JSON 对象/数组片段，丢掉前后 HTML/垃圾字符。 */
     fun trimJsonObject(text: String): String {

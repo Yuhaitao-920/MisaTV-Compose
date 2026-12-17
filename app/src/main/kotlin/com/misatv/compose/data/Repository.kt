@@ -648,7 +648,9 @@ class Repository private constructor(context: Context) {
             val rawText = Net.getFast(cleanUrl)
             // v124 对齐上游 config_parser：先解码 base64/CBC-hex/图片尾部内嵌订阅，
             // 再剥掉前后垃圾字符取最外层 JSON 对象，修复「非裸 JSON 订阅导入失败」。
-            val decoded = ConfigParser.decodePayload(rawText)
+            // 12-17 对齐上游 #74：苹果 CMS 采集接口直链先合成为 type=1 站点，
+            // 再走原有 sites 解析；普通订阅 decodeUrlSubscription 等价于 decodePayload。
+            val decoded = ConfigParser.decodeUrlSubscription(rawText, cleanUrl)
             val trimmed = ConfigParser.trimJsonObject(decoded).ifBlank { decoded }
             // issue #74：猫源 CatVodOpen /config 返回 video/read/comic/... 分区结构，本地（和上游根级
             // sites 解析）原本只认根级 sites，导入直接失败。先把分区压平成标准 sites 再走原有流程。
