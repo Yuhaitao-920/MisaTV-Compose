@@ -707,7 +707,7 @@ fun SettingsPage(appState: AppState, onImportRequest: () -> Unit) {
                             .background(AppColors.Glass).border(1.dp, AppColors.GlassBorder, RoundedCornerShape(14.dp)).padding(16.dp)) {
                             Text("自定义播放器路径", color = AppColors.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                             Spacer(Modifier.height(4.dp))
-                            Text("留空则用内置播放器（mpv 内嵌画面）", color = AppColors.TextMuted, fontSize = 11.sp)
+                            Text("留空则用内置播放器（VLCJ 画面内嵌）", color = AppColors.TextMuted, fontSize = 11.sp)
                             Spacer(Modifier.height(8.dp))
                             OutlinedTextField(value = playerPath, onValueChange = { playerPath = it }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                             Spacer(Modifier.height(8.dp))

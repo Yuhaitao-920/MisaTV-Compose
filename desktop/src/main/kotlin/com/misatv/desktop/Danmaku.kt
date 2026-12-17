@@ -18,9 +18,9 @@ import java.util.concurrent.TimeUnit
 /**
  * 外部弹幕（对齐上游 services/danmaku 目录 + Android danmaku 目录）：
  * 搜索番剧 → 展开剧集 → 拉 B 站 XML/JSON → 解析弹幕条目 → 生成 ASS 字幕文件，
- * 交给 mpv 的 libass 通过 sub-add 动态加载（scroll 用 \move 滚动 / top / bottom）。
+ * 交给 VLC 的 libass 通过字幕从轨动态加载（scroll 用 \move 滚动 / top / bottom）。
  *
- * 桌面不叠 Compose 弹幕层（mpv 独立窗口），改走 ASS 轨，架构匹配、零新依赖。
+ * 桌面不额外叠 Compose 弹幕层，改走 ASS 字幕轨，由 libass 原生渲染。
  */
 object Danmaku {
     data class Endpoint(val name: String = "", val url: String = "", val enabled: Boolean = true)
@@ -332,7 +332,7 @@ object Danmaku {
     }
 
     /**
-     * 生成 ASS 字幕文件（mpv libass 渲染）。滚动弹幕用 \move 从右到左，top/bottom 固定。
+     * 生成 ASS 字幕文件（VLC libass 渲染）。滚动弹幕用 \move 从右到左，top/bottom 固定。
      * ASS 颜色是 &HBBGGRR&（与 #RRGGBB 相反）。
      */
     fun toAss(items: List<Item>, fontSize: Int = 25, speedSec: Double = 8.0): String {

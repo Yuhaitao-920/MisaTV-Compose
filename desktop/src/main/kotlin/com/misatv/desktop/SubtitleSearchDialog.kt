@@ -35,7 +35,7 @@ import kotlinx.coroutines.launch
 
 /**
  * 网络字幕检索对话框（对齐上游播放器「字幕 → 在线搜索」体验）：
- * assrt（token 可选）+ SubtitleCat（免 token）聚合检索，点候选下载并交给 mpv sub-add。
+ * assrt（token 可选）+ SubtitleCat（免 token）聚合检索，点候选下载并交给 VLC 字幕从轨。
  */
 @Composable
 fun SubtitleSearchDialog(

@@ -32,34 +32,7 @@ jobs:
         with:
           gradle-version: 8.9
 
-      - name: Download & extract bundled mpv (v0.42.0, 118MB)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $tag = '2026-12-11-afd386480c'
-          $name = 'mpv-x86_64-20261211-git-afd386480c.7z'
-          $dest = 'desktop/src/main/resources/jvm/mpv'
-          New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          $ok = $false
-          foreach ($base in @(
-            "https://ghfast.top/https://github.com/zhongfly/mpv-winbuild/releases/download/$tag/$name",
-            "https://gh-proxy.com/https://github.com/zhongfly/mpv-winbuild/releases/download/$tag/$name",
-            "https://github.com/zhongfly/mpv-winbuild/releases/download/$tag/$name"
-          )) {
-            try {
-              Write-Host "Trying $base"
-              Invoke-WebRequest -Uri $base -OutFile mpv.7z -TimeoutSec 300 -ErrorAction Stop
-              if ((Get-Item mpv.7z).Length -gt 30MB) { $ok = $true; break }
-            } catch { Write-Host "Failed: $($_.Exception.Message)" }
-          }
-          if (-not $ok) { throw 'mpv download failed from all mirrors' }
-          $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
-          if (-not (Test-Path $sevenZip)) { $sevenZip = '7z' }
-          & $sevenZip x -y -o"$dest" mpv.7z | Out-Null
-          if (-not (Test-Path "$dest\mpv.exe")) { throw 'mpv.exe not extracted' }
-          $size = (Get-Item "$dest\mpv.exe").Length
-          Write-Host "mpv.exe ready: $size bytes"
-          if ($size -ne 123703808) { throw "mpv.exe size mismatch: $size (expected 123703808)" }
+      # v29：mpv 已移除。内置播放器改为 VLCJ + libVLC，native 库在构建后 stage 到 exe 同级 vlc/。
 
       - name: Build Windows distribution
         working-directory: desktop
@@ -85,6 +58,44 @@ jobs:
           name: desktop-build-log
           path: desktop/build.log
           if-no-files-found: ignore
+
+      - name: Download & stage bundled libVLC 3.0.21 into AppImage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $appDir = "$env:GITHUB_WORKSPACE\desktop\build\compose\binaries\main\app"
+          if (-not (Test-Path $appDir)) { throw "AppImage dir not found: $appDir" }
+          $launcher = Get-ChildItem -Path $appDir -Recurse -Filter 'MisaTV Desktop.exe' | Select-Object -First 1
+          if (-not $launcher) { throw 'MisaTV Desktop.exe not found in AppImage' }
+          $exeDir = $launcher.Directory.FullName
+          $dest = Join-Path $exeDir 'vlc'
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Write-Host "staging libVLC next to launcher: $dest"
+          # libVLC 必须和 plugins/ 一起放到 exe 同级 vlc/，运行时由 VlcVideo.configureNativePath 设置 jna.library.path。
+          $name = 'vlc-3.0.21-win64.zip'
+          $ok = $false
+          foreach ($base in @(
+            "https://download.videolan.org/pub/videolan/vlc/3.0.21/win64/$name",
+            "https://get.videolan.org/vlc/3.0.21/win64/$name"
+          )) {
+            try {
+              Write-Host "Trying libVLC $base"
+              Invoke-WebRequest -Uri $base -OutFile vlc.zip -TimeoutSec 300 -ErrorAction Stop
+              if ((Get-Item vlc.zip).Length -gt 50MB) { $ok = $true; break }
+            } catch { Write-Host "Failed: $($_.Exception.Message)" }
+          }
+          if (-not $ok) { throw 'libVLC download failed from all mirrors' }
+          $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
+          if (-not (Test-Path $sevenZip)) { $sevenZip = '7z' }
+          & $sevenZip x -y -o"vlc_extract" vlc.zip | Out-Null
+          $dll = Get-ChildItem -Path vlc_extract -Recurse -Filter 'libvlc.dll' | Select-Object -First 1
+          if (-not $dll) { throw 'libvlc.dll not found in libVLC archive' }
+          $vlcRoot = $dll.Directory.FullName
+          Copy-Item -Path (Join-Path $vlcRoot '*') -Destination $dest -Recurse -Force
+          if (-not (Test-Path (Join-Path $dest 'libvlc.dll'))) { throw 'libvlc.dll not staged into app/vlc' }
+          if (-not (Test-Path (Join-Path $dest 'plugins'))) { throw 'VLC plugins not staged into app/vlc' }
+          $size = (Get-Item (Join-Path $dest 'libvlc.dll')).Length
+          Write-Host "bundled libvlc.dll ready: $size bytes at $dest"
 
       - name: Download & stage bundled JRE 17 into AppImage
         shell: pwsh

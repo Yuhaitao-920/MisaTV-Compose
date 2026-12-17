@@ -433,7 +433,7 @@ private fun AboutPage(appState: AppState, back: () -> Unit) {
                 }) { Text("打开下载页") }
             }
             Spacer(Modifier.height(16.dp))
-            InfoCard("数据源", "按上游 MisaTV 1:1 对齐的站点蜘蛛 + JVM 桥 + 内置 mpv 0.42.0。")
+            InfoCard("数据源", "按上游 MisaTV 1:1 对齐的站点蜘蛛 + JVM 桥 + 内置 VLCJ 播放器。")
             InfoCard("免责声明", "本软件仅提供媒体聚合与播放能力，不存储任何内容，请遵守当地法律法规。")
         }
     }
@@ -564,7 +564,7 @@ private fun PlayerSettingsSub(appState: AppState, back: () -> Unit) {
     var assrtToken by remember(settings.assrtToken) { mutableStateOf(settings.assrtToken) }
     SubPageScaffold(title = "播放设置", onBack = back) {
         Column(modifier = Modifier.fillMaxSize().padding(20.dp).verticalScroll(rememberScrollState())) {
-            Text("自定义播放器路径（留空用内置 mpv）", color = AppColors.TextMuted, fontSize = 12.sp)
+            Text("自定义播放器路径（仅外部 VLC 回退用；内置播放无需填写）", color = AppColors.TextMuted, fontSize = 12.sp)
             OutlinedTextField(value = path, onValueChange = { path = it }, label = { Text("播放器 exe 路径") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             Spacer(Modifier.height(16.dp))
             Text("直播全局 UA", color = AppColors.TextMuted, fontSize = 12.sp)

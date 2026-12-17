@@ -752,35 +752,29 @@ class AppState {
     }
 
     /**
-     * 播放器页专用：取链 + 启动带 IPC 的播放器，返回 controller 供 UI 控制进度/暂停/选集。
-     * 取链失败或非 mpv 时返回 null（外部播放器仍可能独立播放）。
+     * 播放器页专用：取链 + 启动内建 VLC 播放器，返回 controller 供 UI 控制进度/暂停/选集。
+     * v29：内核由旧 mpv IPC 换成 VLCJ 回调渲染（对齐上游 fvp/libmdk），不再有外部进程/HWND/悬浮窗。
      */
     fun playWithControl(
         site: Site, flag: String, playId: String, title: String,
-        hwnd: Long = 0L,
-        onResult: (Result<MpvController?>) -> Unit,
+        onResult: (Result<PlaybackController?>) -> Unit,
     ) {
-        val pipe = MpvController.newPipeName()
         val finish: (Result<String>) -> Unit = { res ->
             res.onSuccess { raw ->
                 val pr = parseDesktopPlayResult(raw)
                 if (!pr.url.isNullOrBlank()) {
-                    val started = DesktopPlayer.play(
-                        DesktopPlayer.PlayRequest(pr.url!!, pr.headers, title, ipcPipe = pipe, hwnd = hwnd)
-                    )
-                    started.onSuccess {
-                        val ctrl = MpvController.attach(pipe)
-                        // 连接管道可能要等 mpv 建好（首次释放 117MB 更慢），放到后台线程，
-                        // 立即把 controller 交回 UI 进入播放态；进度/暂停等在连上后自然生效。
-                        Thread({
-                            ctrl.connect()
-                            ctrl.startReader()
-                        }, "mpv-ipc-connect").apply { isDaemon = true; start() }
-                        onResult(Result.success(ctrl))
-                    }.onFailure { e -> onResult(Result.failure(e)) }
+                    // VLC native 初始化/起播在后台线程做，避免阻塞 Compose 主线程。
+                    Thread({
+                        runCatching {
+                            val ctrl = PlaybackController.attach(PlaybackController.newSessionId())
+                            val ok = ctrl.play(pr.url!!, pr.headers)
+                            if (ok) onResult(Result.success(ctrl))
+                            else onResult(Result.failure(IllegalStateException(VlcVideo.lastError.ifBlank { "VLC 起播失败" })))
+                        }.onFailure { e -> onResult(Result.failure(e)) }
+                    }, "vlc-play").apply { isDaemon = true; start() }
                 } else {
                     // 网盘鉴权失败 → 弹扫码登录，成功后重播（复用同一 onResult）。
-                    val replay = { playWithControl(site, flag, playId, title, hwnd, onResult) }
+                    val replay = { playWithControl(site, flag, playId, title, onResult) }
                     if (!maybePromptLoginOnAuthFailure(raw, replay)) {
                         onResult(Result.failure(IllegalStateException("无可播地址: ${raw.take(100)}")))
                     }
@@ -879,7 +873,7 @@ class AppState {
         val next = block(_settings.value)
         _settings.value = next
         DesktopStore.saveSettings(next)
-        // 播放器自定义路径同步给 DesktopPlayer（其 detect 优先读该文件或内置 mpv）。
+        // 播放器自定义路径同步给 DesktopPlayer（仅影响外部 VLC 回退，内置播放始终走 VLCJ）。
         DesktopPaths.root().let { dir ->
             val f = java.io.File(dir, "player-path.txt")
             runCatching {
@@ -979,7 +973,7 @@ class AppState {
         }
     }
 
-    /** 直播频道直连播放：url + 逐频道 header/ua/referer → 内置 mpv。 */
+    /** 直播频道直连播放：url + 逐频道 header/ua/referer → 外部 VLC 回退。 */
     fun playLiveChannel(ch: LiveChannel, title: String = "") {
         val headers = ch.header.toMutableMap()
         if (ch.ua.isNotBlank()) headers.putIfAbsent("User-Agent", ch.ua)
@@ -991,23 +985,21 @@ class AppState {
         ).onFailure { e -> DesktopLog.warn("Live", "直播播放失败: ${e.message}") }
     }
 
-    /** 直播播放页专用：带 IPC 控制的频道播放。 */
-    fun playLiveWithControl(ch: LiveChannel, title: String, hwnd: Long = 0L, onResult: (Result<MpvController?>) -> Unit) {
+    /** 直播播放页专用：内建 VLC 频道播放（v29）。 */
+    fun playLiveWithControl(ch: LiveChannel, title: String, onResult: (Result<PlaybackController?>) -> Unit) {
         val headers = ch.header.toMutableMap()
         if (ch.ua.isNotBlank()) headers.putIfAbsent("User-Agent", ch.ua)
         if (ch.referer.isNotBlank()) headers.putIfAbsent("Referer", ch.referer)
         val globalUa = _settings.value.liveUaGlobal.trim()
         if (globalUa.isNotBlank()) headers.putIfAbsent("User-Agent", globalUa)
-        val pipe = MpvController.newPipeName()
-        DesktopPlayer.play(DesktopPlayer.PlayRequest(ch.url, headers, title, ipcPipe = pipe, hwnd = hwnd))
-            .onSuccess {
-                val ctrl = MpvController.attach(pipe)
-                Thread({
-                    ctrl.connect(); ctrl.startReader()
-                }, "mpv-ipc-connect-live").apply { isDaemon = true; start() }
-                onResult(Result.success(ctrl))
-            }
-            .onFailure { onResult(Result.failure(it)) }
+        Thread({
+            runCatching {
+                val ctrl = PlaybackController.attach(PlaybackController.newSessionId())
+                val ok = ctrl.play(ch.url, headers)
+                if (ok) onResult(Result.success(ctrl))
+                else onResult(Result.failure(IllegalStateException(VlcVideo.lastError.ifBlank { "VLC 起播失败" })))
+            }.onFailure { onResult(Result.failure(it)) }
+        }, "vlc-play-live").apply { isDaemon = true; start() }
     }
 }
 

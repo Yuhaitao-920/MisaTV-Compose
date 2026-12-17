@@ -35,7 +35,7 @@ import kotlinx.coroutines.launch
 
 /**
  * 弹幕搜索对话框（对齐上游播放器「弹幕 → 弹幕源/搜索」体验）：
- * 搜索番剧 → 展开剧集 → 拉取 B 站弹幕 → 生成 ASS → 交 mpv sub-add 加载。
+ * 搜索番剧 → 展开剧集 → 拉取 B 站弹幕 → 生成 ASS → 交 VLC 字幕从轨加载。
  */
 @Composable
 fun DanmakuDialog(

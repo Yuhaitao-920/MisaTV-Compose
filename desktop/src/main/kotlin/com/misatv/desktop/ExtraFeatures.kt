@@ -235,9 +235,9 @@ fun RealPartyPage(appState: AppState, back: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(), singleLine = true)
             Spacer(Modifier.height(8.dp))
             Row {
-                Button(onClick = { PartyService.send("play", url.trim(), MpvController.current?.timePos() ?: 0.0) }) { Text("同步播放") }
+                Button(onClick = { PartyService.send("play", url.trim(), PlaybackController.current?.timePos() ?: 0.0) }) { Text("同步播放") }
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = { PartyService.send("pause", url.trim(), MpvController.current?.timePos() ?: 0.0) }) { Text("同步暂停") }
+                Button(onClick = { PartyService.send("pause", url.trim(), PlaybackController.current?.timePos() ?: 0.0) }) { Text("同步暂停") }
                 Spacer(Modifier.width(8.dp))
                 Button(onClick = { PartyService.stop(); message = "已离开房间" }) { Text("离开") }
             }
@@ -443,7 +443,7 @@ fun RealSkipSegmentsPage(appState: AppState, back: () -> Unit) {
                 }
             }) { Text("保存") }
             Spacer(Modifier.height(10.dp))
-            Button(onClick = { MpvController.current?.seek(intro.toIntOrNull()?.toDouble() ?: 0.0) }) {
+            Button(onClick = { PlaybackController.current?.seek(intro.toIntOrNull()?.toDouble() ?: 0.0) }) {
                 Text("立即跳到片头结束")
             }
         }

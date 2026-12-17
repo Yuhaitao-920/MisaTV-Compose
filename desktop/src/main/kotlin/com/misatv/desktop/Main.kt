@@ -80,13 +80,17 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 }
 
 fun main() = application {
+    // v29：libVLC 必须先于 MediaPlayerFactory 定位；便携包把 DLL/plugins 放在 exe 同级 vlc/。
+    VlcVideo.configureNativePath()
     val appState = remember { AppState() }
     val windowState = rememberWindowState(width = 1440.dp, height = 900.dp)
     Window(
         onCloseRequest = {
             appState.closeScanSession()
+            // 视频帧在 Skia 层，控制层与主窗口同层，不再需要独立悬浮控制窗口。
+            PlaybackController.current?.close()
+            VlcVideo.dispose()
             appState.bridge?.shutdown()
-            PlayerOverlayHost.hide()
             exitApplication()
         },
         state = windowState,
@@ -96,54 +100,7 @@ fun main() = application {
             AppShell(appState)
         }
     }
-
-    // 播放器悬浮控制层：独立透明置顶窗口，浮在 mpv 原生 HWND 之上（对齐上游全屏控制层）。
-    // 主窗口只画视频；控制 UI 由 PlayerPage 写进 PlayerOverlayHost.content 由这里渲染。
-    if (PlayerOverlayHost.active.value) {
-        // 关键：悬浮窗口必须「创建时」就带上主窗口的 size/position。
-        // 无参 rememberWindowState() 会让窗口按内容自适应成约 640×480 并停在左上角，
-        // 于是顶栏/圆钮/底栏全挤在半屏——这正是 v26 截图里控制层缩角落的根因。
-        // 创建后再改 state.size 在 undecorated + resizable=false 窗口上不可靠，故必须初始化即对齐。
-        val overlayState = rememberWindowState(
-            position = windowState.position,
-            size = windowState.size,
-        )
-        LaunchedEffect(Unit) {
-            // 首帧再强制对齐一次，覆盖主窗口已最大化/已移动后再进播放器的情况。
-            overlayState.position = windowState.position
-            overlayState.size = windowState.size
-            androidx.compose.runtime.snapshotFlow {
-                Pair(windowState.position, windowState.size)
-            }.collect { (pos, size) ->
-                overlayState.position = pos
-                overlayState.size = size
-            }
-        }
-        Window(
-            onCloseRequest = { PlayerOverlayHost.hide(); appState.popRoute() },
-            state = overlayState,
-            title = "MisaTV Player Controls",
-            transparent = true,
-            undecorated = true,
-            resizable = false,
-            alwaysOnTop = true,
-        ) {
-            androidx.compose.foundation.layout.Box(
-                modifier = androidx.compose.ui.Modifier.fillMaxSize()
-                    .onPreviewKeyEvent { ev ->
-                        if (ev.type == KeyEventType.KeyDown &&
-                            ev.key == androidx.compose.ui.input.key.Key.Escape
-                        ) {
-                            PlayerOverlayHost.hide()
-                            appState.popRoute()
-                            true
-                        } else false
-                    },
-            ) {
-                PlayerOverlayHost.content?.invoke()
-            }
-        }
-    }
+    // v29：v22~v28 那个透明置顶控制窗口已移除——画面帧现在直接进入 Compose Canvas。
 }
 
 @Composable

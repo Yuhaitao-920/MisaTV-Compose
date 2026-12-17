@@ -21,8 +21,8 @@ import java.util.zip.ZipInputStream
  * 网络字幕源检索 + 下载（对齐上游 services/subtitle/assrt_provider.dart + subtitlecat_provider.dart，
  * 逐函数移植 Android SubtitleService.kt）：assrt（需 token）+ SubtitleCat（免 token）。
  *
- * 下载产物落盘到 data/subtitles/，由 PlayerPage 交给 MpvController.subAdd() 动态加载。
- * 与 v19 本地字幕选择共用一条 mpv IPC 路径，零新依赖。
+ * 下载产物落盘到 data/subtitles/，由 PlayerPage 交给 PlaybackController.subAdd() 动态加载。
+ * 与本地字幕选择共用同一条 VLCJ 字幕从轨路径，零新依赖。
  */
 object NetworkSubtitles {
     data class Candidate(

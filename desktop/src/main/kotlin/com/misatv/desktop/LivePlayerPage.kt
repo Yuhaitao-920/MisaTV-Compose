@@ -32,7 +32,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,11 +52,11 @@ fun LivePlayerPage(appState: AppState, route: NavRoute.LivePlayer) {
     var current by remember { mutableStateOf(route.channel) }
     var groups by remember { mutableStateOf<List<String>>(emptyList()) }
     var selectedGroup by remember { mutableStateOf(route.channel.group) }
-    var controller by remember { mutableStateOf<MpvController?>(null) }
+    var controller by remember { mutableStateOf<PlaybackController?>(null) }
     var status by remember { mutableStateOf("连接中…") }
     var volume by remember { mutableFloatStateOf(100f) }
-    // 内置播放器画布 HWND；就绪后起播，取不到则回退独立窗口。
-    var embeddedHwnd by remember { mutableLongStateOf(0L) }
+    // v29：视频帧直接画进 Compose Canvas，这里只表示画面组件已就绪。
+    var videoReady by remember { mutableStateOf(false) }
     var playToken by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(route.source) {
@@ -70,25 +69,25 @@ fun LivePlayerPage(appState: AppState, route: NavRoute.LivePlayer) {
         }
     }
 
-    fun play(ch: LiveData.LiveChannel, hwnd: Long = embeddedHwnd) {
+    fun play(ch: LiveData.LiveChannel) {
         current = ch
         status = "播放: ${ch.name}"
-        appState.playLiveWithControl(ch, ch.name, hwnd = hwnd, onResult = { res ->
+        appState.playLiveWithControl(ch, ch.name, onResult = { res ->
             res.onSuccess { ctrl ->
                 if (ctrl != null) {
                     controller = ctrl
-                    status = if (hwnd != 0L) "播放中（内置）: ${ch.name}" else "播放中: ${ch.name}"
+                    status = "播放中（内置）: ${ch.name}"
                 } else status = "已交给本机播放器: ${ch.name}"
             }.onFailure { status = "播放失败: ${it.message?.take(30)}" }
         })
     }
-    // HWND 就绪或换台/重播时起播。
-    LaunchedEffect(embeddedHwnd, playToken) {
-        if (embeddedHwnd != 0L || playToken > 0) play(current, embeddedHwnd)
+    // 画面组件就绪或换台/重播时起播。
+    LaunchedEffect(videoReady, playToken) {
+        if (videoReady || playToken > 0) play(current)
     }
 
     DisposableEffect(Unit) {
-        onDispose { controller?.send("quit"); appState.closeScanSession() }
+        onDispose { controller?.close(); appState.closeScanSession() }
     }
 
     val shown = remember(channels, selectedGroup) {
@@ -102,9 +101,9 @@ fun LivePlayerPage(appState: AppState, route: NavRoute.LivePlayer) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth().background(Color.Black), contentAlignment = Alignment.Center) {
                 EmbeddedVideoSurface(
                     modifier = Modifier.fillMaxSize(),
-                    onHwnd = { h -> if (h != 0L && embeddedHwnd != h) embeddedHwnd = h },
+                    onHwnd = { h -> if (h != 0L && !videoReady) videoReady = true },
                 )
-                if (embeddedHwnd == 0L) {
+                if (!videoReady) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(current.name, color = AppColors.Text, fontSize = 22.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                         Spacer(Modifier.height(8.dp))

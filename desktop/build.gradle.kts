@@ -20,8 +20,9 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // 网盘扫码登录二维码渲染（纯 Java，无本地库）。
     implementation("com.google.zxing:core:3.5.3")
-    // 内置播放器：取 AWT Canvas 的原生 HWND，把 mpv 画面嵌进应用窗口（对齐上游应用内渲染）。
-    implementation("net.java.dev.jna:jna:5.15.0")
+    // v29 内置播放器：VLCJ CallbackVideoSurface 把帧回调到 Compose Canvas（对齐上游 fvp/libmdk）。
+    // native libVLC 由 CI stage 到 exe 同级 vlc/，不把 77MB DLL 塞进主 jar。
+    implementation("uk.co.caprica:vlcj:4.12.1")
 }
 
 compose.desktop {
@@ -45,7 +46,7 @@ compose.desktop {
             }
 
             // 只保留必要的 JVM 模块，减小体积、加快启动。
-            modules("java.instrument", "java.management", "java.net.http", "java.sql", "jdk.crypto.ec", "jdk.unsupported")
+            modules("java.desktop", "java.instrument", "java.management", "java.net.http", "java.sql", "jdk.crypto.ec", "jdk.unsupported")
         }
     }
 }
