@@ -13,7 +13,10 @@ version = "1.0.0"
 dependencies {
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
-    implementation(compose.materialIconsExtended)
+    // v30 瘦身：不再打全量 material-icons-extended（34MB / 5000+ 图标）。
+    // core（含 Icons 定义 + 13 个基础图标，858KB）+ 项目实际用到的 27 个图标 class（92KB）。
+    implementation("org.jetbrains.compose.material:material-icons-core-desktop:1.7.3")
+    implementation(files("libs/material-icons-slim.jar"))
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
