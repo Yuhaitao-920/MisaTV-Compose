@@ -150,12 +150,9 @@ private fun AppShell(appState: AppState) {
             }
             BottomBar(selected = selected, onSelect = { selected = it })
         }
-        // 订阅导入对话框（首页与设置页共用）。
+        // 订阅导入弹窗（首页与设置页共用）：对齐上游 ui/widgets/import_sheet.dart。
         if (showImport) {
-            ImportDialog(
-                onDismiss = { showImport = false },
-                onImport = { text -> appState.importSubscription(text); showImport = false },
-            )
+            ImportSheet(appState, onDismiss = { showImport = false })
         }
         // 二/三/四级页面：压栈覆盖在主 Tab 之上，栈顶即当前显示。
         navStack.lastOrNull()?.let { route -> RoutePage(appState, route) }
@@ -360,33 +357,6 @@ private fun HomePage(
             onDismiss = { showSourcePicker = false },
             onImport = onImportRequest,
         )
-    }
-}
-
-@Composable
-private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
-    var text by remember { mutableStateOf("") }
-    androidx.compose.ui.window.Dialog(
-        onCloseRequest = onDismiss,
-        title = "导入订阅",
-        state = rememberDialogState(width = 560.dp, height = 320.dp),
-    ) {
-        Column(modifier = Modifier.fillMaxSize().background(AppColors.appBackground).padding(20.dp)) {
-            Text("粘贴订阅地址或 JSON", color = AppColors.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(
-                value = text, onValueChange = { text = it },
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                placeholder = { Text("https://... 或 {\"sites\":[...]}", color = AppColors.TextMuted) },
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = onDismiss) { Text("取消") }
-                Button(onClick = { if (text.isNotBlank()) onImport(text) }, enabled = text.isNotBlank()) {
-                    Text("导入")
-                }
-            }
-        }
     }
 }
 

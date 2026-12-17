@@ -404,6 +404,69 @@ class AppState {
         }
     }
 
+    /**
+     * 导入预览（对齐上游 import_sheet.dart::_confirmPreview）：先拉取/解析订阅，
+     * 与当前站点按 key 比对算出新增/删除/修改，确认后才落盘。全程不改动现有配置。
+     */
+    data class ImportPreview(
+        val rawText: String,
+        val name: String,
+        val siteCount: Int,
+        val liveCount: Int,
+        val added: Int,
+        val removed: Int,
+        val changed: Int,
+    )
+
+    private suspend fun resolveSubscriptionInput(input: String): String {
+        val trimmed = input.trim()
+        return if (trimmed.startsWith("http", ignoreCase = true)) {
+            val req = Request.Builder().url(trimmed).build()
+            http.newCall(req).execute().use { it.body?.string().orEmpty() }
+        } else trimmed
+    }
+
+    fun previewSubscription(input: String, name: String, onResult: (Result<ImportPreview>) -> Unit) {
+        scope.launch {
+            runCatching {
+                val text = resolveSubscriptionInput(input)
+                if (text.isBlank()) error("订阅内容为空")
+                val sites = parseSubscription(text)
+                if (sites.isEmpty()) error("未解析出站点")
+                val old = _sites.value.associateBy { it.key }
+                val newMap = sites.associateBy { it.key }
+                val added = newMap.keys.count { it !in old }
+                val removed = old.keys.count { it !in newMap }
+                val changed = newMap.count { (k, v) ->
+                    old[k]?.let { it.api != v.api || it.ext != v.ext || it.name != v.name } ?: false
+                }
+                ImportPreview(text, name, sites.size, parseLiveSources(text).size, added, removed, changed)
+            }.onSuccess { onResult(Result.success(it)) }
+                .onFailure { onResult(Result.failure(it)) }
+        }
+    }
+
+    /** 确认预览后落盘：复用 importSubscription 的落盘与引擎启动流程。 */
+    fun commitSubscription(preview: ImportPreview) {
+        scope.launch {
+            runCatching {
+                DesktopPaths.subscriptionFile().writeText(preview.rawText)
+                DriveLogin.sync(_driveAccounts.value, cachedExt())
+                globalSpider = parseGlobalSpider(preview.rawText)
+                _liveSources.value = parseLiveSources(preview.rawText)
+                val sites = parseSubscription(preview.rawText)
+                _sites.value = sites
+                ensureActiveSite(sites)
+                _status.value = "已导入 ${sites.size} 个站点"
+                DesktopLog.log("AppState", "导入订阅成功 ${sites.size} 站（${preview.name}）")
+                startEngine()
+            }.onFailure { e ->
+                _status.value = "导入失败: ${e.message?.take(40)}"
+                DesktopLog.warn("AppState", "导入失败: ${e.message}")
+            }
+        }
+    }
+
     /** 解析订阅顶层 spider 字段（全局 JAR spec）。 */
     private fun parseGlobalSpider(text: String): String = runCatching {
         val raw = text.trim()
