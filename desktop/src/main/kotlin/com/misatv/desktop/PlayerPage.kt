@@ -199,149 +199,198 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
         }
     }
 
-    // 播放器分区布局（v25 修复）：
-    // mpv 通过 --wid 把画面渲染进 AWT Canvas 的原生 HWND，该 heavyweight 子窗口永远绘制在
-    // Compose Skia 层「之上」。因此任何叠在视频区域上的 Compose 控件都会被视频盖住——这正是
-    // v24 全屏叠层「啥也没有、关不掉」的根因。v25 把顶栏与所有控制键都移到视频区域「外面」的
-    // 独立 Compose 区（深色控制条），保证始终可见、可点击、可退出；视频仍占满中间主体空间。
-    Column(modifier = Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)) {
-        // ===== 顶栏：返回 + 标题/副标题 + 置顶/小窗/列表/最小化/退出（均在视频区外）=====
-        Row(
-            modifier = Modifier.fillMaxWidth()
-                .background(androidx.compose.ui.graphics.Color(0xFF141414))
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = { appState.popRoute() }) {
-                Icon(Icons.Filled.ArrowBack, "返回", tint = androidx.compose.ui.graphics.Color.White)
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(vod.name, color = androidx.compose.ui.graphics.Color.White,
-                    fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    "${episodes.getOrNull(epIndex)?.name.orEmpty()} · ${route.site.displayName} · $selectedFlag" +
-                        if (aspect != "auto") " · $aspect" else "",
-                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.72f),
-                    fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            IconButton(onClick = {
-                val on = PlayerWindowActions.toggleAlwaysOnTop()
-                status = if (on) "窗口已置顶（仅本次播放）" else "已取消窗口置顶"
-            }) { Icon(Icons.Filled.PushPin, "置顶", tint = androidx.compose.ui.graphics.Color.White) }
-            IconButton(onClick = { PlayerWindowActions.togglePip() }) {
-                Icon(Icons.Filled.PictureInPictureAlt, "小窗", tint = androidx.compose.ui.graphics.Color.White)
-            }
-            IconButton(onClick = { menu = "选集" }) {
-                Icon(Icons.Filled.FormatListBulleted, "播放列表", tint = androidx.compose.ui.graphics.Color.White)
-            }
-            IconButton(onClick = { PlayerWindowActions.minimize() }) {
-                Icon(Icons.Filled.Remove, "最小化", tint = androidx.compose.ui.graphics.Color.White)
-            }
-            IconButton(onClick = { appState.popRoute() }) {
-                Icon(Icons.Filled.PowerSettingsNew, "退出播放", tint = androidx.compose.ui.graphics.Color.White)
-            }
-        }
-
-        // ===== 视频区：mpv 画面铺满此区域（占满中间主体空间）=====
-        Box(modifier = Modifier.fillMaxWidth().weight(1f).background(androidx.compose.ui.graphics.Color.Black)) {
-            EmbeddedVideoSurface(
+    // ===== 主窗口：只画 mpv 视频画面（铺满），不叠任何 Compose 控件 =====
+    // mpv 通过 --wid 把画面渲染进 AWT Canvas 的原生 HWND（heavyweight），它会盖住同窗口内
+    // 所有 Compose 绘制层。控制层交由独立透明置顶窗口（PlayerOverlayHost）渲染，才能真正
+    // 悬浮在画面之上——对齐上游 player_page.dart 的全屏控制层。
+    Box(modifier = Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)) {
+        EmbeddedVideoSurface(
+            modifier = Modifier.fillMaxSize(),
+            onHwnd = { h -> if (h != 0L && embeddedHwnd != h) embeddedHwnd = h },
+        )
+        if (embeddedHwnd == 0L) {
+            NetImage(vod.pic, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Box(modifier = Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f)))
+            Column(
                 modifier = Modifier.fillMaxSize(),
-                onHwnd = { h -> if (h != 0L && embeddedHwnd != h) embeddedHwnd = h },
-            )
-            if (embeddedHwnd == 0L) {
-                NetImage(vod.pic, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                Box(modifier = Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f)))
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                ) {
-                    IconButton(onClick = { playToken += 1 }) {
-                        Icon(Icons.Filled.PlayArrow, "播放", tint = AppColors.Primary, modifier = Modifier.size(48.dp))
-                    }
-                    Text(status, color = androidx.compose.ui.graphics.Color.White, fontSize = 12.sp)
-                    Text("内嵌画面初始化中 · 稍后自动播放",
-                        color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.6f), fontSize = 11.sp)
-                }
-            }
-        }
-
-        // ===== 中央三键（视频区下方、控制区内，可见可点）：快退10 / 播放暂停 / 快进10 =====
-        Row(
-            modifier = Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFF141414))
-                .padding(vertical = 8.dp),
-            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RoundControl(44.dp, Icons.Filled.Replay10, "快退10秒") { controller?.seekBy(-10.0) }
-            Spacer(Modifier.width(22.dp))
-            RoundControl(60.dp, if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, "播放/暂停") {
-                if (controller?.isConnected() == true) controller?.togglePause() else playToken += 1
-            }
-            Spacer(Modifier.width(22.dp))
-            RoundControl(44.dp, Icons.Filled.Forward10, "快进10秒") { controller?.seekBy(10.0) }
-        }
-        if (!status.startsWith("播放中")) {
-            Text(status, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.7f),
-                fontSize = 10.sp, modifier = Modifier.fillMaxWidth()
-                    .background(androidx.compose.ui.graphics.Color(0xFF141414))
-                    .padding(horizontal = 12.dp))
-        }
-
-        // ===== 底栏：进度条 + 图标控制条（视频区外）=====
-        Column(
-            modifier = Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFF141414))
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(fmt(position), color = androidx.compose.ui.graphics.Color.White, fontSize = 11.sp)
-                Spacer(Modifier.width(8.dp))
-                Slider(value = position, valueRange = 0f..(duration.coerceAtLeast(1f)),
-                    onValueChange = { position = it },
-                    onValueChangeFinished = { controller?.seek(position.toDouble()) },
-                    modifier = Modifier.weight(1f))
-                Spacer(Modifier.width(8.dp))
-                Text(fmt(duration), color = androidx.compose.ui.graphics.Color.White, fontSize = 11.sp)
-            }
-            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { switchEpisode(-1) }) {
-                    Icon(Icons.Filled.SkipPrevious, "上一集", tint = androidx.compose.ui.graphics.Color.White)
-                }
-                IconButton(onClick = {
-                    if (controller?.isConnected() == true) controller?.togglePause() else playToken += 1
-                }) {
-                    Icon(if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, "播放/暂停",
-                        tint = androidx.compose.ui.graphics.Color.White)
-                }
-                IconButton(onClick = { switchEpisode(1) }) {
-                    Icon(Icons.Filled.SkipNext, "下一集", tint = androidx.compose.ui.graphics.Color.White)
-                }
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+            ) {
                 IconButton(onClick = { playToken += 1 }) {
-                    Icon(Icons.Filled.Refresh, "刷新取流", tint = androidx.compose.ui.graphics.Color.White)
+                    Icon(Icons.Filled.PlayArrow, "播放", tint = AppColors.Primary, modifier = Modifier.size(48.dp))
                 }
-                Icon(Icons.Filled.VolumeUp, null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(16.dp))
-                Slider(value = volume, valueRange = 0f..100f,
-                    onValueChange = { volume = it; controller?.setVolume(volume.toInt()) },
-                    modifier = Modifier.width(80.dp))
-                Spacer(Modifier.width(8.dp))
-                BarIconButton(Icons.Filled.ChatBubbleOutline, "弹幕") { menu = "弹幕" }
-                BarIconButton(Icons.Filled.Subtitles, "字幕") { menu = "字幕" }
-                BarIconButton(Icons.Filled.ContentCut, "跳过") { menu = "跳过" }
-                BarIconButton(Icons.Filled.AspectRatio, "画面比例") { menu = "画面比例" }
-                BarIconButton(Icons.Filled.GraphicEq, "音轨") { menu = "音轨" }
-                BarIconButton(Icons.Filled.Tune, "倍速") { menu = "倍速" }
-                BarIconButton(Icons.Filled.Settings, "设置") { menu = "设置" }
-                BarIconButton(
-                    if (fullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                    "全屏",
-                ) {
-                    fullscreen = PlayerWindowActions.toggleFullscreen()
-                }
+                Text(status, color = androidx.compose.ui.graphics.Color.White, fontSize = 12.sp)
+                Text("内嵌画面初始化中 · 稍后自动播放",
+                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.6f), fontSize = 11.sp)
             }
         }
     }
+
+    // ===== 悬浮控制层：交给独立透明置顶窗口渲染，浮在视频之上（上游全屏效果）=====
+    // 该 lambda 捕获 PlayerPage 的稳定 remember 状态对象，状态变化会自动触发悬浮窗口重组。
+    LaunchedEffect(Unit) { PlayerOverlayHost.active.value = true }
+    DisposableEffect(Unit) {
+        onDispose { PlayerOverlayHost.hide() }
+    }
+    PlayerOverlayHost.content = {
+        Box(
+            modifier = Modifier.fillMaxSize()
+                .clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null) {
+                    // 点击画面切换播放/暂停（对齐上游 tap 行为）。
+                    if (controller?.isConnected() == true) controller?.togglePause() else playToken += 1
+                },
+        ) {
+            // 顶栏：返回 + 标题/副标题 + 置顶/小窗/列表/最小化/退出
+            Column(
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopStart)
+                    .background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.82f),
+                            androidx.compose.ui.graphics.Color.Transparent)))
+                    .padding(horizontal = 8.dp, vertical = 10.dp)
+                    .clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null) { },
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { PlayerOverlayHost.hide(); appState.popRoute() }) {
+                        Icon(Icons.Filled.ArrowBack, "返回", tint = androidx.compose.ui.graphics.Color.White)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(vod.name, color = androidx.compose.ui.graphics.Color.White,
+                            fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "${episodes.getOrNull(epIndex)?.name.orEmpty()} · ${route.site.displayName} · $selectedFlag" +
+                                if (aspect != "auto") " · $aspect" else "",
+                            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.72f),
+                            fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = {
+                        val on = PlayerWindowActions.toggleAlwaysOnTop()
+                        status = if (on) "窗口已置顶（仅本次播放）" else "已取消窗口置顶"
+                    }) { Icon(Icons.Filled.PushPin, "置顶", tint = androidx.compose.ui.graphics.Color.White) }
+                    IconButton(onClick = { PlayerWindowActions.togglePip() }) {
+                        Icon(Icons.Filled.PictureInPictureAlt, "小窗", tint = androidx.compose.ui.graphics.Color.White)
+                    }
+                    IconButton(onClick = { menu = "选集" }) {
+                        Icon(Icons.Filled.FormatListBulleted, "播放列表", tint = androidx.compose.ui.graphics.Color.White)
+                    }
+                    IconButton(onClick = { PlayerWindowActions.minimize() }) {
+                        Icon(Icons.Filled.Remove, "最小化", tint = androidx.compose.ui.graphics.Color.White)
+                    }
+                    IconButton(onClick = { PlayerOverlayHost.hide(); appState.popRoute() }) {
+                        Icon(Icons.Filled.PowerSettingsNew, "退出播放", tint = androidx.compose.ui.graphics.Color.White)
+                    }
+                }
+            }
+
+            // 中央三键：快退 10 秒 / 播放暂停 / 快进 10 秒（半透明圆形，对齐上游 _roundButton）
+            Row(modifier = Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
+                RoundControl(52.dp, Icons.Filled.Replay10, "快退10秒") { controller?.seekBy(-10.0) }
+                Spacer(Modifier.width(22.dp))
+                RoundControl(72.dp, if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, "播放/暂停") {
+                    if (controller?.isConnected() == true) controller?.togglePause() else playToken += 1
+                }
+                Spacer(Modifier.width(22.dp))
+                RoundControl(52.dp, Icons.Filled.Forward10, "快进10秒") { controller?.seekBy(10.0) }
+            }
+
+            // 底栏：进度条 + 图标控制条（对齐上游 _bottomBar）
+            Column(
+                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter)
+                    .background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(androidx.compose.ui.graphics.Color.Transparent,
+                            androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.88f))))
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null) { },
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(fmt(position), color = androidx.compose.ui.graphics.Color.White, fontSize = 11.sp)
+                    Spacer(Modifier.width(8.dp))
+                    Slider(value = position, valueRange = 0f..(duration.coerceAtLeast(1f)),
+                        onValueChange = { position = it },
+                        onValueChangeFinished = { controller?.seek(position.toDouble()) },
+                        modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    Text(fmt(duration), color = androidx.compose.ui.graphics.Color.White, fontSize = 11.sp)
+                }
+                Spacer(Modifier.height(2.dp))
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { switchEpisode(-1) }) {
+                        Icon(Icons.Filled.SkipPrevious, "上一集", tint = androidx.compose.ui.graphics.Color.White)
+                    }
+                    IconButton(onClick = {
+                        if (controller?.isConnected() == true) controller?.togglePause() else playToken += 1
+                    }) {
+                        Icon(if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, "播放/暂停",
+                            tint = androidx.compose.ui.graphics.Color.White)
+                    }
+                    IconButton(onClick = { switchEpisode(1) }) {
+                        Icon(Icons.Filled.SkipNext, "下一集", tint = androidx.compose.ui.graphics.Color.White)
+                    }
+                    IconButton(onClick = { playToken += 1 }) {
+                        Icon(Icons.Filled.Refresh, "刷新取流", tint = androidx.compose.ui.graphics.Color.White)
+                    }
+                    Icon(Icons.Filled.VolumeUp, null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(16.dp))
+                    Slider(value = volume, valueRange = 0f..100f,
+                        onValueChange = { volume = it; controller?.setVolume(volume.toInt()) },
+                        modifier = Modifier.width(80.dp))
+                    Spacer(Modifier.width(8.dp))
+                    BarIconButton(Icons.Filled.ChatBubbleOutline, "弹幕") { menu = "弹幕" }
+                    BarIconButton(Icons.Filled.Subtitles, "字幕") { menu = "字幕" }
+                    BarIconButton(Icons.Filled.ContentCut, "跳过") { menu = "跳过" }
+                    BarIconButton(Icons.Filled.AspectRatio, "画面比例") { menu = "画面比例" }
+                    BarIconButton(Icons.Filled.GraphicEq, "音轨") { menu = "音轨" }
+                    BarIconButton(Icons.Filled.Tune, "倍速") { menu = "倍速" }
+                    BarIconButton(Icons.Filled.Settings, "设置") { menu = "设置" }
+                    BarIconButton(
+                        if (fullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                        "全屏",
+                    ) {
+                        fullscreen = PlayerWindowActions.toggleFullscreen()
+                    }
+                }
+            }
+
+            if (status.isNotBlank() && !status.startsWith("播放中")) {
+                Text(status, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.75f),
+                    fontSize = 11.sp, modifier = Modifier.align(Alignment.TopCenter).padding(top = 54.dp))
+            }
+
+            if (menu != null) {
+                PlayerMenuPanel(
+                    menu = menu!!,
+                    controller = controller,
+                    speed = speed, onSpeed = { speed = it }, speedOptions = PlayerSpeedOptions,
+                    aspect = aspect, aspectOptions = aspectOptions, onAspect = { a ->
+                        aspect = a; controller?.setAspect(a)
+                    },
+                    audioTracks = audioTracks, audioTrackId = audioTrackId,
+                    onAudioTrack = { id -> audioTrackId = id; controller?.selectAudioTrack(id) },
+                    onRefreshAudio = { val c = controller; if (c != null) { audioTracks = c.audioTracks(); audioTrackId = c.audioTrackId() } },
+                    danmakuEnabled = danmakuEnabled, onDanmakuToggle = { danmakuEnabled = it },
+                    settings = settings, appState = appState,
+                    sleepMinutes = sleepMinutes, onSleepMinutes = { sleepMinutes = it },
+                    onPickSubtitle = {
+                        val c = controller
+                        if (c != null && c.isConnected()) {
+                            pickSubtitle()?.let { path ->
+                                if (c.subAdd(path)) subtitleName = java.io.File(path).name
+                                else status = "字幕加载失败：文件不可读或 IPC 异常"
+                            }
+                        } else status = "控制未连接，无法加载字幕（请等 mpv 连接或重播）"
+                    },
+                    onSubtitleOff = { controller?.subDisable(); subtitleName = "" },
+                    onSubtitleSearch = { showSubtitleSearch = true },
+                    onDanmakuSearch = { showDanmaku = true },
+                    onClose = { menu = null },
+                )
+            }        }
+    }
+
+    // ===== 对话框：字幕搜索 / 弹幕搜索 / 二级菜单面板（独立 Dialog/Box，不受 HWND 影响）=====
     if (showSubtitleSearch) {
         SubtitleSearchDialog(
             defaultTitle = vod.name,
@@ -376,36 +425,7 @@ fun PlayerPage(appState: AppState, route: NavRoute.Player) {
         )
     }
 
-    // 上游播放器二级菜单面板（9 项能力）
-    if (menu != null) {
-        PlayerMenuPanel(
-            menu = menu!!,
-            controller = controller,
-            speed = speed, onSpeed = { speed = it }, speedOptions = PlayerSpeedOptions,
-            aspect = aspect, aspectOptions = aspectOptions, onAspect = { a ->
-                aspect = a; controller?.setAspect(a)
-            },
-            audioTracks = audioTracks, audioTrackId = audioTrackId,
-            onAudioTrack = { id -> audioTrackId = id; controller?.selectAudioTrack(id) },
-            onRefreshAudio = { val c = controller; if (c != null) { audioTracks = c.audioTracks(); audioTrackId = c.audioTrackId() } },
-            danmakuEnabled = danmakuEnabled, onDanmakuToggle = { danmakuEnabled = it },
-            settings = settings, appState = appState,
-            sleepMinutes = sleepMinutes, onSleepMinutes = { sleepMinutes = it },
-            onPickSubtitle = {
-                val c = controller
-                if (c != null && c.isConnected()) {
-                    pickSubtitle()?.let { path ->
-                        if (c.subAdd(path)) subtitleName = java.io.File(path).name
-                        else status = "字幕加载失败：文件不可读或 IPC 异常"
-                    }
-                } else status = "控制未连接，无法加载字幕（请等 mpv 连接或重播）"
-            },
-            onSubtitleOff = { controller?.subDisable(); subtitleName = "" },
-            onSubtitleSearch = { showSubtitleSearch = true },
-            onDanmakuSearch = { showDanmaku = true },
-            onClose = { menu = null },
-        )
-    }
+
 }
 
 /** 上游播放器二级菜单：选集/线路/画面比例/音轨/字幕/弹幕/倍速/跳过/设置。 */

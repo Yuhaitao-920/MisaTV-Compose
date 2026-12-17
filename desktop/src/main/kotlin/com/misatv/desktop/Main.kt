@@ -68,6 +68,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberDialogState
 import androidx.compose.ui.window.rememberWindowState
+import kotlinx.coroutines.flow.collect
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     Home("首页", Icons.Filled.Home),
@@ -85,6 +86,7 @@ fun main() = application {
         onCloseRequest = {
             appState.closeScanSession()
             appState.bridge?.shutdown()
+            PlayerOverlayHost.hide()
             exitApplication()
         },
         state = windowState,
@@ -92,6 +94,44 @@ fun main() = application {
     ) {
         AppTheme {
             AppShell(appState)
+        }
+    }
+
+    // 播放器悬浮控制层：独立透明置顶窗口，浮在 mpv 原生 HWND 之上（对齐上游全屏控制层）。
+    // 主窗口只画视频；控制 UI 由 PlayerPage 写进 PlayerOverlayHost.content 由这里渲染。
+    if (PlayerOverlayHost.active.value) {
+        val overlayState = rememberWindowState()
+        LaunchedEffect(Unit) {
+            androidx.compose.runtime.snapshotFlow {
+                Pair(windowState.position, windowState.size)
+            }.collect { (pos, size) ->
+                overlayState.position = pos
+                overlayState.size = size
+            }
+        }
+        Window(
+            onCloseRequest = { PlayerOverlayHost.hide(); appState.popRoute() },
+            state = overlayState,
+            title = "MisaTV Player Controls",
+            transparent = true,
+            undecorated = true,
+            resizable = false,
+            alwaysOnTop = true,
+        ) {
+            androidx.compose.foundation.layout.Box(
+                modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyDown &&
+                            ev.key == androidx.compose.ui.input.key.Key.Escape
+                        ) {
+                            PlayerOverlayHost.hide()
+                            appState.popRoute()
+                            true
+                        } else false
+                    },
+            ) {
+                PlayerOverlayHost.content?.invoke()
+            }
         }
     }
 }
