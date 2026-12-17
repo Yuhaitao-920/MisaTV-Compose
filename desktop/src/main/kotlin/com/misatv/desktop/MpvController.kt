@@ -159,18 +159,15 @@ class MpvController(private val pipeName: String) {
     /** 截图（对齐上游画面捕获入口，保存到 mpv 截图目录）。 */
     fun screenshot() = send("screenshot")
 
-    /** 原始数据查询：用于 track-list 等结构化属性。 */
+    /**
+     * 原始数据查询：用于 track-list 等结构化属性。
+     * v28：发起异步请求后只读一次当前缓存，不再 sleep 等待（调用方在 Compose 主线程）。
+     * track-list 由点菜单时主动 queryAsync，响应会在随后几百 ms 内由 reader 写入缓存，
+     * 用户再次打开/刷新音轨菜单即可读到；绝不阻塞主线程。
+     */
     private fun queryRaw(prop: String): String? {
-        val id = requestId.incrementAndGet().toString()
-        pending[id] = prop
-        val json = "{\"command\":[\"get_property\",\"$prop\"],\"request_id\":$id}\n"
-        runCatching { synchronized(this) { pipe?.write(json.toByteArray(Charsets.UTF_8)) } }
-        val deadline = System.currentTimeMillis() + 700
-        while (System.currentTimeMillis() < deadline) {
-            cache[prop]?.let { return it }
-            Thread.sleep(50)
-        }
-        return null
+        queryAsync(prop)
+        return cache[prop]
     }
 
     /**
@@ -226,26 +223,14 @@ class MpvController(private val pipeName: String) {
         runCatching { synchronized(this) { pipe?.write(json.toByteArray(Charsets.UTF_8)) } }
     }
 
-    private fun queryNumber(prop: String): Double {
-        // 请求一次并短暂等待缓存刷新（poll 线程 400ms 刷新，这里最多等 600ms）
-        queryAsync(prop)
-        val deadline = System.currentTimeMillis() + 600
-        while (System.currentTimeMillis() < deadline) {
-            cache[prop]?.let { return it.toDoubleOrNull() ?: 0.0 }
-            Thread.sleep(50)
-        }
-        return 0.0
-    }
+    // v28 卡死修复：这两个方法原先在读取时 `queryAsync + Thread.sleep` 最多等 600ms，
+    // 而调用方 PlayerPage 的进度轮询跑在 Compose 主线程（LaunchedEffect），三个属性串行
+    // 等待会反复阻塞主线程 → 界面冻结、按钮点不动、Esc/关闭失效（真机「卡死关不掉」）。
+    // 改为纯读缓存：后台 mpv-ipc-poll 线程每 400ms 已刷新 time-pos/duration/pause，
+    // 这里只读 cache，绝不在主线程 sleep；首次未就绪时返回 0/false，下一次重组自然更新。
+    private fun queryNumber(prop: String): Double = cache[prop]?.toDoubleOrNull() ?: 0.0
 
-    private fun queryBool(prop: String): Boolean {
-        queryAsync(prop)
-        val deadline = System.currentTimeMillis() + 600
-        while (System.currentTimeMillis() < deadline) {
-            cache[prop]?.let { return it == "true" || it == "1" }
-            Thread.sleep(50)
-        }
-        return false
-    }
+    private fun queryBool(prop: String): Boolean = cache[prop]?.let { it == "true" || it == "1" } ?: false
 
     fun close() {
         connected.set(false)
