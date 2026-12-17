@@ -13,10 +13,10 @@ version = "1.0.0"
 dependencies {
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
-    // v30 瘦身：不再打全量 material-icons-extended（34MB / 5000+ 图标）。
-    // core（含 Icons 定义 + 13 个基础图标，858KB）+ 项目实际用到的 27 个图标 class（92KB）。
-    implementation("org.jetbrains.compose.material:material-icons-core-desktop:1.7.3")
-    implementation(files("libs/material-icons-slim.jar"))
+    // v30：保留 material-icons-extended。曾尝试 slim jar 精简图标（34MB→92KB），
+    // 但 Gradle 8.9（CI 所用版本）的 Kotlin 编译不把 files() jar 加入图标编译 classpath，
+    // 导致 CI 图标全部 unresolved；本地 9.3.1 正常属缓存假象。为保证 CI 稳定，回退该优化。
+    implementation(compose.materialIconsExtended)
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
